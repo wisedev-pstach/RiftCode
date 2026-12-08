@@ -75,11 +75,11 @@
        </div>
       <div class="app-actions">
 
-        <button class="project-context-button" (click)="openContextDialog()" title="Project context and knowledge" aria-label="Project context"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h6l2 2h10v12H3Z"/></svg><span>Context</span>@if (contextItemCount()) { <small>{{ contextItemCount() }}</small> }</button>
+        <button class="project-context-button" (click)="openContextWorkspace()" title="Project context and knowledge" aria-label="Project context"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h6l2 2h10v12H3Z"/></svg><span>Context</span>@if (contextItemCount()) { <small>{{ contextItemCount() }}</small> }</button>
       </div>
     </header>
 
-    <section #workspace class="workspace" [style.--dock-height]="effectiveDockHeight() + 'px'" [class.terminal-docked]="agentDockVisible()" [class.review-open]="reviewSidebarOpen()" [class.resizing-changes]="changesPanelResizing()" [style.--changes-width]="effectiveChangesPanelWidth() + 'px'">
+    <section #workspace class="workspace" [class.context-open]="contextPanelOpen()" [class.context-full]="contextPanelOpen() && contextPanelMode()==='full'" [style.--context-width]="contextPanelWidth()+'px'" [style.--dock-height]="effectiveDockHeight() + 'px'" [class.terminal-docked]="agentDockVisible()" [class.review-open]="reviewSidebarOpen()" [class.resizing-changes]="changesPanelResizing()" [style.--changes-width]="effectiveChangesPanelWidth() + 'px'">
       <aside class="changes-panel">
         <div class="panel-title">
           <span class="sidebar-view-toggle" aria-label="Sidebar view">
@@ -256,13 +256,13 @@
         ></button>
       </aside>
 
-      <rift-ai-terminal (switchDock)="prepareTerminalReview()" [docked]="terminalDocked()" (dock)="dockTerminal()" (closeDock)="closeTerminalDock()" #aiTerminal [hidden]="!terminalOpen() || reviewWorkbenchOpen()" [root]="repository()!.root" [paths]="terminalSourcePaths()" [dark]="darkTheme()" [noteCount]="notes().length" [selectedNoteCount]="selectedNotes().length" [hasSelection]="selectedLineCount() > 0" (review)="prepareTerminalReview()" (notes)="reviewSidebarOpen.set(!reviewSidebarOpen())" (back)="showDiff()" (copyNotes)="copyNotes()" (insertNotes)="insertTerminalNotes()" (insertSelection)="insertTerminalSelection()" (navigate)="navigateTerminalSource($event)" (checkpointReset)="resetPromptReview()" (checkpointReview)="openPromptReview($event)" (readyChange)="terminalReady.set($event)" />
-      @if(reviewVisited()) {<rift-review-terminal #reviewTerminal [hidden]="!terminalOpen() || !reviewWorkbenchOpen()" [reviewContext]="terminalReviewContext()" [root]="repository()!.root" [paths]="terminalSourcePaths()" [dark]="darkTheme()" [noteCount]="notes().length" [selectedNoteCount]="selectedNotes().length" [hasSelection]="selectedLineCount() > 0" (notes)="reviewSidebarOpen.set(!reviewSidebarOpen())" (back)="showDiff()" (copyNotes)="copyNotes()" (insertNotes)="insertTerminalNotes()" (insertSelection)="insertTerminalSelection()" (navigate)="navigateTerminalSource($event, 'review')" />}
+      <rift-ai-terminal (switchDock)="prepareTerminalReview()" [docked]="terminalDocked()" (dock)="dockTerminal()" (closeDock)="closeTerminalDock()" #aiTerminal [attr.inert]="contextPanelOpen() && contextPanelMode()==='full' ? '' : null" [class.context-obscured]="contextPanelOpen() && contextPanelMode()==='full'" [hidden]="!terminalOpen() || reviewWorkbenchOpen()" [root]="repository()!.root" [paths]="terminalSourcePaths()" [dark]="darkTheme()" [noteCount]="notes().length" [selectedNoteCount]="selectedNotes().length" [hasSelection]="selectedLineCount() > 0" (review)="prepareTerminalReview()" (notes)="reviewSidebarOpen.set(!reviewSidebarOpen())" (back)="showDiff()" (copyNotes)="copyNotes()" (insertNotes)="insertTerminalNotes()" (insertSelection)="insertTerminalSelection()" (navigate)="navigateTerminalSource($event)" (checkpointReset)="resetPromptReview()" (checkpointReview)="openPromptReview($event)" (readyChange)="terminalReady.set($event)" />
+      @if(reviewVisited()) {<rift-review-terminal #reviewTerminal [attr.inert]="contextPanelOpen() && contextPanelMode()==='full' ? '' : null" [class.context-obscured]="contextPanelOpen() && contextPanelMode()==='full'" [hidden]="!terminalOpen() || !reviewWorkbenchOpen()" [reviewContext]="terminalReviewContext()" [root]="repository()!.root" [paths]="terminalSourcePaths()" [dark]="darkTheme()" [noteCount]="notes().length" [selectedNoteCount]="selectedNotes().length" [hasSelection]="selectedLineCount() > 0" (notes)="reviewSidebarOpen.set(!reviewSidebarOpen())" (back)="showDiff()" (copyNotes)="copyNotes()" (insertNotes)="insertTerminalNotes()" (insertSelection)="insertTerminalSelection()" (navigate)="navigateTerminalSource($event, 'review')" />}
       @if (agentDockVisible()) {
         <button class="dock-resizer" role="separator" aria-label="Resize bottom terminal" aria-orientation="horizontal" [attr.aria-valuenow]="effectiveDockHeight()" [attr.aria-valuemin]="dockMinimum()" [attr.aria-valuemax]="dockMaximum()" aria-valuetext="Bottom terminal height in pixels" (pointerdown)="beginDockResize($event)" (pointermove)="moveDockResize($event)" (pointerup)="endDockResize()" (pointercancel)="endDockResize()" (lostpointercapture)="endDockResize()" (keydown)="resizeDockWithKeyboard($event)"></button>
       }
       @if (!terminalOpen() || agentDockVisible()) {
-      <section class="diff-panel">
+      <section class="diff-panel" [attr.inert]="contextPanelOpen() && contextPanelMode()==='full' ? '' : null" [class.context-obscured]="contextPanelOpen() && contextPanelMode()==='full'">
         @if (promptReview(); as prompt) { <div class="prompt-comparison" role="status" aria-label="Prompt comparison"><span>Changes since prompt {{ prompt.number }}: {{ prompt.label }} · {{ prompt.live ? 'captured live view' : 'frozen' }} · {{ prompt.files.length }} {{ prompt.files.length === 1 ? 'file' : 'files' }} · +{{ prompt.additions }} −{{ prompt.deletions }}</span><button (click)="leavePromptReview()">Repository comparison</button></div> }
         <div class="diff-toolbar">
           <div>
@@ -298,7 +298,7 @@
             </div>
           </div>
         </div>
-        @if(sourceTarget(); as target) {<div class="source-reference" role="status"><button (click)="sourceOrigin()==='review' ? prepareTerminalReview() : openTerminal()">{{ sourceOrigin()==='review' ? 'From Review' : 'From Agent' }}</button><span>{{ target.path }}:{{ target.line }}:{{ target.column }}</span><button (click)="sourceTarget.set(null);sourceOrigin.set(null)" aria-label="Dismiss source reference">×</button></div>}
+        @if(sourceTarget(); as target) {<div class="source-reference" role="status"><button (click)="sourceOrigin()==='context' ? openContextWorkspace() : sourceOrigin()==='review' ? prepareTerminalReview() : openTerminal()">{{ sourceOrigin()==='context' ? 'From Context' : sourceOrigin()==='review' ? 'From Review' : 'From Agent' }}</button><span>{{ target.path }}:{{ target.line }}:{{ target.column }}</span><button (click)="sourceTarget.set(null);sourceOrigin.set(null)" aria-label="Dismiss source reference">×</button></div>}
         <div class="diff-viewport">
         <div #diffScroll class="diff-scroll" role="listbox" aria-multiselectable="true" aria-label="Changed lines">
           @if (repositoryFileLoading()) {
@@ -473,9 +473,12 @@
       </section>
       }
 
+      <button class="context-resizer" [hidden]="!contextPanelOpen() || contextPanelMode()==='full'" role="separator" aria-label="Resize context" aria-orientation="vertical" aria-valuemin="280" aria-valuemax="560" [attr.aria-valuenow]="contextPanelWidth()" (pointerdown)="beginContextResize($event)" (keydown)="resizeContext($event)"></button>
+      @if(contextApi){<rift-context-workspace [hidden]="!contextPanelOpen()" [api]="contextApi" [active]="contextPanelOpen()" [mode]="contextPanelMode()" [repositoryContextKey]="contextRepositoryKey()" [selectedPath]="selectedPath()" [reviewedPaths]="reviewedFiles()" [manualContext]="workspaceContext()" [detailsDraft]="contextDetailsDraft()" [linksDraft]="contextLinksDraft()" [resourcesDraft]="contextResourcesDraft()" [saveMessage]="reviewMessage()" (close)="closeContextWorkspace()" (modeChange)="contextPanelMode.set($event)" (navigate)="navigateContextSource($event)" (legacyEditor)="openLegacyContextEditor()" (detailsChange)="contextDetailsDraft.set($event)" (linksChange)="contextLinksDraft.set($event)" (removeResource)="removeContextResource($event)" (appendResource)="appendContextResource($event)" (pasteImage)="pasteContextImage()" (pasteResources)="pasteContextResources($event)" (save)="saveWorkspaceContext()" (cancelEdit)="resetContextDraft()" (resetDraft)="resetContextDraft()" />}
       <aside class="review-panel">
         <nav class="review-rails" aria-label="Workspace tools">
-          <button class="review-rail" [class.active]="reviewSidebarOpen()" [attr.aria-expanded]="reviewSidebarOpen()" (click)="reviewSidebarOpen.set(!reviewSidebarOpen())" title="Review notes" aria-label="Open review notes"><span class="note-icon" aria-hidden="true">N</span><small>Notes</small>@if (notes().length) { <b>{{ notes().length }}</b> }</button>
+          @if(contextApi){<button class="review-rail context-rail" [class.active]="contextPanelOpen()" [attr.aria-expanded]="contextPanelOpen()" (click)="contextPanelOpen()?closeContextWorkspace():openContextWorkspace()" title="Context workspace" aria-label="Open context workspace"><span aria-hidden="true">C</span><small>Context</small></button>}
+          <button class="review-rail" [class.active]="reviewSidebarOpen() && !contextPanelOpen()" [attr.aria-expanded]="reviewSidebarOpen() && !contextPanelOpen()" (click)="toggleContextNotes()" title="Review notes" aria-label="Open review notes"><span class="note-icon" aria-hidden="true">N</span><small>Notes</small>@if (notes().length) { <b>{{ notes().length }}</b> }</button>
           <button class="review-rail conversation-rail" [class.active]="terminalOpen() && !reviewWorkbenchOpen()" (click)="openTerminal()" title="New or resume a Claude Code, OpenCode or Codex session" aria-label="Agent"><span aria-hidden="true">&gt;_</span><small>Agent</small></button>
           <button class="review-rail review-mode-rail" [class.active]="terminalOpen() && reviewWorkbenchOpen()" (click)="prepareTerminalReview()" title="Review comparison, current file or selected notes" aria-label="Open code review"><span class="review-mark" aria-hidden="true">R</span><small>Review</small></button>
         </nav>

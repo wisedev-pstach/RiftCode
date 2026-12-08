@@ -17,6 +17,9 @@ import type { TerminalProvider } from '../shared/terminal';
 import { assertTerminalProvider, providerArgs, openCodeInteractiveArgs } from '../shared/terminal';
 import { listTerminalSessions, listOpenCodeSessions } from './terminal-sessions';
 import { previewUserData } from './preview';
+import { ContextManager, type ContextBinding } from './context-manager';
+import { createContextService } from './context/service';
+import { registerContextWorkspaceIpc } from './context-ipc';
 const previewDirectory = previewUserData(process.argv, app.getPath('appData'));
 if (previewDirectory) { mkdirSync(previewDirectory, {recursive:true}); app.setPath('userData',previewDirectory); app.setName('Rift Preview'); }
 async function resolveTerminalCommand(provider:TerminalProvider):Promise<string|null> {
@@ -72,6 +75,58 @@ let activeTargetBranch = "auto";
 let repositoryLoadQueue = Promise.resolve();
 let repositoryGeneration = 0;
 let currentRepositoryPath: string | null = null;
+let contextManager: ContextManager | null = null;
+let contextRootPending: number | null = null;
+let contextComparisonGeneration = 0;
+let contextSnapshotGeneration = 0;
+let contextRendererGeneration = 0;
+let contextFrame: unknown = null;
+let contextFrameGeneration = 0;
+let contextQuitting = false;
+let contextQuitReady = false;
+let contextQuitPending: Promise<void> | null = null;
+
+function contextEpoch(): string {
+  const frame = mainWindow?.webContents.mainFrame;
+  if (frame !== contextFrame) { contextFrame = frame; contextFrameGeneration++; }
+  return JSON.stringify([repositoryGeneration, contextComparisonGeneration, contextRendererGeneration, contextFrameGeneration,
+    currentRepositoryPath, activeComparisonId, activeTargetBranch, snapshot?.root,
+    snapshot?.comparisonId, snapshot?.targetBranch, snapshot?.startRevision,
+    snapshot?.endRevision, snapshot?.updatedAt, contextSnapshotGeneration, contextQuitting]);
+}
+
+function contextBinding(): ContextBinding | null {
+  if (contextQuitting || contextRootPending !== null || !mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()
+    || !snapshot || snapshot.root !== currentRepositoryPath
+    || snapshot.comparisonId !== activeComparisonId || (snapshot.targetBranch ?? 'auto') !== activeTargetBranch) return null;
+  const epoch = contextEpoch();
+  return {key: JSON.stringify([snapshot.root, repositoryGeneration, contextRendererGeneration, contextFrameGeneration]), epoch, snapshot};
+}
+
+function getContextManager(): ContextManager {
+  contextManager ??= new ContextManager({userData: app.getPath('userData'), getBinding: contextBinding,
+    create: createContextService, chooseReference: chooseContextReference});
+  return contextManager;
+}
+
+async function chooseContextReference(kind: 'file' | 'directory'): Promise<string | null> {
+  const window = mainWindow;
+  if (!contextBinding() || !window) throw new Error('Context workspace is unavailable.');
+  const frame = window.webContents.mainFrame, epoch = contextEpoch();
+  const result = await dialog.showOpenDialog(window, {title: 'Add Context reference',
+    properties: kind === 'file' ? ['openFile'] : ['openDirectory']});
+  if (window !== mainWindow || window.isDestroyed() || window.webContents.isDestroyed()
+    || frame !== window.webContents.mainFrame || contextEpoch() !== epoch || !contextBinding()) {
+    throw new Error('Context workspace changed during selection.');
+  }
+  return result.canceled ? null : result.filePaths[0] ?? null;
+}
+
+function invalidateContextRenderer(): void {
+  contextRendererGeneration++;
+  // Cleanup must run even though the old service's isCurrent guard is already false.
+  void contextManager?.invalidate().catch(error => console.error('Context cleanup failed:', error));
+}
 let activeAgentProcess: ChildProcess | null = null;
 let agentStopReason: "cancelled" | "interrupted" | null = null;
 let activePatchController: AbortController | null = null;
@@ -810,6 +865,7 @@ function queueRepositoryLoad(path: string, comparisonId: string, targetBranch: s
   repositoryLoadQueue = load.then(() => undefined, () => undefined);
   return load.then((loaded) => {
     if (repositoryGeneration === generation) {
+      contextSnapshotGeneration++;
       snapshot = loaded;
       currentRepositoryPath = loaded.root;
       if (activeComparisonId === comparisonId) activeComparisonId = loaded.comparisonId;
@@ -832,10 +888,15 @@ async function openRepository(path: string): Promise<RepositorySnapshot> {
   const previousComparisonId = activeComparisonId;
   const previousTargetBranch = activeTargetBranch;
   const generation = ++repositoryGeneration;
+  contextRootPending = generation;
   currentRepositoryPath = path;
   activeComparisonId = "auto";
   activeTargetBranch = "auto";
   try {
+    // Repository opening remains usable on cleanup failure; Context stays fail-closed
+    // in its manager until a subsequent action successfully retries disposal.
+    try { await contextManager?.invalidate(); }
+    catch (error) { console.error('Context cleanup failed:', error); }
     const loaded = await queueRepositoryLoad(path, activeComparisonId, activeTargetBranch, generation);
     if (repositoryGeneration === generation) {
       if (refreshTimer) clearTimeout(refreshTimer);
@@ -850,10 +911,17 @@ async function openRepository(path: string): Promise<RepositorySnapshot> {
       activeTargetBranch = previousTargetBranch;
     }
     throw error;
+  } finally {
+    if (contextRootPending === generation) contextRootPending = null;
   }
 }
 
 function registerIpc(): void {
+  registerContextWorkspaceIpc(ipcMain, () => getContextManager().current(), event => {
+    assertTrustedSender(event as IpcMainInvokeEvent);
+    const sender = event as IpcMainInvokeEvent;
+    if (!mainWindow || mainWindow.isDestroyed() || sender.sender.isDestroyed()) throw new Error('Unauthorized IPC sender.');
+  }, contextEpoch);
   ipcMain.handle('terminal:sessions', async (event, provider) => {
     assertTrustedSender(event);
     if (!snapshot || snapshot.root !== currentRepositoryPath) throw new Error('Open a repository first.');
@@ -1005,6 +1073,7 @@ function registerIpc(): void {
       throw new Error(`Unknown comparison: ${comparisonId}`);
     }
     const previousComparisonId = activeComparisonId;
+    contextComparisonGeneration++;
     activeComparisonId = comparisonId;
     try {
       return await queueRepositoryLoad(currentRepositoryPath, comparisonId, activeTargetBranch, repositoryGeneration);
@@ -1022,6 +1091,7 @@ function registerIpc(): void {
     const previousComparisonId = activeComparisonId;
     const previousTargetBranch = activeTargetBranch;
     const generation = repositoryGeneration;
+    contextComparisonGeneration++;
     activeComparisonId = "current-branch";
     activeTargetBranch = targetBranch;
     try {
@@ -1204,10 +1274,10 @@ function createWindow(): void {
       sandbox: true
     }
   });
-  mainWindow.webContents.on('render-process-gone', () => terminals.reset());
-  mainWindow.webContents.on('destroyed', () => terminals.reset());
-  mainWindow.webContents.on('did-start-navigation', (_event, _url, _inPlace, isMainFrame) => { if (isMainFrame) terminals.reset(); });
-  mainWindow.on('closed', () => terminals.reset());
+  mainWindow.webContents.on('render-process-gone', () => { terminals.reset(); invalidateContextRenderer(); });
+  mainWindow.webContents.on('destroyed', () => { terminals.reset(); invalidateContextRenderer(); });
+  mainWindow.webContents.on('did-start-navigation', (_event, _url, _inPlace, isMainFrame) => { if (isMainFrame) { terminals.reset(); invalidateContextRenderer(); } });
+  mainWindow.on('closed', () => { terminals.reset(); invalidateContextRenderer(); });
   mainWindow.setMenuBarVisibility(false);
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   mainWindow.webContents.on("will-navigate", (event) => event.preventDefault());
@@ -1256,8 +1326,26 @@ app.on("window-all-closed", () => {
   if (process.platform !== "darwin") app.quit();
 });
 
-app.on("before-quit", () => {
+function beforeContextQuit(event: {preventDefault(): void}): void {
+  if (contextQuitReady) return;
+  event.preventDefault();
+  if (contextQuitPending) return;
+  contextQuitting = true;
   terminals.reset();
-  watcher?.close();
-  if (attachmentDirectory) void rm(attachmentDirectory, { recursive: true, force: true });
-});
+  contextQuitPending = (async () => {
+    try {
+      await contextManager?.invalidate();
+      // A failed asynchronous quit leaves the existing watcher/attachments usable.
+      watcher?.close();
+      if (attachmentDirectory) void rm(attachmentDirectory, { recursive: true, force: true });
+      contextQuitReady = true;
+      app.quit();
+    } catch (error) {
+      contextQuitting = false;
+      console.error('Context shutdown failed; quit again to retry:', error);
+    } finally {
+      contextQuitPending = null;
+    }
+  })();
+}
+app.on("before-quit", beforeContextQuit);

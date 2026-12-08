@@ -1,6 +1,6 @@
 {
   "name": "rift",
-  "version": "0.8.3",
+  "version": "0.8.4",
   "description": "A visual, AI-native code review workspace focused on branch diffs.",
   "license": "MIT",
   "main": "app-out/main/index.js",
@@ -9,9 +9,10 @@
     "rift": "bin/rift.cjs"
   },
   "scripts": {
-    "test": "tsx --test tests/*.test.ts && npm run test:installer",
+    "test": "tsx --test --test-concurrency=1 tests/*.test.ts && npm run test:installer",
     "test:installer": "node --test tests/mac-preview-installer.test.cjs",
-    "test:ui": "npm run build && playwright test",
+    "test:ui": "npm run build && playwright test && npm run test:context-ui",
+    "test:context-ui": "vite build --config tests/context-harness/vite.config.ts && playwright test --config tests/context-harness/playwright.config.ts",
     "dev": "electron-vite dev",
     "build": "npm run typecheck && electron-vite build",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.node.json && ngc -p src/renderer/tsconfig.app.json --noEmit",

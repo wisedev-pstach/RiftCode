@@ -1,0 +1,186 @@
+import * as fs from 'node:fs/promises';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { ContextFault, hash, inside, LIMITS, noLinks, readText } from './io';
+import type { AuthorizedRoot } from './sources';
+export interface Grant {
+    id: string;
+    path: string;
+    kind: 'file' | 'directory';
+    dev: number;
+    ino: number;
+    label: string;
+}
+export class GrantStore {
+    private grants: Grant[] = [];
+    private serial = Promise.resolve();
+    private identity: {
+        dev: number;
+        ino: number;
+    } | null = null;
+    private constructor(private directory: string, private repository: string, private file: string) { }
+    static async open(userData: string, repository: string, check: () => void) {
+        const target = path.resolve(userData);
+        if (!path.isAbsolute(userData) || inside(repository, target))
+            throw new ContextFault('invalid', 'Context storage must be outside the checkout.');
+        let ancestor = target;
+        while (true) {
+            try {
+                await fs.lstat(ancestor);
+                break;
+            }
+            catch (error) {
+                if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
+                    throw error;
+                const parent = path.dirname(ancestor);
+                if (parent === ancestor)
+                    throw error;
+                ancestor = parent;
+            }
+        }
+        await noLinks(ancestor);
+        check();
+        const realAncestor = await fs.realpath(ancestor);
+        if (inside(repository, realAncestor))
+            throw new ContextFault('invalid', 'Context storage must be outside the checkout.');
+        await fs.mkdir(target, { recursive: true, mode: 0o700 });
+        check();
+        await noLinks(target);
+        const directory = path.join(target, 'context-local');
+        await fs.mkdir(directory, { mode: 0o700 }).catch(async (error) => {
+            if (error.code !== 'EEXIST')
+                throw error;
+        });
+        check();
+        await noLinks(directory);
+        const stat = await fs.lstat(directory);
+        if (!stat.isDirectory() || (process.platform !== 'win32' && (stat.mode & 0o077) !== 0))
+            throw new ContextFault('unavailable', 'Context storage is not private.');
+        const file = `grants-${hash(repository)}.json`;
+        const store = new GrantStore(directory, repository, file);
+        store.identity = { dev: stat.dev, ino: stat.ino };
+        try {
+            const r = await readText(directory, file, LIMITS.json, check, {root:stat});
+            const data: unknown = JSON.parse(r.text);
+            if (!Array.isArray(data) || data.length > LIMITS.grants)
+                throw new Error('shape');
+            for (const row of data) {
+                if (!row || typeof row !== 'object' || Object.keys(row).sort().join(',') !== 'dev,id,ino,kind,label,path' || typeof row.id !== 'string' || !/^[\w-]{1,128}$/.test(row.id) || typeof row.path !== 'string' || !path.isAbsolute(row.path) || row.path.length > 4096 || /[\x00-\x1f]/.test(row.path) || !['file', 'directory'].includes(row.kind) || !Number.isSafeInteger(row.dev) || !Number.isSafeInteger(row.ino) || typeof row.label !== 'string' || row.label !== path.basename(row.path))
+                    throw new Error('shape');
+                store.grants.push(row as Grant);
+            }
+        }
+        catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
+                throw new ContextFault('unavailable', 'Context grant store is unsafe or malformed.');
+        }
+        check();
+        return store;
+    }
+    async assert(check: () => void) {
+        check();
+        await noLinks(this.directory);
+        const stat = await fs.lstat(this.directory);
+        check();
+        if (stat.dev !== this.identity?.dev || stat.ino !== this.identity.ino)
+            throw new ContextFault('stale', 'Context storage changed.');
+    }
+    async roots(check: () => void) {
+        const roots: AuthorizedRoot[] = [];
+        for (const g of this.grants) {
+            check();
+            try {
+                const target = await noLinks(g.path);
+                const stat = await fs.lstat(target);
+                check();
+                if (stat.dev !== g.dev || stat.ino !== g.ino || (g.kind === 'file' ? !stat.isFile() : !stat.isDirectory()))
+                    throw new Error('identity');
+                roots.push({ id: g.id, root: g.kind === 'file' ? path.dirname(g.path) : g.path, ...(g.kind === 'file' ? { file: path.basename(g.path) } : {}), label: g.label, origin: 'picked-reference', identity: g.kind === 'directory' ? { root: { dev: g.dev, ino: g.ino } } : { file: { dev: g.dev, ino: g.ino } }, resource: { path: g.path, kind: g.kind, label: g.label } });
+            }
+            catch {
+                check(); /* revoked by replacement: never follow a changed grant */
+            }
+        }
+        return roots;
+    }
+    list() { return this.grants.map(g => ({ ...g })); }
+    private async write(next: Grant[], check: () => void): Promise<void> {
+        await this.assert(check);
+        const temp = `pending-${randomUUID()}.json`;
+        const location = path.join(this.directory, temp);
+        let handle: fs.FileHandle | undefined;
+        let published = false;
+        const previous = this.grants;
+        try {
+            handle = await fs.open(location, 'wx', 0o600);
+            check();
+            await handle.writeFile(JSON.stringify(next), 'utf8');
+            check();
+            await handle.sync();
+            await handle.close();
+            handle = undefined;
+            await this.assert(check);
+            try {
+                const named = await fs.lstat(path.join(this.directory, this.file));
+                if (named.isSymbolicLink() || !named.isFile() || named.nlink !== 1)
+                    throw new ContextFault('unavailable', 'Context grant store is unsafe.');
+            }
+            catch (error) {
+                if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
+                    throw error;
+            }
+            check();
+            await fs.rename(location, path.join(this.directory, this.file));
+            published = true;
+            this.grants = next;
+            check();
+        }
+        catch (error) {
+            // The serialized writer compensates only its own just-published store
+            // when the post-rename lifetime fence fails. Disposal awaits this cleanup.
+            if (published) await this.write(previous, () => {});
+            throw error;
+        }
+        finally {
+            await handle?.close();
+            await fs.unlink(location).catch(() => { });
+        }
+    }
+    private queue<T>(action: () => Promise<T>): Promise<T> {
+        const operation = this.serial.then(action);
+        this.serial = operation.then(() => { }, () => { });
+        return operation;
+    }
+    add(selected: string, kind: 'file' | 'directory', check: () => void) {
+        return this.queue(async () => {
+            check();
+            if (!path.isAbsolute(selected) || selected.length > 4096 || /[\x00-\x1f]/.test(selected))
+                throw new ContextFault('invalid', 'Invalid native selection.');
+            const canonical = await fs.realpath(selected);
+            check();
+            await noLinks(canonical);
+            const stat = await fs.lstat(canonical);
+            check();
+            if (kind === 'file' ? !stat.isFile() : !stat.isDirectory())
+                throw new ContextFault('invalid', 'Native selection kind changed.');
+            if (this.grants.length >= LIMITS.grants)
+                throw new ContextFault('unavailable', 'Local reference limit reached.');
+            const grant: Grant = { id: randomUUID(), path: canonical, kind, dev: stat.dev, ino: stat.ino, label: path.basename(canonical) };
+            await this.assert(check);
+            await noLinks(canonical);
+            const final = await fs.lstat(canonical);
+            check();
+            if (final.dev !== stat.dev || final.ino !== stat.ino)
+                throw new ContextFault('stale', 'Native selection changed.');
+            await this.write([...this.grants, grant], check);
+            return grant;
+        });
+    }
+    remove(id: string, check: () => void) {
+        return this.queue(async () => {
+            if (!this.grants.some(g => g.id === id))
+                throw new ContextFault('invalid', 'Unknown native reference.');
+            await this.write(this.grants.filter(g => g.id !== id), check);
+        });
+    }
+}

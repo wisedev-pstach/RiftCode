@@ -2,6 +2,16 @@ import { contextBridge, ipcRenderer } from "electron";
 import type { RiftApi } from "../shared/contracts";
 
 const api: RiftApi = {
+  context: {
+    discover: input => ipcRenderer.invoke('context-workspace:discover', input),
+    briefing: input => ipcRenderer.invoke('context-workspace:briefing', input),
+    file: input => ipcRenderer.invoke('context-workspace:file', input),
+    document: input => ipcRenderer.invoke('context-workspace:document', input),
+    chooseReference: input => ipcRenderer.invoke('context-workspace:choose-reference', input),
+    forgetReference: input => ipcRenderer.invoke('context-workspace:forget-reference', input),
+    refresh: input => ipcRenderer.invoke('context-workspace:refresh', input),
+    cancel: input => ipcRenderer.invoke('context-workspace:cancel', input)
+  },
   platform: process.platform as RiftApi["platform"],
   terminalSendTracked:(id,text)=>ipcRenderer.invoke('terminal:send-tracked',id,text),
   promptSummaries:()=>ipcRenderer.invoke('prompt:summaries'),

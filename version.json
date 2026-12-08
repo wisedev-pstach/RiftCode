@@ -1,10 +1,9 @@
 {
-  "version": "0.8.3",
+  "version": "0.8.4",
   "releaseNotes": [
-    "Review now uses the full workspace; Agent alone retains bottom docking and its live session.",
-    "Compact review brief with aligned Run/Rerun controls, expandable instructions and inspectable sent requests.",
-    "Review references open focused, syntax-coloured Changes diffs or unchanged source with a distinct From Review marker.",
-    "Follow-ups are typed directly in the native CLI; the redundant app-level composer is removed.",
-    "Refreshed repository welcome screen with one clear primary action, friendly Git errors and optional technical details."
+    "Context workspace with compact side docking and an expanded reading view.",
+    "Generic project context: optional background, reference links, local files and folders; no required integration or spec format.",
+    "Local source and design references enrich Briefing and This file when available, with honest evidence and analysis limits.",
+    "Preserves saved manual context, native Agent/Review sessions and the flat Changes workflow."
   ]
 }

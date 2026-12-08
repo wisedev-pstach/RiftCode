@@ -1,0 +1,281 @@
+import * as fs from 'node:fs/promises';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import type { RepositorySnapshot } from '../../shared/contracts';
+import type * as C from '../../shared/context-workspace';
+import { ContextFault, hash, noLinks, readText, relativePath } from './io';
+import { describe, layer, signals } from './analysis';
+import { GrantStore } from './grants';
+import { buildBriefing } from './briefing';
+import { load, select, associations, relations, docRef, featureDto, type Doc } from './sources';
+export interface ContextService extends C.ContextApi {
+    dispose(): Promise<void>;
+}
+export interface ContextServiceOptions {
+    userData: string;
+    getRepository: () => {
+        snapshot: RepositorySnapshot;
+        epoch: string;
+    };
+    chooseReference: (kind: 'file' | 'directory') => Promise<string | null>;
+    isCurrent?: () => boolean;
+}
+const id = () => randomUUID();
+function object(value: unknown, keys: string[]) {
+    if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(k => !keys.includes(k)) || keys.some(k => !Object.hasOwn(value, k)))
+        throw new ContextFault('invalid', 'Invalid Context request.');
+}
+function token(value: unknown) {
+    if (typeof value !== 'string' || !value.length || value.length > 160 || !/^[A-Za-z0-9][A-Za-z0-9_.:-]*$/.test(value))
+        throw new ContextFault('invalid', 'Invalid Context identifier.');
+}
+export async function createContextService(options: ContextServiceOptions): Promise<ContextService> {
+    const root = await fs.realpath(options.getRepository().snapshot.root);
+    await noLinks(root);
+    const rootStat = await fs.lstat(root);
+    let disposed = false;
+    const repositoryToken = id();
+    const requests = new Map<string, {
+        cancelled: boolean;
+        done: Promise<unknown>;
+    }>();
+    let activeScope: C.ContextScope = { repositoryToken, comparisonToken: '' };
+    let comparison = '';
+    function guard() {
+        if (disposed || options.isCurrent?.() === false || path.resolve(options.getRepository().snapshot.root) !== root)
+            throw new ContextFault('stale', 'Repository lifetime changed.');
+    }
+    async function checkRoot() {
+        guard();
+        const s = await fs.lstat(root);
+        guard();
+        if (s.ino !== rootStat.ino || s.dev !== rootStat.dev)
+            throw new ContextFault('stale', 'Repository directory changed.');
+        await noLinks(root);
+        guard();
+    }
+    function capture() {
+        guard();
+        const current = options.getRepository();
+        const snap = structuredClone(current.snapshot);
+        const fingerprint = hash(JSON.stringify([current.epoch, snap]));
+        if (fingerprint !== comparison) {
+            comparison = fingerprint;
+            activeScope = { repositoryToken, comparisonToken: id() };
+        }
+        return { snap, scope: { ...activeScope }, fingerprint };
+    }
+    async function run<T>(input: unknown, keys: string[], work: (ctx: {
+        snapshot: RepositorySnapshot;
+        scope: C.ContextScope;
+        check: () => void;
+        issues: C.ContextIssue[];
+        onFailure: (cleanup: () => Promise<void>) => void;
+    }) => Promise<T>, unscoped = false): Promise<C.ContextResult<T>> {
+        const raw = input as C.ContextScopedRequest;
+        let requestId = 'invalid';
+        try {
+            object(input, keys);
+            if (typeof raw.requestId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,95}$/.test(raw.requestId))
+                throw new ContextFault('invalid', 'Invalid Context request identifier.');
+            requestId = raw.requestId;
+            if (requests.size >= 8)
+                throw new ContextFault('unavailable', 'Too many active Context requests.');
+            if ('featureId' in (input as object) && (input as C.ContextRequest).featureId !== null)
+                token((input as C.ContextRequest).featureId);
+            if ('path' in (input as object) && !relativePath((input as {
+                path: string;
+            }).path))
+                throw new ContextFault('invalid', 'Invalid repository file.');
+            if (requests.has(requestId))
+                throw new ContextFault('invalid', 'Request identifier is already active.');
+            const captured = capture();
+            if (!unscoped) {
+                object(raw.scope, ['repositoryToken', 'comparisonToken']);
+                token(raw.scope.repositoryToken);
+                token(raw.scope.comparisonToken);
+                if (raw.scope.repositoryToken !== captured.scope.repositoryToken || raw.scope.comparisonToken !== captured.scope.comparisonToken)
+                    throw new ContextFault('stale', 'Context scope changed.');
+            }
+            const issues: C.ContextIssue[] = [];
+            const entry = { cancelled: false, done: Promise.resolve() as Promise<unknown> };
+            const started = Date.now();
+            const check = () => {
+                guard();
+                if (entry.cancelled)
+                    throw new ContextFault('cancelled', 'Context request cancelled.');
+                if (capture().fingerprint !== captured.fingerprint)
+                    throw new ContextFault('stale', 'Comparison changed.');
+                if (Date.now() - started > 10000)
+                    throw new ContextFault('unavailable', 'Context deadline reached; refresh to retry.');
+            };
+            requests.set(requestId, entry);
+            let cleanup: (() => Promise<void>) | undefined;
+            const operation = (async () => {
+                try {
+                    await checkRoot();
+                    check();
+                    const value = await work({ snapshot: captured.snap, scope: captured.scope, check, issues, onFailure: undo => { cleanup = undo; } });
+                    await checkRoot();
+                    check();
+                    return { ok: true as const, requestId, scope: captured.scope, snapshotId: id(), value, issues };
+                }
+                catch (error) {
+                    await cleanup?.();
+                    throw error;
+                }
+                finally {
+                    requests.delete(requestId);
+                }
+            })();
+            entry.done = operation;
+            return await operation;
+        }
+        catch (error) {
+            return { ok: false, requestId, code: error instanceof ContextFault ? error.code : 'unavailable', message: error instanceof ContextFault ? error.message : 'Local Context source is unavailable.' };
+        }
+    }
+    const store = await GrantStore.open(options.userData, root, guard);
+    let pickerActive = false;
+    const documents = new Map<string, Omit<Doc, 'text'>>();
+    function register(d: Doc) {
+        const { text: _, ...reference } = d;
+        documents.set(d.id, reference);
+        while (documents.size > 1000)
+            documents.delete(documents.keys().next().value!);
+    }
+    async function data(snapshot: RepositorySnapshot, scope: C.ContextScope, check: () => void, issues: C.ContextIssue[]) {
+        const referenceRoots = await store.roots(check);
+        check();
+        const value = await load([{ id: repositoryToken, root, label: 'Repository', origin: 'repository', identity: { root: rootStat } }, ...referenceRoots], snapshot, scope, check);
+        check();
+        issues.push(...value.issues);
+        const currentRoots = await store.roots(check);
+        check();
+        if (referenceRoots.some(r => !currentRoots.some(c => c.id === r.id)))
+            throw new ContextFault('stale', 'Native reference changed during discovery.');
+        for (const grant of store.list())
+            if (!currentRoots.some(r => r.id === grant.id)) {
+                issues.push({ code: 'reference-unavailable', message: 'A native-selected reference is missing or changed.', sourceId: grant.id });
+                value.catalog.sources.push({ id: grant.id, label: grant.label, kind: grant.kind, origin: 'picked-reference', state: 'unavailable', detail: 'Reference is missing, unsafe or replaced. Pick it again to authorize the current object.', resource: { path: grant.path, kind: grant.kind, label: grant.label } });
+            }
+        for (const d of value.docs)
+            register(d);
+        if (documents.size > 1000) {
+            for (const key of [...documents.keys()].slice(0, documents.size - 1000))
+                documents.delete(key);
+        }
+        return value;
+    }
+    const service: ContextService = {
+        discover(input) { return run(input, ['requestId'], async ({ snapshot, scope, check, issues }) => (await data(snapshot, scope, check, issues)).catalog, true); },
+        refresh(input) { return run(input, ['scope', 'requestId'], async ({ snapshot, scope, check, issues }) => (await data(snapshot, scope, check, issues)).catalog); },
+        briefing(input) {
+            return run(input, ['scope', 'requestId', 'featureId'], async ({ snapshot, scope, check, issues }) => {
+                const loaded = await data(snapshot, scope, check, issues);
+                const selected = select(loaded, input.featureId);
+                return buildBriefing(loaded, selected, snapshot, check);
+            });
+        },
+        file(input) {
+            return run(input, ['scope', 'requestId', 'featureId', 'path'], async ({ snapshot, scope, check, issues }) => {
+                const loaded = await data(snapshot, scope, check, issues);
+                const selected = select(loaded, input.featureId);
+                if (!relativePath(input.path))
+                    throw new ContextFault('invalid', 'Invalid repository file.');
+                const changed = snapshot.files.find(f => f.path === input.path);
+                if (!changed && !loaded.sourceFiles.has(input.path))
+                    throw new ContextFault('invalid', 'File is not registered in this comparison.');
+                const content = await readText(root, input.path, undefined, check, { root: rootStat });
+                const sourceDoc: Doc = { id: hash(JSON.stringify([scope, repositoryToken, input.path, content.fingerprint])), label: input.path, root, rel: input.path, text: content.text, fingerprint: content.fingerprint, identity: { root: rootStat }, sourceId: repositoryToken };
+                register(sourceDoc);
+                const declarations = describe(input.path, content.text);
+                const linked = await associations(selected, input.path, declarations.map(d => d.name), snapshot.files.map(f => f.path), check);
+                return { path: input.path, layer: layer(input.path), declarations, typeNames: declarations.map(d => d.name), feature: featureDto(selected), ...linked, short: { what: declarations.map(d => `${d.kind} ${d.name}${d.summary ? `: ${d.summary}` : ''}${d.bases.length ? `; bases: ${d.bases.join(", ")}` : ''}${d.members.length ? `; members: ${d.members.join(", ")}` : ''}`), purpose: linked.stories.length ? linked.stories.map(s => `${s.id}: ${s.title}`) : ['No linked feature evidence.'], place: [`${layer(input.path)} (path heuristic).`], watch: ['Static text analysis is partial, not semantic caller or test proof.'], sources: [docRef(sourceDoc, 1), ...linked.tasks.map(t => t.doc), ...linked.components.map(c => c.doc)] }, relations: await relations(loaded.sourceFiles, input.path, declarations.map(d => d.name), check), signals: signals(changed ?? { path: input.path, status: 'modified', additions: 0, deletions: 0 }) } satisfies C.ContextFile;
+            });
+        },
+        document(input) {
+            return run(input, ['scope', 'requestId', 'documentId'], async ({ scope, check }) => {
+                token(input.documentId);
+                const d = documents.get(input.documentId);
+                if (!d || d.id !== hash(JSON.stringify([scope, d.sourceId, d.rel, d.fingerprint])))
+                    throw new ContextFault('invalid', 'Unknown document reference.');
+                if (d.sourceId !== repositoryToken && !(await store.roots(check)).some(r => r.id === d.sourceId))
+                    throw new ContextFault('stale', 'Native reference is unavailable or revoked.');
+                const current = await readText(d.root, d.rel, undefined, check, d.identity);
+                if (d.sourceId !== repositoryToken && !(await store.roots(check)).some(r => r.id === d.sourceId))
+                    throw new ContextFault('stale', 'Native reference changed during reading.');
+                if (current.fingerprint !== d.fingerprint) {
+                    documents.delete(d.id);
+                    throw new ContextFault('stale', 'Document changed; refresh Context before reading current lines.');
+                }
+                return { id: d.id, label: d.label, content: current.text, format: /\.md$/i.test(d.rel) ? 'markdown' as const : 'text' as const, truncated: false, focusLine: null };
+            });
+        },
+        chooseReference(input) {
+            return run(input, ['scope', 'requestId', 'kind'], async ({ check, onFailure }) => {
+                if (!['file', 'directory'].includes(input.kind))
+                    throw new ContextFault('invalid', 'Invalid reference kind.');
+                if (pickerActive)
+                    throw new ContextFault('unavailable', 'A native Context picker is already active.');
+                pickerActive = true;
+                let selected: string | null;
+                try {
+                    selected = await options.chooseReference(input.kind);
+                }
+                finally {
+                    pickerActive = false;
+                }
+                check();
+                await checkRoot();
+                check();
+                if (selected === null)
+                    return null;
+                const grant = await store.add(selected, input.kind, check);
+                onFailure(async () => {
+                    if (store.list().some(reference => reference.id === grant.id))
+                        await store.remove(grant.id, () => {});
+                });
+                check();
+                if (!(await store.roots(check)).some(reference => reference.id === grant.id)) {
+                    await store.remove(grant.id, check);
+                    throw new ContextFault('stale', 'Native selection changed before publication; select it again.');
+                }
+                check();
+                for (const [requestId, pending] of requests)
+                    if (requestId !== input.requestId)
+                        pending.cancelled = true;
+                return { referenceId: grant.id, label: grant.label, resource: { path: grant.path, kind: grant.kind, label: grant.label } };
+            });
+        },
+        forgetReference(input) {
+            return run(input, ['scope', 'requestId', 'referenceId'], async ({ check }) => {
+                token(input.referenceId);
+                await store.remove(input.referenceId, check);
+                check();
+                for (const [requestId, pending] of requests)
+                    if (requestId !== input.requestId)
+                        pending.cancelled = true;
+                for (const [key, d] of documents)
+                    if (d.sourceId === input.referenceId)
+                        documents.delete(key);
+                return null;
+            });
+        },
+        async cancel(input) {
+            object(input, ['requestId']);
+            if(typeof input.requestId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,95}$/.test(input.requestId))
+                throw new ContextFault('invalid', 'Invalid Context request identifier.');
+            const pending = requests.get(input.requestId);
+            if (pending)
+                pending.cancelled = true;
+        },
+        async dispose() {
+            disposed = true;
+            for (const r of requests.values())
+                r.cancelled = true;
+            await Promise.allSettled([...requests.values()].map(r => r.done));
+        }
+    };
+    return service;
+}

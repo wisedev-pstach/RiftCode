@@ -11,6 +11,8 @@ import {
   ViewChild
 } from "@angular/core";
 import { marked } from "marked";
+import {ContextWorkspaceComponent} from "./context-workspace.component";
+import type {ContextApi,ContextPanelMode} from "../../shared/context-workspace";
 import {ReviewTerminalComponent} from './review-terminal.component';
 import type {ReviewContext} from '../../shared/review-request';
 import { AiTerminalComponent } from './ai-terminal.component';
@@ -537,7 +539,7 @@ function buildExplorerEntries(
 @Component({
   selector: "rift-root",
   standalone: true,
-  imports: [ReviewTerminalComponent, AiTerminalComponent, SearchableSelectComponent],
+  imports: [ContextWorkspaceComponent, ReviewTerminalComponent, AiTerminalComponent, SearchableSelectComponent],
   templateUrl: "./app.component.html",
   changeDetection: ChangeDetectionStrategy.OnPush
 })
@@ -709,14 +711,14 @@ export class AppComponent implements OnInit, OnDestroy {
     void this.contextTerminal()?.insert(`Location: ${this.selectedPath()}:${context.startLine}-${context.endLine}\nSelected diff:\n\x60\x60\x60diff\n${context.diff}\n\x60\x60\x60`);
     this.toolsMenu.set(null);
   }
-  readonly sourceOrigin = signal<'review'|'agent'|null>(null);
+  readonly sourceOrigin = signal<'review'|'agent'|'context'|null>(null);
   isSourceTarget(row: DiffRow): boolean {
     const target=this.sourceTarget();
     if(!target || target.path!==this.selectedPath())return false;
     const line=this.selectedFile()?.status==='deleted'?row.oldLine:row.newLine;
     return line!==undefined && line>=target.line && line<=(target.endLine??target.line);
   }
-  async navigateTerminalSource(location: SourceLocation, origin:'review'|'agent'='agent'): Promise<void> {
+  async navigateTerminalSource(location: SourceLocation, origin:'review'|'agent'|'context'='agent'): Promise<void> {
     this.pendingOrdinarySource = null;
     const root=this.repository()?.root,token=this.repositoryToken;
     const request=++this.repositoryViewRequest;
@@ -2184,6 +2186,7 @@ export class AppComponent implements OnInit, OnDestroy {
     this.reviewedFiles.set([]);
     if (this.hideReviewed()) this.reconcileFilteredSelection();
     this.workspaceContext.set({ details: "", links: [], resources: [] });
+    this.resetContextDraft();
     this.conversations.update((conversations) => conversations.filter((conversation) => conversation.repositoryRoot !== root));
     this.activeConversationId.set(null);
     this.activeLinkedNoteId.set(null);
@@ -2287,11 +2290,69 @@ export class AppComponent implements OnInit, OnDestroy {
     if (event.target instanceof HTMLSelectElement) this.selectModel(event.target.value || null);
   }
 
+  readonly contextApi = this.createContextApi();
+  private contextDraftGeneration = 0;
+  private contextDraftCurrent(key:string,token:number,generation:number):boolean {
+    return key===this.contextRepositoryKey() && token===this.repositoryToken && generation===this.contextDraftGeneration;
+  }
+  private createContextApi():ContextApi|undefined {
+    const api=window.rift.context;
+    if(!api)return undefined;
+    return {...api,chooseReference:async(input)=>{
+      const key=this.contextRepositoryKey(),token=this.repositoryToken,generation=this.contextDraftGeneration;
+      const cancelled={ok:false as const,requestId:input.requestId,code:'cancelled' as const,message:'Context draft changed'};
+      try {
+        const result=await api.chooseReference(input);
+        return this.contextDraftCurrent(key,token,generation)?result:cancelled;
+      } catch(reason) {
+        if(!this.contextDraftCurrent(key,token,generation))return cancelled;
+        throw reason;
+      }
+    }};
+  }
+  readonly contextPanelOpen = signal(false);
+  readonly contextPanelMode = signal<ContextPanelMode>('dock');
+  readonly contextPanelWidth = signal(360);
+  readonly contextRepositoryKey = computed(() => {const repo=this.repository();return repo?JSON.stringify([repo.root,repo.branch,repo.comparisonId,repo.startRevision,repo.endRevision,repo.targetBranch]):'';});
+  private contextDraftKey='';
+  private contextReturnFocus: HTMLElement|null=null;
+  openContextWorkspace():void {
+    if(!this.contextApi){this.openContextDialog();return;}
+    this.contextReturnFocus=document.activeElement instanceof HTMLElement?document.activeElement:null;
+    this.ensureContextDraft();this.contextPanelOpen.set(true);
+    requestAnimationFrame(()=>{if(this.contextPanelOpen())document.querySelector<HTMLElement>('rift-context-workspace button:not(:disabled)')?.focus();});
+  }
+  toggleContextNotes():void {if(this.contextPanelOpen()){this.closeContextWorkspace();this.reviewSidebarOpen.set(true);}else this.reviewSidebarOpen.set(!this.reviewSidebarOpen());}
+  closeContextWorkspace():void {this.contextPanelOpen.set(false);const target=this.contextReturnFocus;target?.focus();requestAnimationFrame(()=>{if(!this.contextPanelOpen() && !this.contextDialogOpen() && target?.isConnected)target.focus();});}
+  resetContextDraft():void {this.contextDraftGeneration++;this.contextDraftKey=this.contextRepositoryKey();const context=this.workspaceContext();this.contextDetailsDraft.set(context.details);this.contextLinksDraft.set(context.links.join('\n'));this.contextResourcesDraft.set([...context.resources]);}
+  private ensureContextDraft():void {if(this.contextDraftKey!==this.contextRepositoryKey())this.resetContextDraft();}
+  appendContextResource(resource:ContextResourcePath):void {this.appendContextResources([resource]);}
+  private appendContextResources(selected:ContextResourcePath[]):boolean {
+    let accepted=true;
+    this.contextResourcesDraft.update(resources=>{
+      const byPath=new Map(resources.map(resource=>[resource.path,resource]));
+      for(const resource of selected){
+        if(!byPath.has(resource.path) && byPath.size>=20){accepted=false;continue;}
+        byPath.set(resource.path,resource);
+      }
+      return [...byPath.values()];
+    });
+    if(!accepted)this.reviewMessage.set("Context can include up to 20 files and directories");
+    return accepted;
+  }
+  navigateContextSource(location:SourceLocation):void {this.contextPanelMode.set('dock');void this.navigateTerminalSource(location,'context');}
+  resizeContext(event:KeyboardEvent):void {if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;event.preventDefault();this.contextPanelWidth.set(event.key==='Home'?280:event.key==='End'?560:Math.max(280,Math.min(560,this.contextPanelWidth()+(event.key==='ArrowLeft'?20:-20))));}
+  beginContextResize(event:PointerEvent):void {
+    event.preventDefault();const start=event.clientX,width=this.contextPanelWidth();
+    const move=(e:PointerEvent)=>this.contextPanelWidth.set(Math.max(280,Math.min(560,width+start-e.clientX)));
+    const end=()=>{window.removeEventListener('pointermove',move);window.removeEventListener('pointerup',end);window.removeEventListener('pointercancel',end);};
+    window.addEventListener('pointermove',move);window.addEventListener('pointerup',end);window.addEventListener('pointercancel',end);
+  }
+
+  openLegacyContextEditor():void {if(this.contextPanelOpen()){this.ensureContextDraft();this.contextDialogOpen.set(true);}else this.openContextDialog();}
+
   openContextDialog(): void {
-    const context = this.workspaceContext();
-    this.contextDetailsDraft.set(context.details);
-    this.contextLinksDraft.set(context.links.join("\n"));
-    this.contextResourcesDraft.set([...context.resources]);
+    this.ensureContextDraft();
     this.contextDialogOpen.set(true);
   }
 
@@ -2300,15 +2361,13 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   async addContextResources(kind: "files" | "directory"): Promise<void> {
+    const key=this.contextRepositoryKey(),token=this.repositoryToken,generation=this.contextDraftGeneration;
     try {
       const selected = await window.rift.chooseContextResources(kind);
-      this.contextResourcesDraft.update((resources) => {
-        const byPath = new Map(resources.map((resource) => [resource.path, resource]));
-        for (const resource of selected) byPath.set(resource.path, resource);
-        return [...byPath.values()].slice(0, 20);
-      });
+      if(!this.contextDraftCurrent(key,token,generation))return;
+      this.appendContextResources(selected);
     } catch (reason) {
-      this.reviewMessage.set(reason instanceof Error ? reason.message : String(reason));
+      if(this.contextDraftCurrent(key,token,generation))this.reviewMessage.set(reason instanceof Error ? reason.message : String(reason));
     }
   }
 
@@ -2317,6 +2376,7 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   async pasteContextResources(event: ClipboardEvent): Promise<void> {
+    const key=this.contextRepositoryKey(),token=this.repositoryToken,generation=this.contextDraftGeneration;
     const itemFiles = [...(event.clipboardData?.items ?? [])]
       .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
       .map((item) => item.getAsFile())
@@ -2330,47 +2390,54 @@ export class AppComponent implements OnInit, OnDestroy {
       this.reviewMessage.set("Context can include up to 20 files and directories");
       return;
     }
-    for (const file of files.slice(0, remaining)) {
+    for (const file of files) {
       try {
-        const path = await window.rift.saveImageAttachment(file.name || "pasted-context-image", file.type, new Uint8Array(await file.arrayBuffer()));
-        this.contextResourcesDraft.update((resources) => [...resources, {
-          path,
-          kind: "file",
-          label: file.name || "Pasted image"
-        }]);
+        const bytes=new Uint8Array(await file.arrayBuffer());
+        if(!this.contextDraftCurrent(key,token,generation))return;
+        const path = await window.rift.saveImageAttachment(file.name || "pasted-context-image", file.type, bytes);
+        if(!this.contextDraftCurrent(key,token,generation))return;
+        if(!this.appendContextResources([{path,kind:"file",label:file.name || "Pasted image"}]))return;
       } catch (reason) {
-        this.reviewMessage.set(reason instanceof Error ? reason.message : String(reason));
+        if(this.contextDraftCurrent(key,token,generation))this.reviewMessage.set(reason instanceof Error ? reason.message : String(reason));
       }
     }
   }
 
   async pasteContextImage(): Promise<void> {
+    const key=this.contextRepositoryKey(),token=this.repositoryToken,generation=this.contextDraftGeneration;
     if (this.contextResourcesDraft().length >= 20) {
       this.reviewMessage.set("Context can include up to 20 files and directories");
       return;
     }
     try {
       const path = await window.rift.saveClipboardImage();
+      if(!this.contextDraftCurrent(key,token,generation))return;
       if (!path) {
         this.reviewMessage.set("The clipboard does not contain an image");
         return;
       }
-      this.contextResourcesDraft.update((resources) => [...resources, { path, kind: "file", label: "Pasted image" }]);
-      this.reviewMessage.set("Clipboard image added to context");
+      if(this.appendContextResources([{path,kind:"file",label:"Pasted image"}]))this.reviewMessage.set("Clipboard image added to context");
     } catch (reason) {
-      this.reviewMessage.set(reason instanceof Error ? reason.message : String(reason));
+      if(this.contextDraftCurrent(key,token,generation))this.reviewMessage.set(reason instanceof Error ? reason.message : String(reason));
     }
   }
 
   saveWorkspaceContext(): void {
+    const previous = this.workspaceContext();
+    if(this.contextResourcesDraft().length>20){this.reviewMessage.set("Context can include up to 20 files and directories");return;}
     const links = [...new Set(this.contextLinksDraft().split(/\r?\n/).map((link) => link.trim()).filter(Boolean))].slice(0, 30);
     this.workspaceContext.set({
       details: this.contextDetailsDraft().trim().slice(0, 40_000),
       links: links.map((link) => link.slice(0, 2_000)),
-      resources: this.contextResourcesDraft().slice(0, 20)
+      resources: [...this.contextResourcesDraft()]
     });
+    if (!this.persistReviewSession()) {
+      this.workspaceContext.set(previous);
+      this.reviewMessage.set('Could not save project context. Your draft is preserved; retry or cancel edits.');
+      return;
+    }
+    this.contextDraftGeneration++;
     this.contextDialogOpen.set(false);
-    this.persistReviewSession();
     this.reviewMessage.set(this.contextItemCount() > 0 ? "Project context saved" : "Project context cleared");
   }
 
@@ -2984,6 +3051,7 @@ export class AppComponent implements OnInit, OnDestroy {
     else if (this.releaseNotesOpen()) this.releaseNotesOpen.set(false);
     else if (this.selectedToolCall()) this.closeToolCall();
     else if (this.agentModalOpen()) this.closeAgentModal();
+    else if (this.contextPanelOpen() && !this.contextDialogOpen()) this.closeContextWorkspace();
     else if (this.noteComposerOpen()) this.cancelNote();
     else if (this.questionComposerOpen()) {
       this.questionComposerOpen.set(false);
