@@ -82,11 +82,18 @@ test('generic drafts Save Cancel and failure preserve last saved context',async(
 
 test('rail bounds observe completed grid transitions without relaxing viewport limits',async({page})=>{
  await page.getByRole('button',{name:'Project context',exact:true}).click();
- await page.evaluate(()=>{(document.querySelector('.workspace') as HTMLElement).style.transitionDuration='2000ms';});
- await page.setViewportSize({width:940,height:900});
- const intermediate=await page.evaluate(()=>{const workspace=document.querySelector('.workspace')!;const animation=workspace.getAnimations().find(a=>(a as CSSTransition).transitionProperty==='grid-template-columns');if(!animation)throw Error('Expected controlled grid transition');animation.pause();animation.currentTime=100;const right=document.querySelector('.review-panel')!.getBoundingClientRect().right;setTimeout(()=>animation.finish(),1000);return right;});
- expect(intermediate).toBeGreaterThan(940);
- await railFixBounds(page,940,'5');
+ await railFixBounds(page,1440,'5');
+ const clock=await page.context().newCDPSession(page);
+ await clock.send('Animation.enable');
+ await clock.send('Animation.setPlaybackRate',{playbackRate:0});
+ try{
+  // Freeze browser animation time before resize, so protocol/host delays cannot finish the controlled transition.
+  await page.evaluate(()=>{(document.querySelector('.workspace') as HTMLElement).style.transitionDuration='2000ms';});
+  await page.setViewportSize({width:940,height:900});
+  const intermediate=await page.evaluate(()=>{const workspace=document.querySelector('.workspace')!;const animation=workspace.getAnimations().find(a=>(a as CSSTransition).transitionProperty==='grid-template-columns');if(!animation)throw Error('Expected controlled grid transition');animation.pause();animation.currentTime=100;const right=document.querySelector('.review-panel')!.getBoundingClientRect().right;setTimeout(()=>animation.finish(),1000);return right;});
+  expect(intermediate).toBeGreaterThan(940);
+  await railFixBounds(page,940,'5');
+ }finally{await clock.send('Animation.setPlaybackRate',{playbackRate:1});await clock.detach();}
 });
 
 test('two real native PTYs and exact xterm objects survive Context transitions with zero input',async({page})=>{
