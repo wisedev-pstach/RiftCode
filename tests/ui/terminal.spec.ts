@@ -75,7 +75,7 @@ test('tracked draft survives Stop during capture and a failed submit without wri
 test('Agent label preserves the prompt icon and upright Notes Agent Review rail',async({page})=>{
  await expect(page.locator('.review-rail small')).toHaveText(['Notes','Agent','Review']);
  const agent=page.getByRole('button',{name:'Agent',exact:true});
- await expect(agent.locator('span')).toHaveText('>_');
+ await expect(agent.locator(':scope > span[aria-hidden="true"]')).toHaveText('>_');
  await expect(agent.locator('small')).toHaveCSS('writing-mode','vertical-rl');
  await expect(agent.locator('small')).toHaveCSS('text-orientation','upright');
  await expect(page.locator('rift-ai-terminal .terminal-identity strong')).toHaveText('Agent');
