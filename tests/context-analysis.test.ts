@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { fixture } from './context-fixture.test';
-test('FER association groups actual comparison paths into bounded phase review groups', async () => {
+test('FER associations retain complete comparison groups without arbitrary Part chunks or semantic document dumps', async () => {
     const f = await fixture();
     try {
         await fs.mkdir(path.join(f.root, '.fer/sample/context'), { recursive: true });
@@ -20,7 +20,9 @@ test('FER association groups actual comparison paths into bounded phase review g
         assert(b.ok);
         assert.equal(b.value.totals.mapped, 1);
         assert(b.value.groups.some(g => g.kind === 'phase' && g.steps.some(s => s.path === 'src/Widget.ts')));
-        assert(b.value.groups.every(g => g.steps.length <= 20));
+        assert.equal(b.value.groups.length, 2);
+        assert(b.value.groups.every(g => !/\bPart \d+\b/.test(g.title)));
+        assert.equal(b.value.summary, null, 'documents are evidence, not agent-authored understanding');
         const placements = b.value.groups.flatMap(g => g.steps.map(s => s.path));
         assert.equal(new Set(placements).size, 45);
         assert.equal(placements.length, 45);

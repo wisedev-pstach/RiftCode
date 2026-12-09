@@ -1,0 +1,35 @@
+import type {ContextScope} from './context-workspace';
+/** Independent, closed namespace. Never extend the older remote retrieval DTOs. */
+export type GenerationProvider='claude'|'codex'|'opencode';
+export const contextRoles=['Contract','Test','Service','UI / API','Model','Data','Config','Other'] as const;
+export type ContextRole=typeof contextRoles[number];
+export interface ContextEvidence {path?:string;line?:number;sourceId?:string}
+export interface ContextClaim {text:string;evidence:ContextEvidence[];uncertainty:string|null}
+export interface SemanticFile {path:string;role:ContextRole;what:ContextClaim;purpose:ContextClaim;placement:ContextClaim;watchFor:ContextClaim}
+export interface SemanticContext {purpose:ContextClaim;priorities:ContextClaim[];files:SemanticFile[]}
+export interface GenerationInventory {skippedFiles?:{path:string;reason:string}[];scope:ContextScope;fingerprint:string;label:string;files:{path:string;lines:number;bytes:number;provenance?:{revision:string|null;side:"preimage"|"end"|"working-tree"}}[];sources:{id:string;label:string;bytes:number}[];backgroundBytes:number}
+export interface GenerationSelection {scope:ContextScope;provider:GenerationProvider;sourceIds:string[];includeBackground:boolean}
+export interface GenerationPlan extends GenerationInventory {id:string;provider:GenerationProvider;sourceIds:string[];includeBackground:boolean;expiresAt:number}
+export interface GeneratedContext {selection:GenerationSelection;id:string;scope:ContextScope;fingerprint:string;label:string;provider:GenerationProvider;createdAt:number;content:SemanticContext;included:boolean}
+export interface GenerationState {scope:ContextScope;accepted:GeneratedContext|null;outdated:boolean;providers:{id:GenerationProvider;available:boolean;reason:string}[]}
+export const generationMethods=['load','prepare','generate','accept','setIncluded','cancel'] as const;
+export const generationChannel=(method:typeof generationMethods[number])=>`rift:context-generation:${method}`;
+/** Preload-only bridge constructor. The parent exposes this closed namespace through contextBridge. */
+export function createContextGenerationBridge(invoke:(channel:string,input:unknown)=>Promise<any>):ContextGenerationApi {
+ return Object.freeze({
+  load:(input)=>invoke(generationChannel('load'),input),
+  prepare:(input)=>invoke(generationChannel('prepare'),input),
+  generate:(input)=>invoke(generationChannel('generate'),input),
+  accept:(input)=>invoke(generationChannel('accept'),input),
+  setIncluded:(input)=>invoke(generationChannel('setIncluded'),input),
+  cancel:(input)=>invoke(generationChannel('cancel'),input)
+ } satisfies ContextGenerationApi);
+}
+export interface ContextGenerationApi {
+ load(input:{scope:ContextScope}):Promise<GenerationState>;
+ prepare(input:GenerationSelection):Promise<GenerationPlan>;
+ generate(input:{scope:ContextScope;planId:string;requestId:string;consent:true}):Promise<GeneratedContext>;
+ accept(input:{scope:ContextScope;previewId:string}):Promise<GeneratedContext>;
+ setIncluded(input:{scope:ContextScope;included:boolean}):Promise<GeneratedContext>;
+ cancel(input:{requestId:string}):Promise<void>;
+}

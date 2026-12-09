@@ -146,6 +146,8 @@ export interface PromptSummary {number:number;id:string;viewId:string;label:stri
 export interface RiftApi {
   /** Optional for compatibility with earlier bridges and isolated renderer fixtures. */
   context?: import('./context-workspace').ContextApi;
+  remoteContext?: import('./remote-context').RemoteContextApi;
+  contextGeneration?: import('./context-generation').ContextGenerationApi;
   terminalSendTracked(id:string,text:string):Promise<void>;
   promptSummaries():Promise<PromptSummary[]>;
   promptPatch(id:string,path:string,viewId:string):Promise<FilePatch>;

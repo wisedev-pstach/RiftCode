@@ -2,6 +2,27 @@ import { contextBridge, ipcRenderer } from "electron";
 import type { RiftApi } from "../shared/contracts";
 
 const api: RiftApi = {
+  contextGeneration: Object.freeze({
+    load: input => ipcRenderer.invoke('rift:context-generation:load',input),
+    prepare: input => ipcRenderer.invoke('rift:context-generation:prepare',input),
+    generate: input => ipcRenderer.invoke('rift:context-generation:generate',input),
+    accept: input => ipcRenderer.invoke('rift:context-generation:accept',input),
+    setIncluded: input => ipcRenderer.invoke('rift:context-generation:setIncluded',input),
+    cancel: input => ipcRenderer.invoke('rift:context-generation:cancel',input)
+  } satisfies NonNullable<RiftApi['contextGeneration']>),
+  remoteContext: {
+    load: input => ipcRenderer.invoke('remote-context:load', input),
+    importConnections: input => ipcRenderer.invoke('remote-context:import-connections', input),
+    addHttpConnection: input => ipcRenderer.invoke('remote-context:add-http-connection', input),
+    addAzureCliConnection: input => ipcRenderer.invoke('remote-context:add-azure-cli-connection', input),
+    connect: input => ipcRenderer.invoke('remote-context:connect', input),
+    authorize: input => ipcRenderer.invoke('remote-context:authorize', input),
+    fetch: input => ipcRenderer.invoke('remote-context:fetch', input),
+    setIncluded: input => ipcRenderer.invoke('remote-context:set-included', input),
+    removeSource: input => ipcRenderer.invoke('remote-context:remove-source', input),
+    forgetConnection: input => ipcRenderer.invoke('remote-context:forget-connection', input),
+    cancel: input => ipcRenderer.invoke('remote-context:cancel', input)
+  },
   context: {
     discover: input => ipcRenderer.invoke('context-workspace:discover', input),
     briefing: input => ipcRenderer.invoke('context-workspace:briefing', input),

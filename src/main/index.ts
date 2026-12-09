@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, net, shell } from "electron";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, net, safeStorage, shell } from "electron";
 import { execFile, spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, statSync, watch, type FSWatcher } from "node:fs";
@@ -20,6 +20,15 @@ import { previewUserData } from './preview';
 import { ContextManager, type ContextBinding } from './context-manager';
 import { createContextService } from './context/service';
 import { registerContextWorkspaceIpc } from './context-ipc';
+import { RemoteContextManager } from './remote-context/manager';
+import { createRemoteContextService, remoteDriverIsCurrent } from './remote-context/service';
+import { createRemoteDriver } from './remote-context/driver';
+import { registerRemoteContextIpc } from './remote-context/ipc';
+import {GenerationManager} from './context-generation/manager';
+import {createNativeGenerationService} from './context-generation/native';
+import {createProviderManagedAdapter} from './context-generation/provider-adapter';
+import {registerGenerationHandlers} from './context-generation/bridge';
+import type { ContextProvider, RemoteConnection } from '../shared/remote-context';
 const previewDirectory = previewUserData(process.argv, app.getPath('appData'));
 if (previewDirectory) { mkdirSync(previewDirectory, {recursive:true}); app.setPath('userData',previewDirectory); app.setName('Rift Preview'); }
 async function resolveTerminalCommand(provider:TerminalProvider):Promise<string|null> {
@@ -76,6 +85,8 @@ let repositoryLoadQueue = Promise.resolve();
 let repositoryGeneration = 0;
 let currentRepositoryPath: string | null = null;
 let contextManager: ContextManager | null = null;
+let contextGenerationManager: GenerationManager | null = null;
+let contextRemoteManager: RemoteContextManager | null = null;
 let contextRootPending: number | null = null;
 let contextComparisonGeneration = 0;
 let contextSnapshotGeneration = 0;
@@ -109,6 +120,69 @@ function getContextManager(): ContextManager {
   return contextManager;
 }
 
+function getRemoteContextManager(): RemoteContextManager {
+  contextRemoteManager ??= new RemoteContextManager({userData: app.getPath('userData'), getBinding: contextBinding,
+    create: async options => {
+      const driver = await createRemoteDriver({userData: options.userData, isCurrent: () => remoteDriverIsCurrent(options.isCurrent!),
+        chooseConfigFile: chooseRemoteConfig, confirmStart: confirmRemoteStart, openAuthorization: openRemoteAuthorization,
+        secretBox: {available: () => {try {return safeStorage.isEncryptionAvailable() && (process.platform !== 'linux' || ['gnome_libsecret','kwallet','kwallet5','kwallet6'].includes(safeStorage.getSelectedStorageBackend()));} catch {return false;}}, encrypt: value => safeStorage.encryptString(value), decrypt: value => safeStorage.decryptString(value)}});
+      options.ownCleanup(() => driver.dispose());
+      return createRemoteContextService({...options, driver});
+    }});
+  return contextRemoteManager;
+}
+
+async function chooseRemoteConfig(provider: ContextProvider): Promise<string | null> {
+  if (!remoteDriverIsCurrent(() => true)) throw new Error('Context workspace changed before native action.');
+  const window = mainWindow;
+  if (!window || !contextBinding()) throw new Error('Context workspace is unavailable.');
+  const frame = window.webContents.mainFrame, epoch = contextEpoch();
+  const result = await dialog.showOpenDialog(window, {title: `Import ${provider} MCP configuration (no startup)`, properties: ['openFile']});
+  if (window !== mainWindow || window.isDestroyed() || window.webContents.isDestroyed() || frame !== window.webContents.mainFrame
+    || contextEpoch() !== epoch || !contextBinding() || !remoteDriverIsCurrent(() => true)) throw new Error('Context workspace changed during selection.');
+  return result.canceled ? null : result.filePaths[0] ?? null;
+}
+
+async function confirmRemoteStart(connection: RemoteConnection): Promise<boolean> {
+  if (!remoteDriverIsCurrent(() => true)) throw new Error('Context workspace changed before native action.');
+  const window = mainWindow;
+  if (!window || !contextBinding()) throw new Error('Context workspace is unavailable.');
+  const frame = window.webContents.mainFrame, epoch = contextEpoch();
+  // Only main-owned driver disclosure is accepted here, never renderer config,
+  // command lines or environment values. Display the destination origin only.
+  let destination = '';
+  try {const url = new URL(connection.endpointOrigin ?? ''); if (url.protocol === 'https:') destination = `Destination: ${url.origin}\n`;} catch {}
+  // Render only closed, main-owned disclosures. Never echo arbitrary diagnostics,
+  // configuration values or a future provider's error text into this consent.
+  const disclosures = ['Browser authorization; session-only tokens because secure storage is unavailable.',
+    'Browser authorization; Rift stores tokens encrypted in main.', 'Uses existing Azure CLI login; no automatic az login.'];
+  const disclosure = disclosures.includes(connection.detail) ? connection.detail : '';
+  const authorizing = disclosure.startsWith('Browser authorization;');
+  const action = authorizing ? 'Authorize' : 'Connect';
+  const warning = connection.transport === 'stdio'
+    ? 'This starts the selected MCP program with your OS permissions. It may contact your account. Fetch uses validated read operations; the program itself must be trusted. Existing Agent and Review terminals are not used.'
+    : 'This may contact the selected service. Retrieved content stays local until you explicitly include it in a prompt.';
+  const result = await dialog.showMessageBox(window, {type: 'question', title: `${action} Context connection?`,
+    message: `${action} ${connection.label}?`, detail: `${destination}${disclosure}\n${warning}`,
+    buttons: [action, 'Cancel'], defaultId: 1, cancelId: 1, noLink: true});
+  if (window !== mainWindow || window.isDestroyed() || window.webContents.isDestroyed() || frame !== window.webContents.mainFrame
+    || contextEpoch() !== epoch || !contextBinding() || !remoteDriverIsCurrent(() => true)) throw new Error('Context workspace changed during confirmation.');
+  return result.response === 0;
+}
+
+async function openRemoteAuthorization(value: string): Promise<void> {
+  if (!remoteDriverIsCurrent(() => true)) throw new Error('Context workspace changed before native action.');
+  const window = mainWindow;
+  if (!window || !contextBinding()) throw new Error('Context workspace is unavailable.');
+  const frame = window.webContents.mainFrame, epoch = contextEpoch();
+  const url = new URL(value);
+  if (url.protocol !== 'https:' || url.username || url.password || value.length > 8192 || /[\x00-\x20\x7f]/.test(value)) throw new Error('Invalid authorization URL.');
+  if (window !== mainWindow || window.isDestroyed() || window.webContents.isDestroyed() || frame !== window.webContents.mainFrame
+    || contextEpoch() !== epoch || !contextBinding() || !remoteDriverIsCurrent(() => true)) throw new Error('Context workspace changed during authorization.');
+  await shell.openExternal(value);
+  if (window !== mainWindow || contextEpoch() !== epoch || !contextBinding() || !remoteDriverIsCurrent(() => true)) throw new Error('Context workspace changed during authorization.');
+}
+
 async function chooseContextReference(kind: 'file' | 'directory'): Promise<string | null> {
   const window = mainWindow;
   if (!contextBinding() || !window) throw new Error('Context workspace is unavailable.');
@@ -125,7 +199,9 @@ async function chooseContextReference(kind: 'file' | 'directory'): Promise<strin
 function invalidateContextRenderer(): void {
   contextRendererGeneration++;
   // Cleanup must run even though the old service's isCurrent guard is already false.
-  void contextManager?.invalidate().catch(error => console.error('Context cleanup failed:', error));
+  void Promise.allSettled([contextGenerationManager?.invalidate(), contextManager?.invalidate(), contextRemoteManager?.invalidate()]).then(results => {
+    for (const result of results) if (result.status === 'rejected') console.error('Context cleanup failed:', result.reason);
+  });
 }
 let activeAgentProcess: ChildProcess | null = null;
 let agentStopReason: "cancelled" | "interrupted" | null = null;
@@ -863,9 +939,11 @@ function watchRepository(root: string): void {
 function queueRepositoryLoad(path: string, comparisonId: string, targetBranch: string, generation: number): Promise<RepositorySnapshot> {
   const load = repositoryLoadQueue.then(() => loadRepository(path, comparisonId, targetBranch));
   repositoryLoadQueue = load.then(() => undefined, () => undefined);
-  return load.then((loaded) => {
+  return load.then(async (loaded) => {
     if (repositoryGeneration === generation) {
-      contextSnapshotGeneration++;
+      const generationSnapshot = ++contextSnapshotGeneration;
+      await contextGenerationManager?.invalidate();
+      if (repositoryGeneration !== generation || contextSnapshotGeneration !== generationSnapshot) return loaded;
       snapshot = loaded;
       currentRepositoryPath = loaded.root;
       if (activeComparisonId === comparisonId) activeComparisonId = loaded.comparisonId;
@@ -895,8 +973,8 @@ async function openRepository(path: string): Promise<RepositorySnapshot> {
   try {
     // Repository opening remains usable on cleanup failure; Context stays fail-closed
     // in its manager until a subsequent action successfully retries disposal.
-    try { await contextManager?.invalidate(); }
-    catch (error) { console.error('Context cleanup failed:', error); }
+    const cleanup = await Promise.allSettled([contextGenerationManager?.invalidate(), contextManager?.invalidate(), contextRemoteManager?.invalidate()]);
+    for (const result of cleanup) if (result.status === 'rejected') console.error('Context cleanup failed:', result.reason);
     const loaded = await queueRepositoryLoad(path, activeComparisonId, activeTargetBranch, generation);
     if (repositoryGeneration === generation) {
       if (refreshTimer) clearTimeout(refreshTimer);
@@ -914,6 +992,52 @@ async function openRepository(path: string): Promise<RepositorySnapshot> {
   } finally {
     if (contextRootPending === generation) contextRootPending = null;
   }
+}
+
+function getGenerationManager(): GenerationManager {
+  contextGenerationManager ??= new GenerationManager({getBinding: contextBinding, create: async binding => {
+    const check = () => { if (contextBinding()?.epoch !== binding.epoch) throw new Error('Context generation lifetime changed'); };
+    return createNativeGenerationService({userData: app.getPath('userData'), binding, getBinding: contextBinding,
+      adapter: await createProviderManagedAdapter({root: binding.snapshot.root, scratch: app.getPath('userData'), resolve: resolveCommand}),
+      local: () => getContextManager().current(),
+      sources: async () => {
+        check(); const remote = await getRemoteContextManager().current(); check();
+        const result = await remote.load({requestId: 'generation-cache-' + randomUUID()}); check();
+        if (!result.ok) throw new Error('Cached Context evidence unavailable');
+        return result.value.sources.map(source => ({id: source.id, label: source.title, body: source.body}));
+      },
+      background: async () => {
+        check(); const window = mainWindow; if (!window) throw new Error('Context window unavailable');
+        const s = binding.snapshot;
+        // Existing v4 authoring store. Only this native-derived exact key and bounded text
+        // are read: links/resources/root values in that untrusted JSON confer no authority.
+        const key = `rift:review-session:${s.root}:${s.branch}:${s.comparisonId}:${s.targetBranch ?? 'none'}`;
+        const previous = `rift:review-session:${s.root}:${s.branch}:${s.comparisonId}`;
+        const raw: unknown = await window.webContents.executeJavaScript(`(() => {const raw=localStorage.getItem(${JSON.stringify(key)}) ?? localStorage.getItem(${JSON.stringify(previous)});if(raw===null)return '';if(raw.length>4000000)throw Error('Saved Context exceeds limit');const value=JSON.parse(raw);if(value.version!==4)throw Error('Unsupported saved Context');const text=value.workspaceContext?.details??'';if(typeof text!=='string'||text.length>40000)throw Error('Invalid saved background');return text;})()`);
+        check(); if (window !== mainWindow || typeof raw !== 'string' || raw.length > 40000) throw new Error('Saved background unavailable'); return raw;
+      }
+      // CLI-owned login lookup only. Explicit plan/consent remains required before any model call.
+      // Generation never resumes, stops, or writes to an existing Agent Review PTY.
+    });
+  }});
+  return contextGenerationManager;
+}
+
+function registerGenerationIpc(): void {
+  registerGenerationHandlers({handle: (channel, handler) => ipcMain.handle(channel, handler),
+    authorize: raw => {
+      const event = raw as IpcMainInvokeEvent; assertTrustedSender(event); const epoch = contextEpoch();
+      const check = () => { assertTrustedSender(event); if (!mainWindow || mainWindow.isDestroyed() || event.sender.isDestroyed() || !contextBinding() || contextEpoch() !== epoch) throw new Error('Context generation lifetime changed'); };
+      check(); return check;
+    }, service: () => getGenerationManager().current()});
+}
+
+function registerRemoteIpc(): void {
+  registerRemoteContextIpc(ipcMain, () => getRemoteContextManager().current(), event => {
+    assertTrustedSender(event as IpcMainInvokeEvent);
+    const sender = event as IpcMainInvokeEvent;
+    if (!mainWindow || mainWindow.isDestroyed() || sender.sender.isDestroyed()) throw new Error('Unauthorized IPC sender.');
+  }, contextEpoch);
 }
 
 function registerIpc(): void {
@@ -1076,6 +1200,7 @@ function registerIpc(): void {
     contextComparisonGeneration++;
     activeComparisonId = comparisonId;
     try {
+      await contextGenerationManager?.invalidate();
       return await queueRepositoryLoad(currentRepositoryPath, comparisonId, activeTargetBranch, repositoryGeneration);
     } catch (error) {
       activeComparisonId = previousComparisonId;
@@ -1095,6 +1220,7 @@ function registerIpc(): void {
     activeComparisonId = "current-branch";
     activeTargetBranch = targetBranch;
     try {
+      await contextGenerationManager?.invalidate();
       return await queueRepositoryLoad(currentRepositoryPath, activeComparisonId, targetBranch, generation);
     } catch (error) {
       if (
@@ -1313,7 +1439,9 @@ if (!hasLock) {
     Menu.setApplicationMenu(process.platform === "darwin"
       ? Menu.buildFromTemplate([{ role: "appMenu" }, { role: "editMenu" }, { role: "windowMenu" }])
       : null);
+    registerGenerationIpc();
     registerIpc();
+    registerRemoteIpc();
     createWindow();
 
     app.on("activate", () => {
@@ -1334,7 +1462,9 @@ function beforeContextQuit(event: {preventDefault(): void}): void {
   terminals.reset();
   contextQuitPending = (async () => {
     try {
-      await contextManager?.invalidate();
+      const cleanup = await Promise.allSettled([contextGenerationManager?.invalidate(), contextManager?.invalidate(), contextRemoteManager?.invalidate()]);
+      const failed = cleanup.find(result => result.status === 'rejected');
+      if (failed?.status === 'rejected') throw failed.reason;
       // A failed asynchronous quit leaves the existing watcher/attachments usable.
       watcher?.close();
       if (attachmentDirectory) void rm(attachmentDirectory, { recursive: true, force: true });

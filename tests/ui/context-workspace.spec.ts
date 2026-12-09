@@ -51,7 +51,7 @@ test('one retained Context docks and expands without replacing App terminals',as
  await expect(page.getByRole('button',{name:'Open context workspace',exact:true})).toBeVisible();
  await page.getByRole('button',{name:'Project context',exact:true}).click();
  const panel=page.locator('rift-context-workspace');await expect(panel).toBeVisible();
- await expect(panel.getByText('Source changes',{exact:true})).toBeVisible();
+ await expect(panel.getByRole('heading',{name:'Understand this change',exact:true})).toBeVisible();await expect(panel.getByText('Source changes',{exact:true})).not.toBeVisible();
  await page.evaluate(()=>{(window as any).retainedContext=document.querySelector('rift-context-workspace');(window as any).retainedTerminal=document.querySelector('rift-ai-terminal');});
  await panel.getByRole('button',{name:'Expand context'}).click();
  await expect(page.locator('.workspace')).toHaveClass(/context-full/);
@@ -118,12 +118,12 @@ test('two real native PTYs and exact xterm objects survive Context transitions w
 });
 
 for(const theme of ['dark','light'])for(const width of [940,1024,1440])test(`actual App context ${theme} ${width} compact expanded and Sources`,async({page})=>{
- const errors:string[]=[];page.on('pageerror',e=>errors.push(e.message));const external:string[]=[];page.on('request',r=>{if(!r.url().startsWith('http://127.0.0.1:4177')&&!r.url().startsWith('data:'))external.push(r.url());});
+ const errors:string[]=[];page.on('pageerror',e=>errors.push(e.message));const external:string[]=[];page.on('request',r=>{if(!r.url().startsWith(new URL(test.info().project.use.baseURL as string).origin)&&!r.url().startsWith('data:'))external.push(r.url());});
  await page.setViewportSize({width,height:900});if(theme==='light')await page.getByRole('button',{name:'Use light theme',exact:true}).click();
  await page.locator('.file-row[title="src/notes.ts"]').click();
  await page.getByRole('button',{name:'Open review notes',exact:true}).click();
  await page.getByRole('button',{name:'Project context',exact:true}).click();const panel=page.locator('rift-context-workspace');
- await panel.getByRole('tab',{name:'This file',exact:true}).click();await expect(panel).toContainText('Source facts for src/notes.ts');
+ await panel.getByRole('tab',{name:'This file',exact:true}).click();await expect(panel).toContainText('Local file reference · src/notes.ts');
  await expect(page.locator('.review-rail small')).toHaveText(['Context','Notes','Agent','Review']);
  for(const label of await page.locator('.review-rail small').all()){await expect(label).toHaveCSS('writing-mode','vertical-rl');await expect(label).toHaveCSS('text-orientation','upright');}
  const dock=await panel.boundingBox(),code=await page.locator('.diff-panel').boundingBox();expect(dock!.width).toBeGreaterThanOrEqual(280);expect(code!.width).toBeGreaterThanOrEqual(320);expect(dock!.x+dock!.width).toBeLessThanOrEqual(width-55);
@@ -135,7 +135,7 @@ for(const theme of ['dark','light'])for(const width of [940,1024,1440])test(`act
  const fullBounds=await panel.boundingBox();expect(fullBounds!.x+fullBounds!.width).toBeGreaterThanOrEqual(width-57);
  expect(await panel.evaluate(el=>getComputedStyle(el).backgroundColor)).toBe(theme==='light'?'rgb(255, 255, 255)':'rgb(19, 23, 28)');
  await page.screenshot({path:`${process.env.RIFT_CONTEXT_EVIDENCE_DIR??'test-results/context-workspace'}/${theme}-${width}-full.png`});
- await panel.getByRole('button',{name:'View code',exact:true}).click();await expect(page.locator('.workspace')).not.toHaveClass(/context-full/);await expect(page.locator('.diff-panel')).toBeVisible();
+ await panel.getByRole('button',{name:'Dock context',exact:true}).click();await expect(page.locator('.workspace')).not.toHaveClass(/context-full/);await expect(page.locator('.diff-panel')).toBeVisible();
  await panel.getByRole('tab',{name:/Sources/}).click();await panel.getByRole('textbox',{name:'Context background',exact:true}).fill('<img src=x onerror=alert(1)> Synthetic background');
  await panel.getByRole('textbox',{name:'Context links',exact:true}).fill('https://example.org/a/very/long/reference/with/a/title/that/should/not/overflow');await panel.getByRole('button',{name:'Save context',exact:true}).click();
  await page.setViewportSize({width,height:600});await panel.getByRole('button',{name:'Save context',exact:true}).scrollIntoViewIfNeeded();await expect(panel.getByRole('button',{name:'Save context',exact:true})).toBeVisible();
@@ -150,21 +150,21 @@ test('documents are inert text and retained through modes; source navigation nev
  await panel.locator('summary').filter({hasText:'Documents'}).click();await panel.getByRole('button',{name:'Review guide',exact:true}).click();await expect(panel.locator('pre')).toContainText('<script>');
  await panel.getByRole('button',{name:'Expand context'}).click();await expect(panel.locator('pre')).toContainText('example.invalid');await panel.getByRole('button',{name:'Dock context'}).click();await expect(panel.locator('pre')).toContainText('<script>');
  expect(await page.evaluate(()=>(window as any).contextInjected)).toBeUndefined();await expect(panel.locator('img,script')).toHaveCount(0);
- await panel.getByRole('button',{name:'Back',exact:true}).click();await panel.getByRole('button',{name:'store.ts',exact:true}).click();await expect(page.locator('.file-row[title="src/store.ts"]')).toHaveClass(/selected/);await expect(page.locator('.count').first()).toHaveText('0/2');
- await panel.getByRole('tab',{name:'This file',exact:true}).click();await expect(panel).toContainText('Source facts for src/store.ts');
+ await panel.getByRole('button',{name:'Back',exact:true}).click();await panel.locator('summary').filter({hasText:'Comparison facts'}).click();await panel.locator('summary').filter({hasText:'Source changes'}).click();await panel.getByRole('button',{name:'src/store.ts',exact:true}).click();await expect(page.locator('.file-row[title="src/store.ts"]')).toHaveClass(/selected/);await expect(page.locator('.count').first()).toHaveText('0/2');
+ await panel.getByRole('tab',{name:'This file',exact:true}).click();await expect(panel).toContainText('Local file reference · src/store.ts');
 });
 
 test('late file result is discarded and invalidation never leaves a spinner',async({page})=>{
  await page.evaluate(()=>{(window as any).delayFile=true;});await page.locator('.file-row[title="src/notes.ts"]').click();await page.getByRole('button',{name:'Project context',exact:true}).click();const panel=page.locator('rift-context-workspace');await panel.getByRole('tab',{name:'This file',exact:true}).click();await expect.poll(()=>page.evaluate(()=>!!(window as any).resolveFile)).toBe(true);
- await page.evaluate(()=>{const w=window as any;w.oldFile=w.resolveFile;w.delayFile=false;});await page.locator('.file-row[title="src/store.ts"]').click();await expect(panel).toContainText('Source facts for src/store.ts');await page.evaluate(()=>(window as any).oldFile());await expect(panel).not.toContainText('Source facts for src/notes.ts');await expect(panel.getByText('Reading file context…',{exact:true})).toHaveCount(0);
+ await page.evaluate(()=>{const w=window as any;w.oldFile=w.resolveFile;w.delayFile=false;});await page.locator('.file-row[title="src/store.ts"]').click();await expect(panel).toContainText('Local file reference · src/store.ts');await page.evaluate(()=>(window as any).oldFile());await expect(panel).not.toContainText('Local file reference · src/notes.ts');await expect(panel.getByText('Reading file context…',{exact:true})).toHaveCount(0);
 });
 
 for(const withSpecs of [false,true])test(`real Context service feeds actual App with optional specs=${withSpecs}`,async({page})=>{
  const fixture=await nativeContextBackend(page,withSpecs);try{
   await page.locator('.file-row[title="src/notes.ts"]').click();await page.getByRole('button',{name:'Project context',exact:true}).click();const panel=page.locator('rift-context-workspace');
-  await expect(panel.getByRole('button',{name:'notes.ts',exact:true})).toBeVisible();
-  await panel.getByRole('tab',{name:'This file',exact:true}).click();await expect(panel).toContainText('function saveNote');
-  if(withSpecs){await expect(panel.getByRole('combobox',{name:'Context feature',exact:true})).toBeVisible();await panel.locator('summary').filter({hasText:'Linked work'}).click();await expect(panel).toContainText('T001');}
+  await expect(panel.getByRole('heading',{name:'Understand this change',exact:true})).toBeVisible();
+  await panel.getByRole('tab',{name:'This file',exact:true}).click();await expect(panel).toContainText('Local file reference · src/notes.ts');await expect(panel.getByRole('heading',{name:'Understand this change',exact:true})).toBeVisible();
+  if(withSpecs){await expect(panel.getByRole('combobox',{name:'Context feature',exact:true})).toBeVisible();await panel.locator('summary').filter({hasText:'Documents'}).click();await expect(panel.getByRole('button',{name:'specs/001-notes/tasks.md',exact:true})).toBeVisible();}
   else await expect(panel.getByRole('combobox',{name:'Context feature',exact:true})).toHaveCount(0);
   await page.screenshot({path:`${process.env.RIFT_CONTEXT_EVIDENCE_DIR??'test-results/context-workspace'}/native-file-summary-specs-${withSpecs}.png`});
   await panel.locator('summary').filter({hasText:'Sources and limitations'}).click();await panel.getByRole('button',{name:'src/notes.ts',exact:true}).click();await expect(panel.locator('pre')).toContainText('export function saveNote');await page.screenshot({path:`${process.env.RIFT_CONTEXT_EVIDENCE_DIR??'test-results/context-workspace'}/native-service-specs-${withSpecs}.png`});
@@ -193,8 +193,8 @@ test('late pasted image cannot enter replacement context',async({page})=>{
 for(const kind of ['none','text','link','file'])test(`generic ${kind}-only manual context is a valid review starting point`,async({page})=>{
  const manual={details:kind==='text'?'Review local note retention.':'',links:kind==='link'?['any:reference/to/context']:[],resources:kind==='file'?[{path:'/synthetic/notes.pdf',kind:'file',label:'Notes PDF'}]:[]};
  await page.evaluate(data=>localStorage.setItem('rift:review-session:/synthetic/notes-service:feature/notes:working-tree:none',JSON.stringify({version:4,reviewedFiles:[],notes:[],conversations:[],workspaceContext:data,review:{question:'',result:null,error:null,tone:'professional'}})),manual);await page.reload();
- await page.getByRole('button',{name:'Project context',exact:true}).click();const panel=page.locator('rift-context-workspace');await expect(panel.getByRole('button',{name:'notes.ts',exact:true})).toBeVisible();
- if(kind==='text')await expect(panel).toContainText(manual.details);
+ await page.getByRole('button',{name:'Project context',exact:true}).click();const panel=page.locator('rift-context-workspace');await expect(panel.getByRole('heading',{name:'Understand this change',exact:true})).toBeVisible();
+ if(kind==='text')await expect(panel).toContainText('Saved evidence is available.');
  await panel.getByRole('tab',{name:/Sources/}).click();await expect(panel.getByRole('textbox',{name:'Context background',exact:true})).toHaveValue(manual.details);await expect(panel.getByRole('textbox',{name:'Context links',exact:true})).toHaveValue(manual.links.join('\n'));
  if(kind==='file')await expect(panel.getByText('Notes PDF',{exact:true})).toBeVisible();
  if(kind==='link'){await panel.getByRole('button',{name:'Copy reference',exact:true}).click();expect(await page.evaluate(()=>(window as any).copiedContext)).toBe('any:reference/to/context');}
@@ -205,7 +205,7 @@ test('stale native scope is explicit and Refresh rediscovers rather than reusing
   w.rift.context.file=async(i:any)=>{w.staleFileInputs.push(i);if(!w.injectStaleFile)return file(i);await new Promise(resolve=>w.finishStaleFile=resolve);w.staleFileReplies++;return {ok:false,requestId:i.requestId,code:'stale',message:'changed'};};w.rift.context.discover=async(i:any)=>{w.discoveryInputs.push(i);return discover(i);};});await page.reload();
  await page.locator('.file-row[title="src/notes.ts"]').click();await page.getByRole('button',{name:'Project context',exact:true}).click();const panel=page.locator('rift-context-workspace');await panel.getByRole('tab',{name:'This file',exact:true}).click();await expect.poll(()=>page.evaluate(()=>!!(window as any).finishStaleFile)).toBe(true);await expect(panel.getByText('Reading file context…',{exact:true})).toBeVisible();await page.evaluate(()=>(window as any).finishStaleFile());
  await expect(panel).toContainText('Context changed. Refresh');await expect(panel.getByText('Reading file context…',{exact:true})).toHaveCount(0);expect(await page.evaluate(()=>(window as any).staleFileReplies)).toBe(1);
- await page.evaluate(()=>{(window as any).injectStaleFile=false;});await panel.getByRole('button',{name:'Refresh context',exact:true}).click();await expect(panel).toContainText('Source facts for src/notes.ts');
+ await page.evaluate(()=>{(window as any).injectStaleFile=false;});await panel.getByRole('button',{name:'Refresh context',exact:true}).click();await expect(panel).toContainText('Local file reference · src/notes.ts');
  expect(await page.evaluate(()=>(window as any).discoveryInputs.map((i:any)=>Object.keys(i)))).toEqual([['requestId'],['requestId']]);expect(await page.evaluate(()=>(window as any).staleFileInputs.length)).toBe(2);console.log('STALE_SCOPE_REAL_CALLBACKS',await page.evaluate(()=>({discover:(window as any).discoveryInputs.length,file:(window as any).staleFileInputs.length,staleReplies:(window as any).staleFileReplies})));
 });
 
@@ -220,7 +220,7 @@ for(const replacement of ['repository','comparison'])test(`late file is fenced o
  await page.evaluate(()=>{(window as any).delayFile=true;});await page.locator('.file-row[title="src/notes.ts"]').click();await page.getByRole('button',{name:'Project context',exact:true}).click();const panel=page.locator('rift-context-workspace');await expect.poll(()=>page.evaluate(()=>!!(window as any).resolveFile)).toBe(true);
  await panel.getByRole('tab',{name:/Sources/}).click();await panel.getByRole('textbox',{name:'Context background',exact:true}).fill('Old comparison draft');
  await page.evaluate(replacement=>{const w=window as any;w.oldContextFile=w.resolveFile;w.delayFile=false;w.contextRepository={...w.contextRepository,...(replacement==='repository'?{root:'/synthetic/replacement',name:'replacement'}:{comparisonId:'replacement-comparison',comparisonLabel:'Replacement comparison'}),files:[]};w.contextChanged([]);},replacement);
- await expect(page.locator('.file-row')).toHaveCount(0);await page.evaluate(()=>(window as any).oldContextFile());await expect(panel.getByRole('textbox',{name:'Context background',exact:true})).toHaveValue('');await panel.getByRole('tab',{name:'This file',exact:true}).click();await expect(panel).not.toContainText('Source facts for src/notes.ts');await expect(panel.getByText('Reading file context…',{exact:true})).toHaveCount(0);
+ await expect(page.locator('.file-row')).toHaveCount(0);await page.evaluate(()=>(window as any).oldContextFile());await expect(panel.getByRole('textbox',{name:'Context background',exact:true})).toHaveValue('');await panel.getByRole('tab',{name:'This file',exact:true}).click();await expect(panel).not.toContainText('Local file reference · src/notes.ts');await expect(panel.getByText('Reading file context…',{exact:true})).toHaveCount(0);
 });
 
 for(const kind of ['clipboard','picker','files'])test(`UI fixes Cancel fences pending ${kind} while preserving new edits`,async({page})=>{

@@ -12,6 +12,7 @@ export class AiTerminalComponent implements AfterViewInit, OnDestroy {
   readonly reviewWorkbench:boolean=false;
   readonly slot:'terminal'|'review'='terminal';
   @Input() reviewContext:ReviewContext|null=null;
+  @Input() prepareReviewContext:(()=>ReviewContext)|undefined;
   private dockedValue=false;
   @Input() set docked(value:boolean){this.dockedValue=value&&!this.reviewWorkbench;if(this.terminal)this.scheduleFit();}
   get docked():boolean{return this.dockedValue;}
@@ -24,7 +25,7 @@ export class AiTerminalComponent implements AfterViewInit, OnDestroy {
     const id=this.state()?.id,generation=this.generation;
     if(!this.reviewWorkbench||!id||!this.ready()||this.reviewSending())return;
     let text:string;
-    try{text=buildTerminalReview(this.reviewContext!,this.reviewScope(),this.instructions(),this.reviewTone());if(!text.trim())return;}catch(e){this.error.set(message(e));return;}
+    try{text=buildTerminalReview(this.prepareReviewContext?this.prepareReviewContext():this.reviewContext!,this.reviewScope(),this.instructions(),this.reviewTone());if(!text.trim())return;}catch(e){this.error.set(message(e));return;}
     this.reviewSending.set(true);this.error.set('');this.briefCollapsed.set(true);
     try{await window.rift.terminalSubmitReview(id,text);if(this.destroyed||generation!==this.generation||id!==this.state()?.id)return;this.reviewRuns.update(n=>n+1);this.lastReview.set(text);this.terminal?.focus();}
     catch(e){if(!this.destroyed&&generation===this.generation&&id===this.state()?.id){this.briefCollapsed.set(false);this.error.set(message(e));}}

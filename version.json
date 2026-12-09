@@ -1,9 +1,9 @@
 {
-  "version": "0.8.4",
+  "version": "0.8.5",
   "releaseNotes": [
-    "Context workspace with compact side docking and an expanded reading view.",
-    "Generic project context: optional background, reference links, local files and folders; no required integration or spec format.",
-    "Local source and design references enrich Briefing and This file when available, with honest evidence and analysis limits.",
-    "Preserves saved manual context, native Agent/Review sessions and the flat Changes workflow."
+    "Explicit Confluence and Azure DevOps work-item/wiki context retrieval, with source content, provenance and refresh state.",
+    "Shared read-only MCP connections with Claude Code, Codex and OpenCode settings import; no DevOps pull-request fetching.",
+    "Fetched content is shared with agent/review requests only after explicit inclusion; manual and no-context workflows remain available.",
+    "Retained Context dock/full views and existing Agent/Review sessions remain independent from retrieval."
   ]
 }

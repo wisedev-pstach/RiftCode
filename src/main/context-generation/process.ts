@@ -1,0 +1,61 @@
+import {mkdtemp,writeFile,rm} from 'node:fs/promises';
+import {join,isAbsolute} from 'node:path';
+import type {GenerationProvider,GenerationState} from '../../shared/context-generation';
+import {providerCommand} from './provider-command';
+/** Exact documentation/source-reviewed releases. A version probe is not executable attestation. */
+export const reviewedClaudeVersion='2.1.340';
+export const reviewedProviderVersions={claude:['2.1.339',reviewedClaudeVersion],codex:['0.175.0'],opencode:['2.5.0']} as const;
+export const providerBoundaries:GenerationState['providers']=(['claude','codex','opencode'] as const).map(id=>({id,available:true,reason:'Uses your existing CLI login for a new provider-managed read-only/plan session. Selected code and chosen fetched sources are sent to the provider and may incur account usage charges. CLI controls may permit additional repository reads/tools; this is not a strict bundle or OS sandbox. Trusted managed settings/hooks/plugins may still apply. CLI session/cache writes outside the checkout may occur. Approval requests fail; Rift never auto-approves writes or escalates.'}));
+export interface TextGenerationOptions {provider:GenerationProvider;executable:string;scratch:string;root?:string;/** Legacy call compatibility only; never required or read. */apiKey?:string;timeoutMs?:number}
+
+/** CLI owns its ordinary authentication lookup; Rift never opens/copies credential caches. */
+export async function runTextGeneration(options:TextGenerationOptions,input:string,signal:AbortSignal):Promise<string>{
+ if(!Object.hasOwn(reviewedProviderVersions,options.provider))throw Error('Unsupported generation provider');
+ if(!isAbsolute(options.executable)||!isAbsolute(options.scratch)||options.root!==undefined&&!isAbsolute(options.root)||Buffer.byteLength(input)>240000||options.timeoutMs!==undefined&&(!Number.isFinite(options.timeoutMs)||options.timeoutMs<=0))throw Error('Invalid native generation configuration');
+ if(process.platform==='win32'&&!/\.exe$/i.test(options.executable))throw Error('Context generation requires a native .exe CLI launcher on Windows; shell/cmd launchers are unsupported. No permissions were escalated.');
+ if(signal.aborted)throw Error('Generation cancelled');
+ const root=await mkdtemp(join(options.scratch,'context-generation-'));
+ try{
+  const cwd=options.root??root;
+  // Keep login/profile lookup and provider routing owned by the CLI. Do not substitute HOME.
+  const env:NodeJS.ProcessEnv={};
+  for(const name of ['PATH','HOME','USERPROFILE','USER','LOGNAME','SHELL','LANG','LC_ALL','SystemRoot','WINDIR','PATHEXT','APPDATA','LOCALAPPDATA','TEMP','TMP','TMPDIR','XDG_CONFIG_HOME','XDG_DATA_HOME','XDG_CACHE_HOME','XDG_STATE_HOME','HTTPS_PROXY','HTTP_PROXY','ALL_PROXY','NO_PROXY','https_proxy','http_proxy','no_proxy','SSL_CERT_FILE','NODE_EXTRA_CA_CERTS','CODEX_HOME','CLAUDE_CONFIG_DIR','ANTHROPIC_BASE_URL','OPENAI_BASE_URL'])if(process.env[name]!==undefined)env[name]=process.env[name];
+  const timeoutMs=Math.min(options.timeoutMs??120000,120000),deadline=Date.now()+timeoutMs;
+  const version=await providerCommand(options.executable,['--version'],{cwd,env,input:'',timeoutMs:Math.min(timeoutMs,5000),outputLimit:4096},signal);
+  const expected=options.provider==='claude'?reviewedProviderVersions.claude.map(v=>`${v} (Claude Code)`):options.provider==='codex'?reviewedProviderVersions.codex.map(v=>`codex-cli ${v}`):[...reviewedProviderVersions.opencode];
+  if(!expected.includes(version.trim()))throw Error(`Unsupported ${options.provider==='claude'?'Claude':options.provider} CLI version; reviewed release ${reviewedProviderVersions[options.provider].join(' or ')} is required. Nothing was sent to a model.`);
+  const remaining=deadline-Date.now();if(remaining<=0)throw Error('Generation timed out');
+  let args:string[];
+  if(options.provider==='claude'){
+   const mcp=join(root,'mcp.json');await writeFile(mcp,'{"mcpServers":{}}',{mode:0o600});
+   args=['--safe-mode','--print','--permission-mode','plan','--permission-prompts','none','--tools','Read,Glob,Grep','--disallowedTools','Bash,Edit,Write,NotebookEdit,Agent,Task,mcp__*,WebFetch,WebSearch','--strict-mcp-config','--mcp-config',mcp,'--settings','{"disableAllHooks":true}','--setting-sources','','--disable-slash-commands','--no-session-persistence','--max-turns','8','--output-format','json'];
+  }else if(options.provider==='codex'){
+   args=['exec','--ephemeral','--ignore-user-config','--ignore-rules','--sandbox','read-only','-c','approval_policy="never"','--json','--color','never','-c','web_search="disabled"','-c','mcp_servers={}','-c','features.shell_tool=false','-c','features.apps=false','-c','features.plugins=false','-c','features.hooks=false','-c','features.codex_hooks=false','-'];
+  }else{
+   // V2.5 ordered permissions deny actions except reads; named policies disable ancillary integrations.
+   // Do NOT deny integration.use '*': it also removes model providers and CLI-owned saved accounts.
+   // No blanket allow overrides managed policy; integration-supplied managed config may still apply.
+   env.OPENCODE_CONFIG_PROJECT_DISABLE='1';env.OPENCODE_DISABLE_CLAUDE_CODE='1';
+   env.OPENCODE_CONFIG_CONTENT=JSON.stringify({permissions:[{action:'*',resource:'*',effect:'deny'},...['read','glob','grep','list'].map(action=>({action,resource:'*',effect:'allow'})),{action:'edit',resource:'*',effect:'deny'}],policies:['mcp.use','skill.use','plugin.use','integration.connect','websearch.use'].map(action=>({action,resource:'*',effect:'deny'})),snapshots:false,warming:false});
+   args=['run','--standalone','--agent','plan','--format','json'];
+  }
+  const stdout=await providerCommand(options.executable,args,{cwd,env,input,timeoutMs:remaining,outputLimit:180000},signal);
+  return decodeProviderOutput(options.provider,stdout);
+ }finally{await rm(root,{recursive:true,force:true});}
+}
+
+function decodeProviderOutput(provider:GenerationProvider,stdout:string):string{
+ if(provider==='claude'){
+  const r=JSON.parse(stdout);if(r?.permission_denials?.length)throw Error('Context generation requires approval; action needed in the provider CLI. Nothing was accepted.');
+  if(r?.type!=='result'||r.subtype!=='success'||r.is_error===true||typeof r.result!=='string')throw Error('Invalid generator result');return r.result;
+ }
+ const events=stdout.trim().split(/\r?\n/).map(line=>JSON.parse(line));
+ if(events.some(e=>e.type==='error'||e.type==='turn.failed'||e.type==='permission.asked'||e.error||e.item?.type==='error'||e.part?.error||e.part?.state?.status==='error'))throw Error('Context generator failed or requires approval; action needed in the provider CLI. Nothing was accepted.');
+ if(provider==='codex'){
+  if(!events.some(e=>e.type==='turn.completed'))throw Error('Invalid generator result');
+  const messages=events.filter(e=>e.type==='item.completed'&&e.item?.type==='agent_message');const result=messages.at(-1)?.item.text;
+  if(typeof result!=='string')throw Error('Invalid generator result');return result;
+ }
+ if(!events.some(e=>e.type==='step_finish'&&e.part?.reason==='stop'))throw Error('Invalid generator result');
+ const text=events.filter(e=>e.type==='text').map(e=>e.part?.text);if(!text.length||text.some(t=>typeof t!=='string'))throw Error('Invalid generator result');return text.join('');
+}

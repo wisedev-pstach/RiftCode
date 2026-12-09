@@ -1,0 +1,32 @@
+import {createBundleReader} from '../src/main/context-generation/bundle';
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import * as fs from 'node:fs/promises';
+import {join} from 'node:path';
+import {execFileSync} from 'node:child_process';
+import {createNativeGenerationService} from '../src/main/context-generation/native';
+import {createContextService} from '../src/main/context/service';
+import {nativeMainFixture} from './context-generation-native-bridge.test';
+import {spawn} from 'node:child_process';
+test('bundle reports excluded secrets/generated inputs without altering comparison membership',async()=>{
+ const scope={repositoryToken:'r',comparisonToken:'c'},paths=['src/code.ts','secrets.ts','build/generated.ts','.env.ts','readme.md'];let reads=0;
+ const reader=createBundleReader({current:()=>({scope,label:'Fixture',paths}),codeProvenance:()=>({side:'preimage',revision:'a'.repeat(40)}),readCode:async()=>{reads++;return 'x'},sources:()=>[],background:()=>''});
+ const bundle=await reader.capture({scope,provider:'claude',sourceIds:[],includeBackground:false},new AbortController().signal);assert.equal(bundle.files[0].provenance?.side,'preimage');reads=0;
+ const inventory=await reader.describe({scope,provider:'claude',sourceIds:[],includeBackground:false});assert.equal(reads,1);assert.equal(inventory.files[0].provenance?.revision,'a'.repeat(40));assert.deepEqual(inventory.skippedFiles?.map(f=>f.path),paths.slice(1));assert.equal(paths.length,5);
+});
+test('native scope is discovered, explicit prepare alone reads bundle; cached bodies and background are fingerprint-bound; accept persists privately',async()=>{
+ const base=await fs.mkdtemp('/opt/data/cache/scratch/generation-native-'),root=join(base,'repo'),userData=join(base,'private');await fs.mkdir(root);await fs.mkdir(userData);
+ const git=(...a:string[])=>execFileSync('git',a,{cwd:root,encoding:'utf8'}).trim();git('init','-q');git('config','user.email','fixture@example.invalid');git('config','user.name','Fixture');await fs.writeFile(join(root,'code.ts'),'export const value=1;\n');git('add','.');git('commit','-qm','fixture');const revision=git('rev-parse','HEAD');
+ const snapshot:any={root,name:'Fixture',branch:'main',comparisonId:'commit:fixture',targetBranch:null,startRevision:revision,endRevision:revision,files:[{path:'code.ts',status:'added'}],updatedAt:1};let epoch='one',reads=0,runs=0;
+ const getBinding=()=>({key:'native',epoch,snapshot});const local=await createContextService({userData,getRepository:()=>({snapshot,epoch}),chooseReference:async()=>null});const discovered=await local.discover({requestId:'fixture-discover'});assert.equal(discovered.ok,true);if(!discovered.ok)throw Error('discover');const scope=discovered.scope;
+ const service=await createNativeGenerationService({userData,binding:getBinding()!,getBinding,local:async()=>local,sources:async()=>{reads++;return [{id:'cached',label:'Policy',body:'Fixture evidence'}]},background:async()=> 'Saved background',adapter:{providers:[{id:'claude',available:true,reason:'Fixed fixture only'}],run:async(_p,input)=>{runs++;assert.match(input,/Fixture evidence/);assert.match(input,/Saved background/);const claim={text:'Fixture',evidence:[{path:'code.ts',line:1}],uncertainty:'Synthetic fixture, not model output'};return await new Promise<string>((resolve,reject)=>{const child=spawn(process.execPath,['-e',`let input='';process.stdin.on('data',v=>input+=v);process.stdin.on('end',()=>{if(!input.includes('Fixture evidence'))process.exit(9);process.stdout.write(${JSON.stringify(JSON.stringify({purpose:claim,priorities:[],files:[{path:'code.ts',role:'Model',what:claim,purpose:claim,placement:claim,watchFor:claim}]}))});});`],{cwd:userData,shell:false,env:{},stdio:['pipe','pipe','pipe']});let output='';child.stdout.on('data',v=>output+=v);child.on('error',reject);child.on('close',code=>code===0?resolve(output):reject(Error('Fixed fixture failed')));child.stdin.end(input)});}}});
+ assert.equal((await service.load({scope})).accepted,null);assert.equal(reads,0);assert.equal(runs,0);
+ await assert.rejects(service.prepare({scope:{...scope,comparisonToken:'forged'},provider:'claude',sourceIds:[],includeBackground:false}),/stale/);
+ const bridge=nativeMainFixture(service).api;
+ const plan=await bridge.prepare({scope,provider:'claude',sourceIds:['cached'],includeBackground:true});assert.equal(runs,0);const preview=await bridge.generate({scope,planId:plan.id,requestId:'fixture',consent:true});assert.equal(runs,1);assert.equal((await bridge.load({scope})).accepted,null);
+ await bridge.accept({scope,previewId:preview.id});const saved=await bridge.load({scope});assert.equal(saved.accepted?.included,false);assert.equal(saved.accepted?.id,preview.id);
+ const slow=await createNativeGenerationService({userData,binding:getBinding(),getBinding,local:async()=>local,sources:async()=>{entered();await new Promise<void>(r=>release=r);return []},background:async()=>''});
+ let release!:()=>void,entered!:()=>void;const started=new Promise<void>(r=>entered=r);const preparing=slow.prepare({scope,provider:'claude',sourceIds:['cached'],includeBackground:false});const rejected=assert.rejects(preparing,/stale/);await started;let disposed=false;const disposing=slow.dispose().then(()=>{disposed=true});await new Promise(r=>setImmediate(r));assert.equal(disposed,false,'dispose must await in-flight native reads/persistence as well as provider processes');release();await rejected;await disposing;
+ await fs.rename(root,join(base,'original-repo'));await fs.mkdir(root);await assert.rejects(service.load({scope}),/identity|changed|stale/);
+ epoch='two';await assert.rejects(service.load({scope}),/stale|changed/);await service.dispose();await local.dispose();await fs.rm(base,{recursive:true});
+});

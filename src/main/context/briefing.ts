@@ -1,13 +1,15 @@
 import path from 'node:path';
 import type { RepositorySnapshot } from '../../shared/contracts';
 import type * as C from '../../shared/context-workspace';
-import { relativePath } from './io';
+
 import { describe, isTest, layer, signals } from './analysis';
 import { associations, docRef, featureDto, type Loaded, type FeatureData, parserText } from './sources';
 import { parseTasks } from './spec';
 const ranks = ['Contract', 'API / UI', 'Use case', 'Validation', 'Service', 'Domain / model', 'Provider / adapter', 'Persistence', 'Migration', 'Wiring / config', 'Other', 'Test'];
 export async function buildBriefing(data: Loaded, selected: FeatureData | null, snapshot: RepositorySnapshot, check: () => void): Promise<C.ContextBriefing> {
-    const files = [...new Map(snapshot.files.filter(f => relativePath(f.path)).map(f => [f.path, f])).values()];
+    // Read eligibility is not comparison membership. Build outputs and binaries
+    // remain real changes even though they are never semantic summary sources.
+    const files = [...new Map(snapshot.files.map(f => [f.path, f])).values()];
     const paths = files.map(f => f.path);
     const groups = new Map<string, C.ContextReviewGroup>();
     const chains = new Map<string, C.ContextChain>(), decisions = new Map<string, C.ContextDecision>();
@@ -36,9 +38,9 @@ export async function buildBriefing(data: Loaded, selected: FeatureData | null, 
     const bounded: C.ContextReviewGroup[] = [];
     for (const g of groups.values()) {
         g.steps.sort((a, b) => ranks.indexOf(a.layer) - ranks.indexOf(b.layer) || a.name.replace(/^I(?=[A-Z])/, '').localeCompare(b.name.replace(/^I(?=[A-Z])/, '')) || (/^I[A-Z]/.test(a.name) ? -1 : 1));
-        for (let i = 0; i < g.steps.length; i += 20)
-            bounded.push({ ...g, key: `${g.key}:${i / 20}`, title: g.steps.length > 20 ? `${g.title} · Part ${i / 20 + 1}` : g.title, steps: g.steps.slice(i, i + 20) });
+        bounded.push(g);
     }
-    const summary = selected?.docs.find(d => /(^|\/)(fo|spec)\.md$/.test(d.rel)) ?? (selected?.docs ?? data.docs)[0];
-    return { feature: featureDto(selected), summary: summary ? { text: summary.text.slice(0, 1600), source: docRef(summary) } : null, groups: bounded, chains: [...chains.values()], decisions: [...decisions.values()], totals: { changed: files.length, mapped, unmapped: files.length - mapped, tests: files.filter(f => isTest(f.path)).length }, signals: { coverage: 'partial', files: files.map(signals) }, documents: (selected?.docs ?? data.docs).map(d => docRef(d)) };
+    // Local parsers collect evidence, not semantic understanding. Even a selected
+    // spec is a source, never an agent-authored summary (nor an arbitrary manifest).
+    return { feature: featureDto(selected), summary: null, groups: bounded, chains: [...chains.values()], decisions: [...decisions.values()], totals: { changed: files.length, mapped, unmapped: files.length - mapped, tests: files.filter(f => isTest(f.path)).length }, signals: { coverage: 'partial', files: files.map(signals) }, documents: (selected?.docs ?? data.docs).map(d => docRef(d)) };
 }
