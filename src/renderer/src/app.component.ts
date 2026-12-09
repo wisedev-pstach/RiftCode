@@ -14,9 +14,12 @@ import {
 } from "@angular/core";
 import { marked } from "marked";
 import {remoteSnapshotContext,type RemoteUiState} from './remote-context.component';
+import {GitWorkspaceComponent} from './git-workspace.component';
+import type {GitWorkspaceApi} from '../../shared/git-workspace';
 import {ContextWorkspaceComponent} from "./context-workspace.component";
 import type {ContextGenerationApi,GeneratedContext,GenerationState} from '../../shared/context-generation';
 import type {ContextApi,ContextPanelMode,ContextScope} from "../../shared/context-workspace";
+import {TabActivityComponent} from './tab-activity.component';
 import {ReviewTerminalComponent} from './review-terminal.component';
 import type {ReviewContext} from '../../shared/review-request';
 import { AiTerminalComponent } from './ai-terminal.component';
@@ -543,11 +546,15 @@ function buildExplorerEntries(
 @Component({
   selector: "rift-root",
   standalone: true,
-  imports: [ContextWorkspaceComponent, ReviewTerminalComponent, AiTerminalComponent, SearchableSelectComponent],
+  imports: [TabActivityComponent, GitWorkspaceComponent, ContextWorkspaceComponent, ReviewTerminalComponent, AiTerminalComponent, SearchableSelectComponent],
   templateUrl: "./app.component.html",
   changeDetection: ChangeDetectionStrategy.OnPush
 })
 export class AppComponent implements OnInit, OnDestroy {
+  readonly gitWorkspaceKey=computed(()=>{const repo=this.repository();return JSON.stringify([repo?.root,repo?.comparisonId,repo?.targetBranch]);});
+  readonly gitWorkspaceApi=(window.rift as typeof window.rift & {gitWorkspace?:GitWorkspaceApi}).gitWorkspace;
+  insertGitRequest(text:string):void {const terminal=this.aiTerminal;if(!terminal)return;const draft=terminal.pending();if(draft){terminal.retain(draft+'\n\n'+text);return;}void terminal.insert(text);}
+  refreshAfterGit():void {void this.refreshRepository();}
   readonly platform = window.rift.platform;
   readonly appVersion = versionManifest.version;
   readonly updateStatus = signal<UpdateStatus | null>(null);

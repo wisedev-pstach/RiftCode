@@ -58,6 +58,7 @@
            }
         </div>
       <div class="comparison-picker">
+        <rift-git-workspace [bridge]="gitWorkspaceApi" [contextKey]="gitWorkspaceKey()" (refreshed)="refreshAfterGit()" [agentReady]="terminalReady()" (insertRequest)="insertGitRequest($event)" (openAgent)="openTerminal()"/>
         <button class="repository-switcher" (click)="chooseRepository()" [title]="repository()!.root">
           {{ repository()!.name }}
         </button>
@@ -481,8 +482,8 @@
         <nav class="review-rails" aria-label="Workspace tools">
           @if(contextApi){<button class="review-rail context-rail" [class.active]="contextPanelOpen()" [attr.aria-expanded]="contextPanelOpen()" (click)="contextPanelOpen()?closeContextWorkspace():openContextWorkspace()" title="Context workspace" aria-label="Open context workspace"><span aria-hidden="true">C</span><small>Context</small></button>}
           <button class="review-rail" [class.active]="reviewSidebarOpen() && !contextPanelOpen()" [attr.aria-expanded]="reviewSidebarOpen() && !contextPanelOpen()" (click)="toggleContextNotes()" title="Review notes" aria-label="Open review notes"><span class="note-icon" aria-hidden="true">N</span><small>Notes</small>@if (notes().length) { <b>{{ notes().length }}</b> }</button>
-          <button class="review-rail conversation-rail" [class.active]="terminalOpen() && !reviewWorkbenchOpen()" (click)="openTerminal()" title="New or resume a Claude Code, OpenCode or Codex session" aria-label="Agent"><span aria-hidden="true">&gt;_</span><small>Agent</small></button>
-          <button class="review-rail review-mode-rail" [class.active]="terminalOpen() && reviewWorkbenchOpen()" (click)="prepareTerminalReview()" title="Review comparison, current file or selected notes" aria-label="Open code review"><span class="review-mark" aria-hidden="true">R</span><small>Review</small></button>
+          <button class="review-rail conversation-rail" [class.active]="terminalOpen() && !reviewWorkbenchOpen()" (click)="openTerminal()" [title]="agentActivity.label" [attr.aria-description]="agentActivity.label" aria-label="Agent"><span aria-hidden="true">&gt;_</span><small>Agent</small><rift-tab-activity #agentActivity [root]="repository()!.root" [session]="aiTerminal?.state() ?? null" [starting]="aiTerminal?.starting() ?? false" [error]="aiTerminal?.error() ?? ''" [disconnected]="aiTerminal?.disconnected() ?? false" [visible]="terminalOpen() && !reviewWorkbenchOpen() && !(contextPanelOpen() && contextPanelMode()==='full')"/></button>
+          <button class="review-rail review-mode-rail" [class.active]="terminalOpen() && reviewWorkbenchOpen()" (click)="prepareTerminalReview()" [title]="reviewActivity.label" [attr.aria-description]="reviewActivity.label" aria-label="Open code review"><span class="review-mark" aria-hidden="true">R</span><small>Review</small><rift-tab-activity #reviewActivity [root]="repository()!.root" [session]="reviewTerminal?.state() ?? null" [starting]="reviewTerminal?.starting() ?? false" [error]="reviewTerminal?.error() ?? ''" [disconnected]="reviewTerminal?.disconnected() ?? false" [visible]="terminalOpen() && reviewWorkbenchOpen() && !(contextPanelOpen() && contextPanelMode()==='full')"/></button>
         </nav>
         <div class="notes-drawer" [hidden]="!reviewSidebarOpen()">
         @if (reviewSidebarOpen()) {

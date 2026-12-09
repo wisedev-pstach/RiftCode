@@ -2,7 +2,7 @@
 
 > A visual, AI-native workspace for understanding, reviewing, and refining code changes.
 
-[![Version](https://img.shields.io/badge/version-0.8.5-c8ff63?style=flat-square&labelColor=171b21)](./version.json)
+[![Version](https://img.shields.io/badge/version-0.10.0-c8ff63?style=flat-square&labelColor=171b21)](./version.json)
 [![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20macOS-8ea0b2?style=flat-square&labelColor=171b21)](#getting-started)
 [![License](https://img.shields.io/badge/license-MIT-8ea0b2?style=flat-square&labelColor=171b21)](./LICENSE)
 
@@ -71,6 +71,8 @@ Rift brings the review surface and the AI conversation together:
 - **See the complete change** in a focused, syntax-highlighted diff instead of reviewing code through chat fragments.
 - **Navigate by structure** with the flat Changes list or the full repository Explorer.
 - **Keep context beside code** with a compact dock or expanded workspace: optional sources, explicit Confluence/DevOps retrieval, and agent-written explanations with citations. [Context guide](docs/AGENT-CONTEXT.md).
+- **Use Git without leaving the workspace:** checkout, selected-file commits, history, fetch, upstream push and fast-forward merge in a compact [Git modal](docs/GIT-CONTROLS.md).
+- **See session activity** on the Agent/Review tabs with [subtle outlines and honest status cues](docs/TAB-ACTIVITY.md).
 - **Build review state** by marking files or entire folders reviewed and keeping notes attached to exact lines.
 - **Ask with real context** by sending selected lines, files, review notes, and project references to a coding agent.
 - **Stay in control** by inspecting the agent's tool activity and editing the working tree directly when a fix is needed.

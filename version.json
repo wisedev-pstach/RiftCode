@@ -1,9 +1,11 @@
 {
-  "version": "0.8.5",
+  "version": "0.10.0",
   "releaseNotes": [
     "Explicit Confluence and Azure DevOps work-item/wiki context retrieval, with source content, provenance and refresh state.",
     "Shared read-only MCP connections with Claude Code, Codex and OpenCode settings import; no DevOps pull-request fetching.",
     "Fetched content is shared with agent/review requests only after explicit inclusion; manual and no-context workflows remain available.",
-    "Retained Context dock/full views and existing Agent/Review sessions remain independent from retrieval."
+    "Retained Context dock/full views and existing Agent/Review sessions remain independent from retrieval.",
+    "Compact Git controls for local branch switching, selected-file commits, recent commits, fetch, upstream push and fast-forward-only merges.",
+    "Prepare an editable Git action brief for the Agent without submitting or executing it automatically."
   ]
 }

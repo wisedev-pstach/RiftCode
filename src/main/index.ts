@@ -13,6 +13,7 @@ import type { AgentConversationHistory, AgentConversationMessage, AgentId, Agent
 import versionManifest from "../../version.json";
 import { TerminalWorkspace } from './terminal-workspace';
 import { terminalLaunch, terminalEnvironment } from './terminal-service';
+import {prepareActivityLaunch} from './terminal-activity';
 import type { TerminalProvider } from '../shared/terminal';
 import { assertTerminalProvider, providerArgs, openCodeInteractiveArgs } from '../shared/terminal';
 import { listTerminalSessions, listOpenCodeSessions } from './terminal-sessions';
@@ -24,6 +25,9 @@ import { RemoteContextManager } from './remote-context/manager';
 import { createRemoteContextService, remoteDriverIsCurrent } from './remote-context/service';
 import { createRemoteDriver } from './remote-context/driver';
 import { registerRemoteContextIpc } from './remote-context/ipc';
+import {registerGitWorkspaceIpc} from './git-workspace/ipc';
+import {createGitWorkspaceService, type GitBinding} from './git-workspace/service';
+import type {GitWorkspaceApi} from '../shared/git-workspace';
 import {GenerationManager} from './context-generation/manager';
 import {createNativeGenerationService} from './context-generation/native';
 import {createProviderManagedAdapter} from './context-generation/provider-adapter';
@@ -52,9 +56,16 @@ async function providerSessions(root:string,provider:TerminalProvider):Promise<A
     return terminalMetadataCommand(command,['session','list','--format','json'],root);
   });
 }
-const terminals = new TerminalWorkspace(resolveTerminalCommand,providerSessions,async(provider,mode,id,command,root)=>{
-  if(provider!=='opencode')return providerArgs(provider,mode,id);
-  return openCodeInteractiveArgs(mode,id,await terminalMetadataCommand(command,['--help'],root));
+const terminals = new TerminalWorkspace(resolveTerminalCommand,providerSessions,async(provider,mode,id,command,root,binding)=>{
+  if(provider==='opencode')return openCodeInteractiveArgs(mode,id,await terminalMetadataCommand(command,['--help'],root));
+  const args=providerArgs(provider,mode,id);
+  // Optional observation only at explicit Start; never probe accounts/models, edit user config or auto-trust hooks.
+  if(/\.(cmd|bat)$/i.test(command))return args;
+  try{
+    const text=await terminalMetadataCommand(command,['--version'],root);
+    const version=text.match(/(?:^|\s)(\d+\.\d+\.\d+)(?:\s|$)/)?.[1]??'';
+    return await prepareActivityLaunch({provider,version,command,args,root,binding,resumeSessionId:id});
+  }catch{return args;}
 });
 
 const terminal=terminals.terminal;
@@ -936,14 +947,14 @@ function watchRepository(root: string): void {
   }
 }
 
-function queueRepositoryLoad(path: string, comparisonId: string, targetBranch: string, generation: number): Promise<RepositorySnapshot> {
+function queueRepositoryLoad(path: string, comparisonId: string, targetBranch: string, generation: number, isCurrent: () => boolean = () => true): Promise<RepositorySnapshot> {
   const load = repositoryLoadQueue.then(() => loadRepository(path, comparisonId, targetBranch));
   repositoryLoadQueue = load.then(() => undefined, () => undefined);
   return load.then(async (loaded) => {
-    if (repositoryGeneration === generation) {
+    if (repositoryGeneration === generation && isCurrent()) {
       const generationSnapshot = ++contextSnapshotGeneration;
       await contextGenerationManager?.invalidate();
-      if (repositoryGeneration !== generation || contextSnapshotGeneration !== generationSnapshot) return loaded;
+      if (repositoryGeneration !== generation || contextSnapshotGeneration !== generationSnapshot || !isCurrent()) return loaded;
       snapshot = loaded;
       currentRepositoryPath = loaded.root;
       if (activeComparisonId === comparisonId) activeComparisonId = loaded.comparisonId;
@@ -1040,6 +1051,49 @@ function registerRemoteIpc(): void {
   }, contextEpoch);
 }
 
+let gitWorkspaceService: ReturnType<typeof createGitWorkspaceService> | null = null;
+let gitTerminalStarts=0,gitAgentStarts=0;
+function assertGitWorkspaceIdle():void {
+  if(gitWorkspaceService?.isMutating())throw Error('A Git operation is running. Wait for it to finish before starting Agent or Review.');
+}
+function gitWorkspaceBinding(): GitBinding | null {
+  const current=contextBinding();if(!current)return null;
+  // Resolved comparison/target strings are publication output (auto may resolve
+  // during checkout), not intent. Explicit changes increment comparison generation;
+  // root/frame generations still fence A→B→A and renderer replacement.
+  return {key:current.key,root:current.snapshot.root,epoch:JSON.stringify([repositoryGeneration,contextComparisonGeneration,contextRendererGeneration,contextFrameGeneration,currentRepositoryPath,contextQuitting])};
+}
+function gitWorkspaceBusyReason(): string | null {
+  if(gitTerminalStarts||gitAgentStarts)return 'Agent or Review is starting. Wait, then stop it explicitly before Git operations.';
+  if(activeAgentProcess)return 'Stop Agent explicitly before Git operations.';
+  if(terminals.terminal.read(null,0).state?.status==='running')return 'Stop Agent terminal explicitly before Git operations.';
+  if(terminals.review.read(null,0).state?.status==='running')return 'Stop Review terminal explicitly before Git operations.';
+  return null;
+}
+function getGitWorkspaceService(): GitWorkspaceApi {
+  gitWorkspaceService ??= createGitWorkspaceService({getBinding:gitWorkspaceBinding,busyReason:gitWorkspaceBusyReason,
+    onChanged:async binding=>{
+      // Never publish an obsolete operation into a replacement workspace.
+      if(gitWorkspaceBinding()?.epoch!==binding.epoch||gitWorkspaceBinding()?.key!==binding.key)return;
+      contextSnapshotGeneration++;
+      await Promise.all([contextManager?.invalidate(),contextRemoteManager?.invalidate()]);
+      if(gitWorkspaceBinding()?.epoch!==binding.epoch)return;
+      // queueRepositoryLoad owns generation invalidation and snapshot publication.
+      // The successful mutation receipt owns the explicit renderer refresh; sending
+      // repository:changed as well would race a second App refresh against it.
+      await queueRepositoryLoad(binding.root,activeComparisonId,activeTargetBranch,repositoryGeneration,
+        ()=>gitWorkspaceBinding()?.epoch===binding.epoch&&gitWorkspaceBinding()?.key===binding.key);
+    }});
+  return gitWorkspaceService;
+}
+function registerGitIpc(): void {
+  registerGitWorkspaceIpc(ipcMain,async()=>getGitWorkspaceService(),raw=>{
+    const event=raw as IpcMainInvokeEvent;assertTrustedSender(event);const binding=gitWorkspaceBinding();
+    const check=()=>{assertTrustedSender(event);if(!mainWindow||mainWindow.isDestroyed()||event.sender.isDestroyed()||!binding||gitWorkspaceBinding()?.epoch!==binding.epoch||gitWorkspaceBinding()?.key!==binding.key)throw Error('Git scope changed; operation may have completed.');};
+    check();return check;
+  });
+}
+
 function registerIpc(): void {
   registerContextWorkspaceIpc(ipcMain, () => getContextManager().current(), event => {
     assertTrustedSender(event as IpcMainInvokeEvent);
@@ -1054,10 +1108,11 @@ function registerIpc(): void {
     if (generation!==repositoryGeneration || snapshot?.root!==root || currentRepositoryPath!==root) throw new Error('Repository changed.');
     return sessions;
   });
-  ipcMain.handle('terminal:start', (event, provider, mode, cols, rows, resumeSessionId, slot) => {
-    assertTrustedSender(event);
+  ipcMain.handle('terminal:start', async (event, provider, mode, cols, rows, resumeSessionId, slot) => {
+    assertTrustedSender(event);assertGitWorkspaceIdle();
     if (!snapshot || snapshot.root !== currentRepositoryPath) throw new Error('Open a repository first.');
-    return terminals.slot(slot).start(snapshot.root, provider, mode, cols, rows, resumeSessionId);
+    gitTerminalStarts++;
+    try{return await terminals.slot(slot).start(snapshot.root, provider, mode, cols, rows, resumeSessionId);}finally{gitTerminalStarts--;}
   });
   ipcMain.handle('terminal:read', (event, id, cursor, slot) => {
     assertTrustedSender(event);
@@ -1296,8 +1351,8 @@ function registerIpc(): void {
     return getAgentSession(id as AgentId, sessionId);
   });
 
-  ipcMain.handle("agent:run", (event, runId: unknown, id: unknown, model: unknown, mode: unknown, prompt: unknown, resourcePaths: unknown, sessionId: unknown) => {
-    assertTrustedSender(event);
+  ipcMain.handle("agent:run", async (event, runId: unknown, id: unknown, model: unknown, mode: unknown, prompt: unknown, resourcePaths: unknown, sessionId: unknown) => {
+    assertTrustedSender(event);assertGitWorkspaceIdle();
     if (typeof runId !== "string" || !runId || runId.length > 100) throw new Error("Invalid agent run identifier.");
     if (typeof id !== "string" || !Object.hasOwn(AGENTS, id)) throw new Error(`Unsupported agent: ${String(id)}`);
     if (model !== null && (typeof model !== "string" || model.length > 200)) throw new Error("Invalid agent model.");
@@ -1312,7 +1367,8 @@ function registerIpc(): void {
     if (sessionId !== undefined && (typeof sessionId !== "string" || !/^[a-zA-Z0-9_-]{8,100}$/.test(sessionId))) {
       throw new Error("Invalid agent session identifier.");
     }
-    return runAgent(runId, id as AgentId, model as string | null, mode, prompt, availableResourcePaths, sessionId as string | undefined);
+    gitAgentStarts++;
+    try{return await runAgent(runId, id as AgentId, model as string | null, mode, prompt, availableResourcePaths, sessionId as string | undefined);}finally{gitAgentStarts--;}
   });
 
   ipcMain.handle("agent:interrupt", (event) => {
@@ -1442,6 +1498,7 @@ if (!hasLock) {
     registerGenerationIpc();
     registerIpc();
     registerRemoteIpc();
+    registerGitIpc();
     createWindow();
 
     app.on("activate", () => {

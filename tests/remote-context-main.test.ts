@@ -15,7 +15,15 @@ test('native consent never renders unrecognized detail containing configuration 
  f.consent({response:1});assert.equal(await pending,false);
  assert.ok(!JSON.stringify(f.dialogs).includes('private-credential'),'unrecognized driver detail must not reach native consent');
 });
-test('ready entrypoint registers both namespaces before creating a window',()=>{assert.match(source,/registerIpc\(\);\s+registerRemoteIpc\(\);\s+createWindow\(\)/)});
+test('ready entrypoint registers all namespaces before creating a window',()=>{
+ const ast=ts.createSourceFile('index.ts',source,ts.ScriptTarget.Latest,true);let calls:string[]=[];
+ const visit=(node:ts.Node):void=>{if(ts.isCallExpression(node)&&ts.isPropertyAccessExpression(node.expression)&&node.expression.name.text==='then'&&node.expression.expression.getText(ast)==='app.whenReady()'){
+  const callback=node.arguments[0];assert.ok(callback&&ts.isArrowFunction(callback)&&ts.isBlock(callback.body));
+  calls=callback.body.statements.flatMap(statement=>ts.isExpressionStatement(statement)&&ts.isCallExpression(statement.expression)&&ts.isIdentifier(statement.expression.expression)?[statement.expression.expression.text]:[]);
+ }ts.forEachChild(node,visit);};visit(ast);
+ const windowIndex=calls.indexOf('createWindow');assert.ok(windowIndex>=0);
+ for(const name of ['registerGenerationIpc','registerIpc','registerRemoteIpc','registerGitIpc'])assert.ok(calls.indexOf(name)>=0&&calls.indexOf(name)<windowIndex,name);
+});
 function fixture(){
  const ast=ts.createSourceFile('index.ts',source,ts.ScriptTarget.Latest,true);const names=new Set(['contextEpoch','contextBinding','getRemoteContextManager','chooseRemoteConfig','confirmRemoteStart','openRemoteAuthorization','invalidateContextRenderer','beforeContextQuit','openRepository','registerIpc','registerRemoteIpc','assertTrustedSender']);
  const states=new Set(['mainWindow','snapshot','activeComparisonId','activeTargetBranch','repositoryGeneration','currentRepositoryPath']);

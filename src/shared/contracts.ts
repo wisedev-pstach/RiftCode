@@ -148,6 +148,7 @@ export interface RiftApi {
   context?: import('./context-workspace').ContextApi;
   remoteContext?: import('./remote-context').RemoteContextApi;
   contextGeneration?: import('./context-generation').ContextGenerationApi;
+  gitWorkspace?: import('./git-workspace').GitWorkspaceApi;
   terminalSendTracked(id:string,text:string):Promise<void>;
   promptSummaries():Promise<PromptSummary[]>;
   promptPatch(id:string,path:string,viewId:string):Promise<FilePatch>;

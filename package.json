@@ -1,6 +1,6 @@
 {
   "name": "rift",
-  "version": "0.8.5",
+  "version": "0.10.0",
   "description": "A visual, AI-native code review workspace focused on branch diffs.",
   "license": "MIT",
   "main": "app-out/main/index.js",
@@ -11,11 +11,13 @@
   "scripts": {
     "test": "tsx --test --test-concurrency=1 tests/*.test.ts && npm run test:installer",
     "test:installer": "node --test tests/mac-preview-installer.test.cjs",
-    "test:ui": "npm run build && playwright test && npm run test:context-ui && npm run test:remote-context-ui && npm run test:briefing-ui && npm run test:hydration-ui",
+    "test:ui": "npm run build && playwright test && npm run test:context-ui && npm run test:remote-context-ui && npm run test:briefing-ui && npm run test:hydration-ui && npm run test:git-ui && npm run test:activity-ui",
     "test:context-ui": "vite build --config tests/context-harness/vite.config.ts && playwright test --config tests/context-harness/playwright.config.ts",
     "test:remote-context-ui": "vite build --config tests/remote-context-harness/vite.config.ts && playwright test --config tests/remote-context-harness/playwright.config.ts",
     "test:briefing-ui": "vite build --config tests/briefing-harness/vite.config.ts && playwright test --config tests/briefing-harness/playwright.config.ts",
     "test:hydration-ui": "vite build --config tests/briefing-harness/vite.config.ts && playwright test --config tests/briefing-harness/hydration.config.ts",
+    "test:git-ui": "vite build --config tests/git-harness/vite.config.ts && playwright test --config tests/git-harness/playwright.config.ts",
+    "test:activity-ui": "vite build --config tests/tab-activity-harness/vite.config.ts && playwright test --config tests/tab-activity-harness/playwright.config.ts",
     "dev": "electron-vite dev",
     "build": "npm run typecheck && electron-vite build",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.node.json && ngc -p src/renderer/tsconfig.app.json --noEmit",

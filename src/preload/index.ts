@@ -2,6 +2,11 @@ import { contextBridge, ipcRenderer } from "electron";
 import type { RiftApi } from "../shared/contracts";
 
 const api: RiftApi = {
+  gitWorkspace: Object.freeze({
+    load: input => ipcRenderer.invoke('git-workspace:load',input),
+    execute: input => ipcRenderer.invoke('git-workspace:execute',input),
+    cancel: input => ipcRenderer.invoke('git-workspace:cancel',input)
+  } satisfies NonNullable<RiftApi['gitWorkspace']>),
   contextGeneration: Object.freeze({
     load: input => ipcRenderer.invoke('rift:context-generation:load',input),
     prepare: input => ipcRenderer.invoke('rift:context-generation:prepare',input),

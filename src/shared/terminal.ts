@@ -1,6 +1,13 @@
 export type TerminalProvider = 'claude' | 'opencode' | 'codex';
 export type TerminalMode = 'review' | 'edit';
+export interface TerminalActivitySnapshot {
+  revision:number; runId:string;
+  status:'unknown'|'working'|'waiting'|'response-observed'|'cancelled'|'error';
+  reason:'observer-unavailable'|'request-submitted'|'approval-request-observed'|'provider-idle-observed'|'response-stop-observed'|'response-failure-observed'|'interrupted';
+}
 export interface TerminalState {
+  /** Informational native observations only; never permission or job-verification authority. */
+  activity?:TerminalActivitySnapshot;
   id: string; provider: TerminalProvider; mode: TerminalMode; cwd: string;
   status: 'running' | 'exited'; exitCode?: number;
   windowsPty?: {backend:'conpty'|'winpty';buildNumber?:number};

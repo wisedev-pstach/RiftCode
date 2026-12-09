@@ -1317,7 +1317,8 @@ test('terminal-first workspace retains session, inserts selection without Enter 
 });
 
 for(const width of [1024,1440])for(const theme of ['dark','light'])test(`native metadata fixture parity ${theme} ${width} across all providers`,async({page})=>{
- test.setTimeout(60000);
+ // Host-contention replay completed unchanged assertions after 82s; observation budget only.
+ test.setTimeout(180000);
  const sessions=await nativeSessionMetadata();
  await page.setViewportSize({width,height:900});
  await page.emulateMedia({reducedMotion:'reduce'});
@@ -1381,7 +1382,8 @@ for(const width of [1024,1440])for(const theme of ['dark','light'])test(`native 
 
 for(const width of [1024,1280,1440])for(const theme of ['dark','light']) {
  test(`visual evidence ${theme} ${width}: launcher loading running inspector`,async({page})=>{
-  test.setTimeout(60000);
+  // Host-contention replay completed all assertions after 109s; no application deadline changes.
+  test.setTimeout(180000);
   await page.setViewportSize({width,height:900});
   await page.emulateMedia({reducedMotion:'reduce'});
   await expect(page.getByRole('region',{name:'Launch AI session'})).toBeVisible();
@@ -1574,6 +1576,7 @@ test('Review is full-workspace only and restores the retained Agent pin',async({
 
 test('Review finding opens a real syntax-coloured Changes diff and focuses provenance without saving a note',async({page})=>{
  await page.getByRole('button',{name:'Open code review',exact:true}).click();
+ await expect(page.locator('rift-review-terminal')).toBeAttached();
  await page.evaluate(()=>{const host=document.querySelector('rift-review-terminal')!;(window as any).ng.getComponent(host).navigate.emit({path:'src/changed.ts',line:2,column:1});});
  await expect(page.locator('.diff-row.addition.source-target')).toContainText('new');
  await expect(page.locator('.source-target')).toBeFocused();
@@ -1612,6 +1615,7 @@ test('Review references are keyboard-discoverable and unchanged source is syntax
 
 for(const outcome of ['resolve','reject'])test(`obsolete Review reference ${outcome} cannot replace a newer target or error`,async({page})=>{
  await page.getByRole('button',{name:'Open code review',exact:true}).click();
+ await expect(page.locator('rift-review-terminal')).toBeAttached();
  await page.evaluate(()=>{const f=window as any,read=f.rift.readRepositoryViewFile;let first=true;f.rift.readRepositoryViewFile=(path:string)=>{if(!first)return read(path);first=false;return new Promise((resolve,reject)=>{f.oldSourceResolve=()=>resolve({path,content:'old',binary:false,truncated:false});f.oldSourceReject=()=>reject(new Error('obsolete reference'));});};const c=f.ng.getComponent(document.querySelector('rift-review-terminal'));c.navigate.emit({path:'src/my file.ts',line:12,column:3});});
  await page.evaluate(()=>(window as any).ng.getComponent(document.querySelector('rift-review-terminal')).navigate.emit({path:'src/changed.ts',line:2,column:1}));
  await expect(page.locator('.source-target')).toContainText('new');
@@ -1651,6 +1655,7 @@ for(const width of [1024,1440])for(const theme of ['dark','light'])test(`Review 
 for(const mode of ['unified','split'])test(`Review finding retains ${mode} layout and expands real context outside the hunk`,async({page})=>{
  await page.evaluate(mode=>{const f=window as any,c=f.ng.getComponent(document.querySelector('rift-root'));c.diffMode.set(mode);f.patchContexts=[];f.rift.getFilePatch=async(path:string,full:boolean)=>{f.patchContexts.push(full);return {path,binary:false,patch:full?'@@ -1,3 +1,3 @@\n const a = 1;\n-old\n+new\n const outside = true;\n':'@@ -2 +2 @@\n-old\n+new\n'};};},mode);
  await page.getByRole('button',{name:'Open code review',exact:true}).click();
+ await expect(page.locator('rift-review-terminal')).toBeAttached();
  await page.evaluate(()=>(window as any).ng.getComponent(document.querySelector('rift-review-terminal')).navigate.emit({path:'src/changed.ts',line:3,column:1}));
  await expect(page.locator('.source-target')).toContainText('outside');await expect(page.locator('.source-target')).toBeFocused();
  await expect(page.locator('.source-target')).toHaveClass(/context/);await expect(page.locator('.source-target .hljs-keyword')).toHaveText('const');
@@ -1661,6 +1666,7 @@ for(const mode of ['unified','split'])test(`Review finding retains ${mode} layou
 test('Review deleted-file reference focuses the historical deletion without reading a nonexistent worktree file',async({page})=>{
  await page.evaluate(()=>{const f=window as any,c=f.ng.getComponent(document.querySelector('rift-root'));c.repository.set({...c.repository(),files:[{path:'src/changed.ts',status:'deleted',additions:0,deletions:2}]});f.rift.readRepositoryViewFile=async()=>{throw new Error('Must not read deleted worktree file');};f.rift.getFilePatch=async(path:string)=>({path,binary:false,patch:'@@ -1,2 +0,0 @@\n-const removed = true;\n-const gone = true;\n'});});
  await page.getByRole('button',{name:'Open code review',exact:true}).click();
+ await expect(page.locator('rift-review-terminal')).toBeAttached();
  await page.evaluate(()=>(window as any).ng.getComponent(document.querySelector('rift-review-terminal')).navigate.emit({path:'src/changed.ts',line:2,column:1}));
  await expect(page.locator('.source-target.deletion')).toContainText('gone');await expect(page.locator('.source-target')).toBeFocused();
  await expect(page.getByRole('button',{name:'From Review',exact:true})).toBeVisible();
@@ -1668,6 +1674,7 @@ test('Review deleted-file reference focuses the historical deletion without read
 
 test('unavailable Review line never claims a focused finding or saved Note',async({page})=>{
  await page.getByRole('button',{name:'Open code review',exact:true}).click();
+ await expect(page.locator('rift-review-terminal')).toBeAttached();
  await page.evaluate(()=>(window as any).ng.getComponent(document.querySelector('rift-review-terminal')).navigate.emit({path:'src/my file.ts',line:900,column:1}));
  await expect(page.locator('.statusbar')).toContainText('Referenced line is unavailable');
  await expect(page.locator('.source-target,.source-reference,.review-note')).toHaveCount(0);
@@ -1697,6 +1704,7 @@ for(const outcome of ['resolve','reject'])for(const destination of ['repository'
 
 for(const kind of ['truncated','range'])test(`Review rejects an unavailable ${kind} target without claiming success`,async({page})=>{
  await page.getByRole('button',{name:'Open code review',exact:true}).click();
+ await expect(page.locator('rift-review-terminal')).toBeAttached();
  await page.evaluate(kind=>{const f=window as any;if(kind==='truncated')f.rift.readRepositoryViewFile=async(path:string)=>({path,content:'const first = 1;\nconst partial',binary:false,truncated:true});f.ng.getComponent(document.querySelector('rift-review-terminal')).navigate.emit({path:'src/my file.ts',line:kind==='truncated'?2:12,endLine:kind==='truncated'?2:900,column:1});},kind);
  await expect(page.locator('.statusbar')).toContainText('Referenced line is unavailable');await expect(page.locator('.source-target,.source-reference')).toHaveCount(0);
 });
@@ -1710,7 +1718,7 @@ test('deleted comparison paths remain discoverable as Review references when abs
 
 for(const theme of ['dark','light'])test(`source location metadata uses readable theme text ${theme}`,async({page})=>{
  if(theme==='light')await page.getByRole('button',{name:'Use light theme',exact:true}).click();
- await page.getByRole('button',{name:'Open code review',exact:true}).click();await page.evaluate(()=>(window as any).ng.getComponent(document.querySelector('rift-review-terminal')).navigate.emit({path:'src/my file.ts',line:12,column:3}));
+ await page.getByRole('button',{name:'Open code review',exact:true}).click();await expect(page.locator('rift-review-terminal')).toBeAttached();await page.evaluate(()=>(window as any).ng.getComponent(document.querySelector('rift-review-terminal')).navigate.emit({path:'src/my file.ts',line:12,column:3}));
  const location=page.locator('.source-location');await expect(location).toBeVisible();
  const muted=await page.evaluate(()=>{const span=document.createElement('span');span.style.color='var(--ws-muted)';document.body.append(span);const value=getComputedStyle(span).color;span.remove();return value;});
  await expect(location).toHaveCSS('color',muted);

@@ -1,0 +1,4 @@
+import {defineConfig} from '@playwright/test';
+import {resolve} from 'node:path';
+const evidence=resolve(process.env.RIFT_GIT_EVIDENCE_DIR??'test-results/git-controls');
+export default defineConfig({testDir:'.',testMatch:'git-controls.spec.ts',workers:1,timeout:300000,expect:{timeout:90000},outputDir:resolve(evidence,'results'),reporter:[['list'],['json',{outputFile:resolve(evidence,'browser-results.json')}]],use:{actionTimeout:90000,baseURL:'http://127.0.0.1:4193',viewport:{width:1440,height:900},launchOptions:{executablePath:process.env.CHROMIUM_EXECUTABLE,args:['--no-sandbox','--disable-dev-shm-usage']}},webServer:{cwd:process.cwd(),command:'node_modules/.bin/vite preview --config tests/git-harness/vite.config.ts --host 127.0.0.1 --port 4193 --strictPort',url:'http://127.0.0.1:4193',reuseExistingServer:false}});
