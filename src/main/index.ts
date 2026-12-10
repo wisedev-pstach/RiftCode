@@ -63,9 +63,11 @@ const terminals = new TerminalWorkspace(resolveTerminalCommand,providerSessions,
   // Optional observation only at explicit Start; never probe accounts/models, edit user config or auto-trust hooks.
   if(/\.(cmd|bat)$/i.test(command))return args;
   try{
-    const text=await terminalMetadataCommand(command,['--version'],root);
-    const version=text.match(/(?:^|\s)(\d+\.\d+\.\d+)(?:\s|$)/)?.[1]??'';
-    return await prepareActivityLaunch({provider,version,command,args,root,binding,resumeSessionId:id});
+    // Claude advertises additive settings input in bounded --help; do not gate updates
+    // on a version. Help is not a hook-schema validator: callbacks remain best-effort.
+    const text=await terminalMetadataCommand(command,[provider==='claude'?'--help':'--version'],root);
+    const version=provider==='claude'?'':text.match(/(?:^|\s)(\d+\.\d+\.\d+)(?:\s|$)/)?.[1]??'';
+    return await prepareActivityLaunch({provider,version,help:provider==='claude'?text:undefined,command,args,root,binding,resumeSessionId:id});
   }catch{return args;}
 });
 
@@ -1071,10 +1073,9 @@ function gitWorkspaceBinding(): GitBinding | null {
   return {key:current.key,root:current.snapshot.root,epoch:JSON.stringify([repositoryGeneration,contextComparisonGeneration,contextRendererGeneration,contextFrameGeneration,currentRepositoryPath,contextQuitting])};
 }
 function gitWorkspaceBusyReason(): string | null {
-  if(gitTerminalStarts||gitAgentStarts)return 'Agent or Review is starting. Wait, then stop it explicitly before Git operations.';
-  if(activeAgentProcess)return 'Stop Agent explicitly before Git operations.';
-  if(terminals.terminal.read(null,0).state?.status==='running')return 'Stop Agent terminal explicitly before Git operations.';
-  if(terminals.review.read(null,0).state?.status==='running')return 'Stop Review terminal explicitly before Git operations.';
+  // Retained/running sessions are not Git locks. Explicit Git actions keep their
+  // own mutex and fresh HEAD/index/worktree checks without controlling any PTY.
+  if(gitTerminalStarts||gitAgentStarts)return 'Agent or Review is starting. Wait for startup to finish.';
   return null;
 }
 function getGitWorkspaceService(): GitWorkspaceApi {

@@ -1,3 +1,4 @@
+import {claudeActivityHelp} from './fixtures/claude-activity-help';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,writeFile,rm} from 'node:fs/promises';
@@ -13,7 +14,7 @@ import {advanceTabActivity,emptyTabActivity} from '../src/renderer/src/tab-activ
 const until=async(fn:()=>boolean)=>{for(let n=0;n<300;n++){if(fn())return;await new Promise(r=>setTimeout(r,20));}assert.fail('harmless fixture deadline');};
 const binding={sessionId:'main-slot-a',generation:7};
 const uuid='11111111-1111-1111-1111-111111111111';
-async function prepared(provider:'claude'|'codex',root:string,extra:any={}){return prepareActivityLaunch({provider,version:provider==='claude'?'2.1.340':'0.175.0',command:process.execPath,args:providerArgs(provider,'review'),root,binding,runtime:process.execPath,...extra});}
+async function prepared(provider:'claude'|'codex',root:string,extra:any={}){return prepareActivityLaunch({help:claudeActivityHelp,provider,version:provider==='claude'?'2.1.340':'0.175.0',command:process.execPath,args:providerArgs(provider,'review'),root,binding,runtime:process.execPath,...extra});}
 function callback(launch:any,provider:string,event:string,input:any){
  const payload=JSON.stringify({session_id:uuid,cwd:input.cwd,hook_event_name:event,...input});
  let result;

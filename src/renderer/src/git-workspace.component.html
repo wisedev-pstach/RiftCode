@@ -9,7 +9,7 @@
  <nav role="tablist" aria-label="Git actions">@for(name of ['Changes','History','Sync','Merge','AI ✨'];track name){<button role="tab" [attr.aria-label]="name" [attr.aria-selected]="tab()===name" (click)="tab.set(name);pending.set(null)">@if(name==='AI ✨'){AI <svg class="git-sparkle" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 2 1.4 4.1L11.5 7.5l-4.1 1.4L6 13l-1.4-4.1L.5 7.5l4.1-1.4L6 2Zm6-1 .8 2.2L15 4l-2.2.8L12 7l-.8-2.2L9 4l2.2-.8L12 1Z"/></svg>}@else{ {{name}} }</button>}</nav>
  @if(state();as s){
  @if(s.partial){<p>Native Git reports partial or unsupported repository state. Some actions may be refused; inspect in the CLI.</p>}
- @if(s.busyReason){<p role="alert">{{s.busyReason}}. Stop active Agent / Review manually before Git operations. No sessions will be stopped automatically.</p>}
+ @if(s.busyReason){<p role="status">{{s.busyReason}}</p>}
  @switch(tab()){
  @case('Changes'){
  <section class="git-content git-changes"><div class="git-selection"><h3>Working tree</h3><label><input type="checkbox" aria-label="Select all" [checked]="allSelected()" [indeterminate]="mixedSelected()" [disabled]="blocked() || !eligible().length" (change)="toggleAll($any($event.target).checked)"/> Select all</label><small>{{selectedCount()}} of {{eligible().length}} selected</small></div>

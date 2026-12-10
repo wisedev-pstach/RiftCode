@@ -77,7 +77,7 @@ export function createGitWorkspaceService(options:GitOptions):GitWorkspaceApi & 
     const before=await inspect(b,controller.signal),s=before.state,action=input.action;
     const refuse=(code:string,message:string):never=>{throw Object.assign(Error(message),{code});};
     if(input.scope.repositoryToken!==s.scope.repositoryToken||input.scope.comparisonToken!==s.scope.comparisonToken||input.stateToken!==s.stateToken)refuse('stale','Git state changed. Refresh before confirming again.');
-    if(options.busyReason())refuse('busy','Stop Agent and Review explicitly before Git operations.');
+    {const reason=options.busyReason();if(reason)refuse('busy',reason);}
     if(s.partial)refuse('unsupported','Submodules or sparse checkout are unsupported; use CLI.');
     if(!s.branch||!s.head)refuse('unsupported','Detached or unborn HEAD is unsupported. Use CLI.');
     if(before.unfinished.length||s.changes.some(c=>/U|AA|DD/.test(c.status)))refuse('conflict','Unresolved conflicts or unfinished merge/rebase/cherry-pick. Use CLI.');
@@ -111,7 +111,7 @@ export function createGitWorkspaceService(options:GitOptions):GitWorkspaceApi & 
     }else return {ok:false,code:'invalid',message:'Unsupported Git action.'};
     const fresh=await inspect(b,controller.signal);if(fresh.state.stateToken!==s.stateToken)refuse('stale','Git state changed before dispatch.');
     guard(b);const rootNow=lstatSync(b.root),gitNow=lstatSync(fresh.gd);if(rootNow.isSymbolicLink()||!rootNow.isDirectory()||realpathSync(b.root)!==resolve(b.root)||rootNow.dev!==fresh.rootDev||rootNow.ino!==fresh.rootIno||gitNow.dev!==fresh.gitDev||gitNow.ino!==fresh.gitIno)refuse('stale','Repository identity changed before dispatch.');
-    if(options.busyReason())refuse('busy','Stop Agent and Review explicitly before Git operations.');
+    {const reason=options.busyReason();if(reason)refuse('busy',reason);}
     dispatched=true;await runGit(b.root,[`--git-dir=${fresh.gd}`,`--work-tree=${b.root}`,...args],controller.signal);
     guard(b);
     refreshed=true;try{await options.onChanged(b);}catch{throw Error('Git completed but Context refresh failed. Refresh manually; do not repeat the operation blindly.');}

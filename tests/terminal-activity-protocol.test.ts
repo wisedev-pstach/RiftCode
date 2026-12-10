@@ -1,3 +1,4 @@
+import {claudeActivityHelp} from './fixtures/claude-activity-help';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,writeFile,rm} from 'node:fs/promises';
@@ -10,7 +11,7 @@ import {providerArgs} from '../src/shared/terminal';
 const sid='11111111-1111-1111-1111-111111111111';
 async function setup(extra:any={}){
  const root=await mkdtemp(join(tmpdir(),'rift-activity-protocol-'));
- const launch=await prepareActivityLaunch({provider:'claude',version:'2.1.340',command:process.execPath,args:[],root,binding:{sessionId:'slot-pty',generation:2},runtime:process.execPath,...extra});
+ const launch=await prepareActivityLaunch({help:claudeActivityHelp,provider:'claude',version:'2.1.340',command:process.execPath,args:[],root,binding:{sessionId:'slot-pty',generation:2},runtime:process.execPath,...extra});
  const callback=launch.directory?JSON.parse(readFileSync(join(launch.directory,'settings.json'),'utf8')).hooks.UserPromptSubmit[0].hooks[0]:null;
  const emit=(event:string,fields:any={},raw?:string)=>{const result=spawnSync(callback.command,callback.args,{input:raw??JSON.stringify({session_id:sid,cwd:root,source:'startup',hook_event_name:event,...fields}),encoding:'utf8'});assert.equal(result.status,0);assert.equal(result.stdout,'');assert.equal(result.stderr,'');};
  return {root,launch,emit,cleanup:async()=>{launch.activity?.cleanup();await rm(root,{recursive:true,force:true});}};
@@ -49,10 +50,10 @@ test('oversize input, overfull mailbox, missing sequence and unsafe regular-file
   assert.equal(a.launch.activity!.poll().status,'unknown',kind);
  }finally{await a.cleanup();}}
 });
-test('unsupported platform/version/helper trust use original argv; no global config or process.env edits',async()=>{
+test('unsupported platform/capability/helper trust use original argv; no global config or process.env edits',async()=>{
  const before={...process.env},args=providerArgs('claude','review',sid);
- for(const extra of [{version:'2.1.339'},{platform:'win32'},{command:'C:\\claude.cmd'},{runtime:'/missing/node'},{provider:'opencode',version:'2.5.0'}]){
-  const launch=await prepareActivityLaunch({provider:'claude',version:'2.1.340',command:process.execPath,args,root:'/repo',binding:{sessionId:'pty',generation:0},runtime:process.execPath,...extra} as any);assert.equal(launch.activity,undefined);assert.deepEqual(launch.args,args);
+ for(const extra of [{help:undefined},{platform:'win32'},{command:'C:\\claude.cmd'},{runtime:'/missing/node'},{provider:'opencode',version:'2.5.0'}]){
+  const launch=await prepareActivityLaunch({help:claudeActivityHelp,provider:'claude',version:'2.1.340',command:process.execPath,args,root:'/repo',binding:{sessionId:'pty',generation:0},runtime:process.execPath,...extra} as any);assert.equal(launch.activity,undefined);assert.deepEqual(launch.args,args);
  }
  assert.deepEqual({...process.env},before);
 });

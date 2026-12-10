@@ -1,3 +1,4 @@
+import {claudeActivityHelp} from '../fixtures/claude-activity-help';
 import {test,expect} from '@playwright/test';
 import {contextFixture} from '../fixtures/context-workspace';
 import {TerminalService} from '../../src/main/terminal-service';
@@ -26,7 +27,7 @@ for(const provider of ['claude','codex','opencode'] as const)test(`native callba
  emit('SessionStart');console.log('READY PID='+process.pid);process.stdout.write('\\x1b[?2004h');`);
  const services=Object.fromEntries(['terminal','review'].map(slot=>[slot,new TerminalService(async()=>process.execPath,async()=>[],async(p,m,id,command,cwd,binding)=>{
   const callbacks=join(root,'callbacks-'+(++serial)+'.json');
-  const launch=await prepareActivityLaunch({provider:p,version:p==='claude'?claudeVersion:p==='codex'?'0.175.0':'2.5.0',command,args:[fixture,callbacks],root:cwd,binding,runtime:process.execPath});
+  const launch=await prepareActivityLaunch({help:claudeActivityHelp,provider:p,version:p==='claude'?claudeVersion:p==='codex'?'0.175.0':'2.5.0',command,args:[fixture,callbacks],root:cwd,binding,runtime:process.execPath});
   const hooks:any={};if(launch.activity){directories.push(launch.directory!);if(p==='claude'){const c=JSON.parse(readFileSync(launch.args.at(-1)!,'utf8'));for(const [e,v] of Object.entries(c.hooks))hooks[e]=(v as any)[0].hooks[0];}else for(const arg of launch.args.filter(a=>a.startsWith('hooks.'))){const c=parse(arg) as any;const e=Object.keys(c.hooks)[0];hooks[e]={command:'/bin/sh',args:['-c',c.hooks[e][0].hooks[0].command]};}}
   await writeFile(callbacks,JSON.stringify({...hooks,policyDenied}));return launch;
  })])) as Record<string,TerminalService>;

@@ -8,7 +8,7 @@ import {helperSource} from './helper-source';
 export interface ActivityBinding {sessionId:string;generation:number}
 export interface ActivityObserver {poll():TerminalActivitySnapshot;invalidate():void;retire():void;cleanup():void}
 export interface PreparedTerminalLaunch {args:string[];activity?:ActivityObserver;directory?:string}
-interface Options {provider:TerminalProvider;version:string;command:string;args:string[];root:string;binding:ActivityBinding;runtime?:string;resumeSessionId?:string;platform?:NodeJS.Platform}
+interface Options {provider:TerminalProvider;version:string;help?:string;command:string;args:string[];root:string;binding:ActivityBinding;runtime?:string;resumeSessionId?:string;platform?:NodeJS.Platform}
 const MAX_FILE=4096,MAX_PENDING=64;
 const claudeEvents=['SessionStart','UserPromptSubmit','PermissionRequest','Notification','Stop','StopFailure'];
 const codexEvents=['SessionStart','UserPromptSubmit','PermissionRequest','Stop','Interrupt'];
@@ -41,18 +41,28 @@ function runtimePath(explicit?:string){
  for(const path of candidates){const runtime=trustedRuntime(path);if(runtime)return runtime;}
  return undefined;
 }
-/** Version equality is deliberate: only publicly verified contracts are enabled. No provider process here. */
+/** Check the advertised additive settings input, not a release number or binary strings.
+ * Help does NOT advertise/validate individual hook schemas. Those use the documented
+ * command-hook contract best-effort; only scoped runtime callbacks observe activity.
+ */
+function claudeSettingsAdvertised(help?:string):boolean {
+ if(!help||Buffer.byteLength(help)>1024*1024)return false;
+ const entry=help.match(/(?:^|\n)[ \t]*--settings[ \t]+<file-or-json>[ \t]+([^]*?)(?=\n[ \t]*--|\n\S|$)/)?.[1];
+ return !!entry&&/Settings file or JSON string to load\s+more settings from/.test(entry);
+}
+/** No provider process here. Missing advertisement/trust keeps ordinary CLI argv. */
 export async function prepareActivityLaunch(options:Options):Promise<PreparedTerminalLaunch>{
  const {provider,version,command,args,root,binding,resumeSessionId}=options;
- if((options.platform??process.platform)==='win32'||/\.(cmd|bat)$/i.test(command)||provider==='opencode'||!(provider==='claude'?['2.1.337','2.1.340','2.1.341'].includes(version):version==='0.175.0'))return {args};
+ if((options.platform??process.platform)==='win32'||/\.(cmd|bat)$/i.test(command)||provider==='opencode'||!(provider==='claude'?claudeSettingsAdvertised(options.help):version==='0.175.0'))return {args};
  const runtime=runtimePath(options.runtime);if(!runtime)return {args};
  let directory:string|undefined;
  try{
   directory=mkdtempSync(join(realpathSync(tmpdir()),'rift-activity-')); // mkdtemp is exclusive, mode 0700.
   const helper=join(directory,'observer.cjs'),bindingFile=join(directory,'binding.json'),settings=join(directory,'settings.json');
-  // Exact official 2.1.337 source / 2.1.341 Darwin artifact contract + public hooks reference.
-  // MessageDisplay observes assistant text, not thinking, a model request start, or tool execution.
-  const events=provider==='claude'?[...claudeEvents,...(['2.1.337','2.1.341'].includes(version)?['MessageDisplay']:[])]:codexEvents;
+  // Public hooks reference: additive command hooks in a launch-private settings layer.
+  // MessageDisplay is optional best-effort, NOT prevalidated by --help. Unknown or
+  // policy-denied callbacks leave observation unknown; payloads remain informational.
+  const events=provider==='claude'?[...claudeEvents,'MessageDisplay']:codexEvents;
   const secret=randomBytes(32).toString('hex');
   writeFileSync(helper,helperSource,{flag:'wx',mode:0o600});
   writeFileSync(bindingFile,JSON.stringify({provider,root,id:binding.sessionId,generation:binding.generation,secret,events}),{flag:'wx',mode:0o600});

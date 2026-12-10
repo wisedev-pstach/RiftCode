@@ -42,9 +42,36 @@ test('bulk selection and rows are disabled during native work and when nothing i
 });
 test('native busy reason blocks bulk selection and unsupported state clears eligibility',async({page})=>{
  await page.getByRole('button',{name:'Git controls',exact:true}).click();const d=page.getByRole('dialog',{name:'Git workspace'});await d.getByRole('checkbox',{name:'Select all',exact:true}).check();
- await page.evaluate(()=>{const w=window as any;w.gitState={...w.gitState,busyReason:'Agent running'};});await d.getByRole('button',{name:'Reload local state',exact:true}).click();await expect(d.getByRole('checkbox',{name:'Select all',exact:true})).toBeDisabled();await expect(d.getByRole('checkbox',{name:'src/one.ts',exact:true})).toBeDisabled();
+ await page.evaluate(()=>{const w=window as any;w.gitState={...w.gitState,busyReason:'Agent or Review is starting. Wait for startup to finish.'};});await d.getByRole('button',{name:'Reload local state',exact:true}).click();await expect(d.getByRole('checkbox',{name:'Select all',exact:true})).toBeDisabled();await expect(d.getByRole('checkbox',{name:'src/one.ts',exact:true})).toBeDisabled();
  await page.evaluate(()=>{const w=window as any;w.gitState={...w.gitState,busyReason:null,partial:true};});await d.getByRole('button',{name:'Reload local state',exact:true}).click();await expect(d.getByText('0 of 0 selected',{exact:true})).toBeVisible();await expect(d.getByRole('checkbox',{name:'Select all',exact:true})).toBeDisabled();await expect(d).toContainText('Unsupported repository state; use CLI.');
  expect(await page.evaluate(()=>(window as any).gitCalls.filter((x:any)=>x.action).length)).toBe(0);
+});
+test('actual native Git mutations preserve live PTYs and exact App xterms',async({page})=>{
+ const {nativeMainFixture}=await import('../fixtures/git-main-native');
+ const {writeFile,rm}=await import('node:fs/promises');const {join}=await import('node:path');
+ const f=await nativeMainFixture(),native=await nativeContextTerminals(page);
+ try{
+  f.state.terminals=native.services;
+  await page.exposeFunction('ownedGitStart',async(provider:any,mode:any,cols:number,rows:number,resume:any,slot:'terminal'|'review'='terminal')=>{const state=await native.services[slot].start(f.root,provider,mode,cols,rows,resume);native.calls.push({kind:'start',slot,id:state.id});return state;});
+  await page.exposeFunction('ownedGitLoad',(input:any)=>f.api.gitWorkspace.load(input));
+  await page.exposeFunction('ownedGitExecute',(input:any)=>f.api.gitWorkspace.execute(input));
+  await page.exposeFunction('ownedGitCancel',(input:any)=>f.api.gitWorkspace.cancel(input));
+  await page.exposeFunction('ownedGitRefresh',()=>f.api.refreshRepository());
+  await page.evaluate(snapshot=>{const w=window as any;w.contextRepository=snapshot;w.rift.refreshRepository=w.ownedGitRefresh;w.rift.terminalStart=w.ownedGitStart;Object.assign(w.rift.gitWorkspace,{load:w.ownedGitLoad,execute:w.ownedGitExecute,cancel:w.ownedGitCancel});w.contextChanged([]);const label=document.createElement('small');label.textContent='ACTUAL MAIN / PRELOAD + DISPOSABLE GIT + REAL PTYs / XTERM · NO PROVIDER';label.style.cssText='position:fixed;bottom:14px;left:4px;z-index:9999;font:9px monospace;background:#17212d;color:white;pointer-events:none';document.body.append(label);},f.state.snapshot);
+  const agent=page.locator('rift-ai-terminal'),review=page.locator('rift-review-terminal');
+  await page.getByRole('button',{name:'Agent',exact:true}).click();await agent.getByRole('button',{name:'Start session',exact:true}).click();await expect(agent.locator('.terminal-surface')).toContainText('CONTEXT_PTY_READY');
+  await agent.getByRole('button',{name:'Dock to bottom',exact:true}).click();await page.getByRole('button',{name:'Open code review',exact:true}).click();await review.getByRole('button',{name:'Start review session',exact:true}).click();await expect(review.locator('.terminal-surface')).toContainText('CONTEXT_PTY_READY');
+  const before=['terminal','review'].map(slot=>{const r=native.services[slot as 'terminal'|'review'].read(null,0);return {id:r.state!.id,pid:Number(r.data.match(/PID=(\d+)/)![1])};}),calls=native.calls.slice();
+  await page.evaluate(()=>{const w=window as any;w.gitRetained=[...w.__contextXterms.entries()];if(w.gitRetained.length!==2)throw Error('Two xterms required');});
+  await page.getByRole('button',{name:'Git controls',exact:true}).click();const d=page.getByRole('dialog',{name:'Git workspace'});await d.getByRole('button',{name:'Reload local state',exact:true}).click();await expect(d.getByRole('button',{name:'Reload local state',exact:true})).toBeEnabled();await expect(d).not.toContainText('Stop');await expect(d).toContainText('Clean');
+  await d.getByRole('button',{name:'Close Git',exact:true}).click();await page.getByRole('button',{name:'Current checked-out branch',exact:true}).click();await page.getByRole('option',{name:'topic',exact:true}).click();await d.getByRole('button',{name:'Confirm operation',exact:true}).click();await expect(d.locator('.git-receipt')).toContainText('checkout');expect(f.git('symbolic-ref','HEAD')).toBe('refs/heads/topic');
+  await writeFile(join(f.root,'selected.txt'),'actual App selected commit\n');await writeFile(join(f.root,'unrelated.txt'),'unrelated staged bytes\n');f.git('add','--','unrelated.txt');const staged=f.git('show',':unrelated.txt');
+  await d.getByRole('button',{name:'Reload local state',exact:true}).click();await d.getByRole('checkbox',{name:'selected.txt',exact:true}).check();await d.getByRole('textbox',{name:'Commit message',exact:true}).fill('Actual App while Agent and Review run');await d.getByRole('button',{name:'Commit selected',exact:true}).click();await expect(d.locator('.git-receipt')).toContainText('commit');
+  expect(f.git('show','HEAD:selected.txt')).toBe('actual App selected commit');expect(f.git('show',':unrelated.txt')).toBe(staged);expect(f.git('diff','--cached','--name-only')).toBe('unrelated.txt');
+  expect(await page.evaluate(()=>{const w=window as any;return w.gitRetained.length===2&&w.gitRetained.every(([host,xterm]:any[])=>host.isConnected&&xterm.element.isConnected&&w.__contextXterms.get(host)===xterm);})).toBe(true);
+  expect(native.calls).toEqual(calls);for(const [i,slot]of ['terminal','review'].entries()){const r=native.services[slot as 'terminal'|'review'].read(null,0);expect(r.state!.id).toBe(before[i].id);expect(r.state!.status).toBe('running');expect(Number(r.data.match(/PID=(\d+)/)![1])).toBe(before[i].pid);expect(r.data).not.toContain('INPUT=');process.kill(before[i].pid,0);}
+  await page.screenshot({path:resolve(evidence,'live-agent-review-native-git.png')});console.log('LIVE_GIT_APP_RETENTION',JSON.stringify({before,calls:native.calls,head:f.git('rev-parse','HEAD'),nativeMutations:f.counters.calls.filter((c:any)=>c.method==='execute').map((c:any)=>({kind:c.input.action.kind,ok:c.result.ok})),exactXterms:2}));
+ }finally{await native.cleanup();await rm(f.base,{recursive:true,force:true});}
 });
 const evidence=process.env.RIFT_GIT_EVIDENCE_DIR??'test-results/git-controls';
 const diagnostics=new WeakMap<any,{errors:string[];external:string[]}>();

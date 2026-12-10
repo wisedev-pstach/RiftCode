@@ -1,3 +1,4 @@
+import {claudeActivityHelp} from './fixtures/claude-activity-help';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {existsSync,readFileSync} from 'node:fs';
@@ -23,7 +24,7 @@ test('Claude documented exec-form callback → real retained PTY poll → tab re
  process.stdin.setRawMode(true);emit('SessionStart');console.log('READY PID='+process.pid);emit('UserPromptSubmit');
  process.stdin.on('data',d=>{console.log('INPUT='+d.toString('hex'));if(d.toString()==='s')emit('Stop');});`);
  const service=new TerminalService(async()=>process.execPath,async()=>[],async(provider,mode,id,command,cwd,binding)=>{
-   launch=await prepareActivityLaunch({provider,version:'2.1.340',command,args:[fixture],root:cwd,binding,runtime:process.execPath});return launch;
+   launch=await prepareActivityLaunch({help:claudeActivityHelp,provider,version:'2.1.340',command,args:[fixture],root:cwd,binding,runtime:process.execPath});return launch;
  });
  try{
   const state=await service.start(root,'claude','edit',80,24);
