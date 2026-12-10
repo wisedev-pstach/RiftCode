@@ -108,7 +108,7 @@ export async function load(roots: AuthorizedRoot[], snapshot: RepositorySnapshot
                 }
                 continue;
             }
-            if (!documentExtension(rel) && !(root.file && codeExtension(rel))) {
+            if (!documentExtension(rel) && !((root.file || root.origin === 'picked-reference') && codeExtension(rel))) {
                 if (root.origin === 'repository' && codeExtension(rel)) {
                     try {
                         const r = await readText(root.root, rel, undefined, check, root.identity);

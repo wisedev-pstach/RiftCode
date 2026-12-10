@@ -9,6 +9,8 @@ import { GrantStore } from './grants';
 import { buildBriefing } from './briefing';
 import { load, select, associations, relations, docRef, featureDto, type Doc } from './sources';
 export interface ContextService extends C.ContextApi {
+    /** Main-only generation bridge; intentionally absent from renderer IPC methods. */
+    generationEvidence(input:C.ContextScopedRequest):Promise<C.ContextResult<{sources:{id:string;label:string;body:string}[];resources:NonNullable<C.ContextSource['resource']>[]}>>;
     dispose(): Promise<void>;
 }
 export interface ContextServiceOptions {
@@ -168,6 +170,16 @@ export async function createContextService(options: ContextServiceOptions): Prom
         return value;
     }
     const service: ContextService = {
+        generationEvidence(input) { return run(input,['scope','requestId'],async({snapshot,scope,check,issues})=>{
+            const loaded=await data(snapshot,scope,check,issues);
+            const attached=loaded.catalog.sources.filter(s=>s.origin==='picked-reference'&&s.resource);
+            const ids=new Set(attached.map(s=>s.id));
+            if(attached.some(s=>s.state!=='readable')||attached.length>0&&issues.some(i=>['limit','unsafe-source','document-read','reference-unavailable'].includes(i.code)&&(!i.sourceId||ids.has(i.sourceId))))throw new ContextFault('unavailable','Attached local evidence is unavailable, unsupported or partial. Refresh, re-pick or remove it in Sources before analysis.');
+            const docs=loaded.docs.filter(d=>ids.has(d.sourceId));
+            if(docs.some(d=>/(^|[/.])(?:secrets?|credentials?|tokens?|private[-_]?keys?|id_rsa|id_ed25519)([/.]|$)/i.test(d.rel)))throw new ContextFault('unavailable','Sensitive/credential-named local evidence cannot be sent to analysis. Remove it from Sources.');
+            if(attached.some(s=>!docs.some(d=>d.sourceId===s.id)))throw new ContextFault('unavailable','An attached resource has no readable documents. Pick supported text files or remove it before analysis.');
+            return {sources:docs.map(d=>({id:d.id,label:'Local attached content · '+d.label,body:d.text})),resources:attached.flatMap(s=>s.resource?[s.resource]:[])};
+        }); },
         discover(input) { return run(input, ['requestId'], async ({ snapshot, scope, check, issues }) => (await data(snapshot, scope, check, issues)).catalog, true); },
         refresh(input) { return run(input, ['scope', 'requestId'], async ({ snapshot, scope, check, issues }) => (await data(snapshot, scope, check, issues)).catalog); },
         briefing(input) {

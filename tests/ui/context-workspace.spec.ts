@@ -201,7 +201,7 @@ for(const kind of ['none','text','link','file'])test(`generic ${kind}-only manua
  const manual={details:kind==='text'?'Review local note retention.':'',links:kind==='link'?['any:reference/to/context']:[],resources:kind==='file'?[{path:'/synthetic/notes.pdf',kind:'file',label:'Notes PDF'}]:[]};
  await page.evaluate(data=>localStorage.setItem('rift:review-session:/synthetic/notes-service:feature/notes:working-tree:none',JSON.stringify({version:4,reviewedFiles:[],notes:[],conversations:[],workspaceContext:data,review:{question:'',result:null,error:null,tone:'professional'}})),manual);await page.reload();
  await page.getByRole('button',{name:'Project context',exact:true}).click();const panel=page.locator('rift-context-workspace');await expect(panel.getByRole('heading',{name:'Understand this change',exact:true})).toBeVisible();
- if(kind==='text')await expect(panel).toContainText('Saved evidence is available.');
+ if(kind==='text')await expect(panel).toContainText('All saved evidence is included when you explicitly approve changeset analysis.');
  await panel.getByRole('tab',{name:/Sources/}).click();await expect(panel.getByRole('textbox',{name:'Context background',exact:true})).toHaveValue(manual.details);await expect(panel.getByRole('textbox',{name:'Context links',exact:true})).toHaveValue(manual.links.join('\n'));
  if(kind==='file')await expect(panel.getByText('Notes PDF',{exact:true})).toBeVisible();
  if(kind==='link'){await panel.getByRole('button',{name:'Copy reference',exact:true}).click();expect(await page.evaluate(()=>(window as any).copiedContext)).toBe('any:reference/to/context');}

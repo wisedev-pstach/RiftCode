@@ -30,6 +30,7 @@ import {createGitWorkspaceService, type GitBinding} from './git-workspace/servic
 import type {GitWorkspaceApi} from '../shared/git-workspace';
 import {GenerationManager} from './context-generation/manager';
 import {createNativeGenerationService} from './context-generation/native';
+import {parseSavedGenerationContext,manualGenerationSources} from './context-generation/manual-evidence';
 import {createProviderManagedAdapter} from './context-generation/provider-adapter';
 import {registerGenerationHandlers} from './context-generation/bridge';
 import type { ContextProvider, RemoteConnection } from '../shared/remote-context';
@@ -1005,6 +1006,15 @@ async function openRepository(path: string): Promise<RepositorySnapshot> {
   }
 }
 
+async function savedGenerationContext(s: RepositorySnapshot, check:()=>void) {
+  check();const window=mainWindow;if(!window)throw new Error('Context window unavailable');
+  const key=`rift:review-session:${s.root}:${s.branch}:${s.comparisonId}:${s.targetBranch ?? 'none'}`;
+  const previous=`rift:review-session:${s.root}:${s.branch}:${s.comparisonId}`;
+  // Project authoring fields only: never transport saved terminal conversations or credentials.
+  const raw:unknown=await window.webContents.executeJavaScript(`(() => {const raw=localStorage.getItem(${JSON.stringify(key)}) ?? localStorage.getItem(${JSON.stringify(previous)});if(raw===null)return '';if(raw.length>4000000)throw Error('Saved Context exceeds limit');const value=JSON.parse(raw);return JSON.stringify({version:value.version,workspaceContext:value.workspaceContext});})()`);
+  check();if(window!==mainWindow)throw new Error('Context window changed');return parseSavedGenerationContext(raw);
+}
+
 function getGenerationManager(): GenerationManager {
   contextGenerationManager ??= new GenerationManager({getBinding: contextBinding, create: async binding => {
     const check = () => { if (contextBinding()?.epoch !== binding.epoch) throw new Error('Context generation lifetime changed'); };
@@ -1015,18 +1025,15 @@ function getGenerationManager(): GenerationManager {
         check(); const remote = await getRemoteContextManager().current(); check();
         const result = await remote.load({requestId: 'generation-cache-' + randomUUID()}); check();
         if (!result.ok) throw new Error('Cached Context evidence unavailable');
-        return result.value.sources.map(source => ({id: source.id, label: source.title, body: source.body}));
+        if(result.value.sources.some(s=>s.partial||!s.body.trim()))throw new Error('Provided retrieved evidence is partial or empty. Refresh or remove it in Sources before analysis.');
+        const manual=await savedGenerationContext(binding.snapshot,check);check();
+        const local=await getContextManager().current();check();const found=await local.discover({requestId:'generation-evidence-'+randomUUID()});check();if(!found.ok)throw new Error(found.message);
+        if(!local.generationEvidence)throw new Error('Native local evidence reader unavailable');const attached=await local.generationEvidence({scope:found.scope,requestId:'generation-evidence-'+randomUUID()});check();if(!attached.ok)throw new Error(attached.message);
+        const missing=manual.resources.filter(r=>!attached.value.resources.some(a=>a.path===r.path&&a.kind===r.kind));
+        if(missing.length)throw new Error('Provided local evidence is unread/ungranted: '+missing.map(r=>r.label??r.path).join(', ')+'. Use Sources → native file/folder picker to grant supported text, or remove it before analysis.');
+        return [...result.value.sources.map(source=>({id:source.id,label:'Retrieved cached content · '+source.title+' · fetched '+source.fetchedAt,body:source.body})),...manualGenerationSources(manual),...attached.value.sources];
       },
-      background: async () => {
-        check(); const window = mainWindow; if (!window) throw new Error('Context window unavailable');
-        const s = binding.snapshot;
-        // Existing v4 authoring store. Only this native-derived exact key and bounded text
-        // are read: links/resources/root values in that untrusted JSON confer no authority.
-        const key = `rift:review-session:${s.root}:${s.branch}:${s.comparisonId}:${s.targetBranch ?? 'none'}`;
-        const previous = `rift:review-session:${s.root}:${s.branch}:${s.comparisonId}`;
-        const raw: unknown = await window.webContents.executeJavaScript(`(() => {const raw=localStorage.getItem(${JSON.stringify(key)}) ?? localStorage.getItem(${JSON.stringify(previous)});if(raw===null)return '';if(raw.length>4000000)throw Error('Saved Context exceeds limit');const value=JSON.parse(raw);if(value.version!==4)throw Error('Unsupported saved Context');const text=value.workspaceContext?.details??'';if(typeof text!=='string'||text.length>40000)throw Error('Invalid saved background');return text;})()`);
-        check(); if (window !== mainWindow || typeof raw !== 'string' || raw.length > 40000) throw new Error('Saved background unavailable'); return raw;
-      }
+      background: async () => (await savedGenerationContext(binding.snapshot,check)).details
       // CLI-owned login lookup only. Explicit plan/consent remains required before any model call.
       // Generation never resumes, stops, or writes to an existing Agent Review PTY.
     });

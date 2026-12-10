@@ -1,0 +1,30 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtemp,mkdir,writeFile,readFile,rm} from 'node:fs/promises';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {execFileSync} from 'node:child_process';
+import {createContextService} from '../src/main/context/service';
+import {createNativeGenerationService} from '../src/main/context-generation/native';
+import {createProviderManagedAdapter} from '../src/main/context-generation/provider-adapter';
+import {manualGenerationSources} from '../src/main/context-generation/manual-evidence';
+for(const provider of ['claude','codex','opencode'] as const)test(`${provider}: pinned 85-file changeset through real native reader, harmless CLI model argv and private coverage persistence`,async()=>{
+ const root=await mkdtemp(join(tmpdir(),'native-full-'));try{
+ const repo=join(root,'repo');await mkdir(repo);await mkdir(join(repo,'src'));const paths=Array.from({length:85},(_,i)=>`src/f${i.toString().padStart(3,'0')}.ts`);for(const path of paths)await writeFile(join(repo,path),'export const originalPinned = 1;');
+ const git=(...args:string[])=>execFileSync('git',args,{cwd:repo,encoding:'utf8',env:{...process.env,GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'/dev/null'}}).trim();git('init');git('add','.');git('-c','user.name=Synthetic','-c','user.email=synthetic@example.invalid','commit','-m','synthetic fixture');const revision=git('rev-parse','HEAD');
+ const snapshot:any={root:repo,name:'Synthetic full changeset',branch:'main',comparisonId:'fixture',targetBranch:null,startRevision:revision,endRevision:revision,files:paths.map(path=>({path,status:'modified'})),updatedAt:1};const binding={key:'owned',epoch:'owned',snapshot};
+ const local=await createContextService({userData:root,getRepository:()=>({snapshot,epoch:'owned'}),chooseReference:async()=>null});const discovered=await local.discover({requestId:'discover'});if(!discovered.ok)throw Error(discovered.message);const scope=discovered.scope;
+ const receipts=join(root,'receipts.jsonl'),exe=join(root,'fixture');const version={claude:'2.1.340 (Claude Code)',codex:'codex-cli 0.175.0',opencode:'2.5.0'}[provider];
+ await writeFile(exe,`#!${process.execPath}\nconst fs=require('fs');if(process.argv[2]==='--version'){console.log(${JSON.stringify(version)});process.exit(0)}let input='';process.stdin.on('data',v=>input+=v);process.stdin.on('end',()=>{const b=JSON.parse(input.split('BOUNDED INPUT JSON:\\n')[1]);fs.appendFileSync(${JSON.stringify(receipts)},JSON.stringify({argv:process.argv.slice(2),input})+'\\n');const claim=path=>({text:'Synthetic pinned feature integration; not live model understanding.',evidence:[{path,line:1}],uncertainty:'Fixture only'});const purpose=b.summaries?.[0].purpose??claim(b.files[0].path);const text=JSON.stringify({purpose,priorities:[purpose],files:b.files.map(f=>({path:f.path,role:'Service',what:claim(f.path),purpose:claim(f.path),placement:claim(f.path),watchFor:claim(f.path)}))});const provider=${JSON.stringify(provider)};const events=provider==='claude'?[{type:'result',subtype:'success',result:text}]:provider==='codex'?[{type:'item.completed',item:{type:'agent_message',text}},{type:'turn.completed'}]:[{type:'text',part:{text}},{type:'step_finish',part:{reason:'stop'}}];for(const event of events)console.log(JSON.stringify(event));});`,{mode:0o700});
+ const adapter=await createProviderManagedAdapter({root:repo,scratch:root,resolve:async p=>p===provider?exe:null});
+ const sources=[{id:'fetched-policy',label:'Retrieved synthetic policy',body:'SYNTHETIC_FETCHED_BODY: expiry must be one day.'},...manualGenerationSources({details:'',links:['https://example.invalid/attached-reference'],resources:[]})];
+ const native=await createNativeGenerationService({userData:root,binding,getBinding:()=>binding,local:async()=>local,sources:async()=>sources,background:async()=> 'SYNTHETIC_BACKGROUND: end-to-end retention feature.',adapter});
+ const plan=await native.prepare({scope,provider,model:'synthetic-model',sourceIds:[],includeBackground:true,allSources:true});assert.equal(plan.files.length,85);assert.equal(plan.sources.length,2);await assert.rejects(readFile(receipts,'utf8'),/ENOENT/);
+ await writeFile(join(repo,paths[0]),'DIRTY_NOT_AUTHORIZED_FOR_PINNED_COMPARISON');
+ const preview=await native.generate({scope,planId:plan.id,requestId:'generate',consent:true});assert.equal(preview.content.files.length,85);await native.accept({scope,previewId:preview.id});const saved=(await native.load({scope})).accepted!;assert.equal(saved.selection.model,'synthetic-model');assert.equal(saved.included,false);assert.equal(saved.coverage?.files.length,85);assert.ok(saved.coverage?.files.every(f=>f.provenance?.revision===revision));
+ const calls=(await readFile(receipts,'utf8')).trim().split('\n').map(s=>JSON.parse(s));assert.equal(calls.length,plan.callCount);for(const call of calls){assert.equal(call.argv[call.argv.indexOf('--model')+1],'synthetic-model');assert.match(call.input,/SYNTHETIC_FETCHED_BODY/);assert.match(call.input,/SYNTHETIC_BACKGROUND/);assert.match(call.input,/attached-reference/);assert.match(call.input,/not fetched/);assert.doesNotMatch(call.input,/DIRTY_NOT_AUTHORIZED/);assert.ok(Buffer.byteLength(call.input)<=240000);}
+ const originalRun=adapter.run.bind(adapter);let staleRuns=0;adapter.run=async(...args)=>{staleRuns++;const result=await originalRun(...args);sources[0].body='REFRESHED_SYNTHETIC_BODY';return result;};
+ const stalePlan=await native.prepare({scope,provider,model:'synthetic-model',sourceIds:[],allSources:true,includeBackground:true});await assert.rejects(native.generate({scope,planId:stalePlan.id,requestId:'refresh-during-first-stage',consent:true}),/evidence changed|inputs changed|Context evidence changed/i);assert.equal(staleRuns,1,'source refresh must stop subsequent batch/synthesis CLI calls');assert.equal((await native.load({scope})).accepted?.id,preview.id);
+ await native.dispose();await local.dispose();
+ }finally{await rm(root,{recursive:true,force:true});}
+});

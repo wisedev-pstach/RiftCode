@@ -1,6 +1,8 @@
 import type {ContextScope} from './context-workspace';
 /** Independent, closed namespace. Never extend the older remote retrieval DTOs. */
 export type GenerationProvider='claude'|'codex'|'opencode';
+/** Literal CLI argument, never shell syntax. Blank is represented by absence (CLI default unknown). */
+export const validGenerationModel=(value:unknown):value is string=>typeof value==='string'&&/^[A-Za-z0-9][A-Za-z0-9_./:#@+-]{0,159}$/.test(value);
 export const contextRoles=['Contract','Test','Service','UI / API','Model','Data','Config','Other'] as const;
 export type ContextRole=typeof contextRoles[number];
 export interface ContextEvidence {path?:string;line?:number;sourceId?:string}
@@ -8,9 +10,9 @@ export interface ContextClaim {text:string;evidence:ContextEvidence[];uncertaint
 export interface SemanticFile {path:string;role:ContextRole;what:ContextClaim;purpose:ContextClaim;placement:ContextClaim;watchFor:ContextClaim}
 export interface SemanticContext {purpose:ContextClaim;priorities:ContextClaim[];files:SemanticFile[]}
 export interface GenerationInventory {skippedFiles?:{path:string;reason:string}[];scope:ContextScope;fingerprint:string;label:string;files:{path:string;lines:number;bytes:number;provenance?:{revision:string|null;side:"preimage"|"end"|"working-tree"}}[];sources:{id:string;label:string;bytes:number}[];backgroundBytes:number}
-export interface GenerationSelection {scope:ContextScope;provider:GenerationProvider;sourceIds:string[];includeBackground:boolean}
-export interface GenerationPlan extends GenerationInventory {id:string;provider:GenerationProvider;sourceIds:string[];includeBackground:boolean;expiresAt:number}
-export interface GeneratedContext {selection:GenerationSelection;id:string;scope:ContextScope;fingerprint:string;label:string;provider:GenerationProvider;createdAt:number;content:SemanticContext;included:boolean}
+export interface GenerationSelection {scope:ContextScope;provider:GenerationProvider;model?:string;allSources?:true;sourceIds:string[];includeBackground:boolean}
+export interface GenerationPlan extends GenerationInventory {id:string;provider:GenerationProvider;model?:string;allSources?:true;sourceIds:string[];includeBackground:boolean;callCount?:number;batchCount?:number;expiresAt:number}
+export interface GeneratedContext {coverage?:Pick<GenerationInventory,'files'|'sources'|'backgroundBytes'|'skippedFiles'>;selection:GenerationSelection;id:string;scope:ContextScope;fingerprint:string;label:string;provider:GenerationProvider;createdAt:number;content:SemanticContext;included:boolean}
 export interface GenerationState {scope:ContextScope;accepted:GeneratedContext|null;outdated:boolean;providers:{id:GenerationProvider;available:boolean;reason:string}[]}
 export const generationMethods=['load','prepare','generate','accept','setIncluded','cancel'] as const;
 export const generationChannel=(method:typeof generationMethods[number])=>`rift:context-generation:${method}`;

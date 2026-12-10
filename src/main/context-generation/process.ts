@@ -2,14 +2,16 @@ import {mkdtemp,writeFile,rm} from 'node:fs/promises';
 import {join,isAbsolute} from 'node:path';
 import type {GenerationProvider,GenerationState} from '../../shared/context-generation';
 import {providerCommand} from './provider-command';
+import {validGenerationModel} from '../../shared/context-generation';
 /** Exact documentation/source-reviewed releases. A version probe is not executable attestation. */
 export const reviewedClaudeVersion='2.1.340';
 export const reviewedProviderVersions={claude:['2.1.339',reviewedClaudeVersion],codex:['0.175.0'],opencode:['2.5.0']} as const;
 export const providerBoundaries:GenerationState['providers']=(['claude','codex','opencode'] as const).map(id=>({id,available:true,reason:'Uses your existing CLI login for a new provider-managed read-only/plan session. Selected code and chosen fetched sources are sent to the provider and may incur account usage charges. CLI controls may permit additional repository reads/tools; this is not a strict bundle or OS sandbox. Trusted managed settings/hooks/plugins may still apply. CLI session/cache writes outside the checkout may occur. Approval requests fail; Rift never auto-approves writes or escalates.'}));
-export interface TextGenerationOptions {provider:GenerationProvider;executable:string;scratch:string;root?:string;/** Legacy call compatibility only; never required or read. */apiKey?:string;timeoutMs?:number}
+export interface TextGenerationOptions {provider:GenerationProvider;model?:string;executable:string;scratch:string;root?:string;/** Legacy call compatibility only; never required or read. */apiKey?:string;timeoutMs?:number}
 
 /** CLI owns its ordinary authentication lookup; Rift never opens/copies credential caches. */
 export async function runTextGeneration(options:TextGenerationOptions,input:string,signal:AbortSignal):Promise<string>{
+ if(options.model!==undefined&&!validGenerationModel(options.model))throw Error('Invalid analysis model ID');
  if(!Object.hasOwn(reviewedProviderVersions,options.provider))throw Error('Unsupported generation provider');
  if(!isAbsolute(options.executable)||!isAbsolute(options.scratch)||options.root!==undefined&&!isAbsolute(options.root)||Buffer.byteLength(input)>240000||options.timeoutMs!==undefined&&(!Number.isFinite(options.timeoutMs)||options.timeoutMs<=0))throw Error('Invalid native generation configuration');
  if(process.platform==='win32'&&!/\.exe$/i.test(options.executable))throw Error('Context generation requires a native .exe CLI launcher on Windows; shell/cmd launchers are unsupported. No permissions were escalated.');
@@ -39,6 +41,7 @@ export async function runTextGeneration(options:TextGenerationOptions,input:stri
    env.OPENCODE_CONFIG_CONTENT=JSON.stringify({permissions:[{action:'*',resource:'*',effect:'deny'},...['read','glob','grep','list'].map(action=>({action,resource:'*',effect:'allow'})),{action:'edit',resource:'*',effect:'deny'}],policies:['mcp.use','skill.use','plugin.use','integration.connect','websearch.use'].map(action=>({action,resource:'*',effect:'deny'})),snapshots:false,warming:false});
    args=['run','--standalone','--agent','plan','--format','json'];
   }
+  if(options.model)args.splice(options.provider==='claude'?0:1,0,'--model',options.model);
   const stdout=await providerCommand(options.executable,args,{cwd,env,input,timeoutMs:remaining,outputLimit:180000},signal);
   return decodeProviderOutput(options.provider,stdout);
  }finally{await rm(root,{recursive:true,force:true});}
