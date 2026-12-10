@@ -521,6 +521,51 @@ test.beforeEach(async ({page}) => {
  page.on('pageerror',error=>console.error('PAGE ERROR',error.message));
 });
 
+test('modernized Review output stays readable in dark and narrow light with retained native input',async({page})=>{
+ const review=page.locator('rift-review-terminal');
+ await page.getByRole('button',{name:'Start session',exact:true}).click();
+ await page.getByRole('button',{name:'Open code review',exact:true}).click();
+ await review.getByRole('textbox',{name:'Review instructions'}).fill('Check error handling and test coverage.');
+ await review.getByRole('button',{name:'Start review session',exact:true}).click();
+ await expect(review.getByRole('button',{name:'Run review',exact:true})).toBeEnabled();
+ await page.evaluate(()=>{const f=window as any;f.reviewIdentity={host:document.querySelector('rift-review-terminal'),xterm:document.querySelector('rift-review-terminal .xterm'),instance:f.__contextXterms.get(document.querySelector('rift-review-terminal'))};const label=document.createElement('div');label.textContent='SYNTHETIC APP BRIDGE · FIXTURE OUTPUT · NO PROVIDER CALL';label.style.cssText='position:fixed;bottom:4px;left:20px;z-index:99999;font:10px sans-serif;color:#8995a1;pointer-events:none';document.body.append(label);});
+ await review.getByRole('button',{name:'Run review',exact:true}).click();
+ await expect(review.getByText('Request sent',{exact:true})).toBeVisible();
+ await expect(review.locator('.terminal-surface')).toContainText('LOCAL REVIEW FIXTURE');
+ const snapshot=await review.locator('.review-request-snapshot pre').textContent();
+ for(const theme of ['dark','light']){
+  if(theme==='light'){await page.setViewportSize({width:1024,height:900});await page.getByRole('button',{name:'Use light theme',exact:true}).click();await page.getByRole('button',{name:'Open review notes',exact:true}).click();}
+  const surface=await review.locator('.terminal-surface').boundingBox();expect(surface!.height).toBeGreaterThan(280);
+  for(const name of ['Edit review brief','Rerun review'])expect(await review.getByRole('button',{name,exact:true}).evaluate(el=>{const r=el.getBoundingClientRect();return r.right<=innerWidth&&r.bottom<=innerHeight&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));})).toBe(true);
+  await review.locator('.xterm-helper-textarea').focus();await expect(review.locator('.xterm-helper-textarea')).toBeFocused();await page.keyboard.type('Explain this boundary');
+  await page.screenshot({path:`/opt/data/output/riftcode/review-workspace-modernization/running-${theme}.png`});
+ }
+ await review.getByRole('button',{name:'Edit review brief',exact:true}).click();await review.getByRole('textbox',{name:'Review instructions'}).fill('Unsent changed draft');expect(await review.locator('.review-request-snapshot pre').textContent()).toBe(snapshot);
+ await page.screenshot({path:'/opt/data/output/riftcode/review-workspace-modernization/brief-light-narrow.png'});
+ await page.getByRole('button',{name:'Agent',exact:true}).click();await page.getByRole('button',{name:'Open code review',exact:true}).click();
+ expect(await page.evaluate(()=>{const f=window as any,i=f.reviewIdentity,h=document.querySelector('rift-review-terminal');return i.host===h&&i.xterm===h?.querySelector('.xterm')&&i.instance===f.__contextXterms.get(h);})).toBe(true);
+ const calls=await page.evaluate(()=>(window as any).fixtureCalls);expect(calls.filter((c:any)=>c.reviewSubmit)).toHaveLength(1);expect(calls.filter((c:any)=>c.reviewStart)).toHaveLength(1);expect(calls.filter((c:any)=>c.reviewStop||c.stop)).toHaveLength(0);expect(calls.filter((c:any)=>c.reviewInput).length).toBeGreaterThan(0);
+});
+
+test('modernized Review setup leads with brief and progressively discloses session settings',async({page})=>{
+ await page.getByRole('button',{name:'Open code review',exact:true}).click();
+ const review=page.locator('rift-review-terminal');
+ await page.evaluate(()=>{const label=document.createElement('div');label.textContent='SYNTHETIC APP BRIDGE · NO PROVIDER CALL';label.style.cssText='position:fixed;bottom:4px;left:20px;z-index:99999;font:10px sans-serif;color:#8995a1;pointer-events:none';document.body.append(label);});
+ await page.screenshot({path:'/opt/data/output/riftcode/review-workspace-modernization/setup-current.png'});
+ await expect(review.getByRole('heading',{name:'Code review',exact:true})).toBeVisible();
+ await expect(review.getByText('Review workspace',{exact:true})).toBeVisible();
+ await expect(review.getByRole('button',{name:'Start review session',exact:true})).toBeVisible();
+ await expect(review.getByRole('combobox',{name:'Review provider'})).toBeHidden();
+ await review.locator('.review-session-settings > summary').click();
+ await expect(review.getByRole('combobox',{name:'Review provider'})).toBeVisible();
+ await review.getByRole('button',{name:'Resume existing',exact:true}).click();
+ await expect(review.getByRole('listbox',{name:'Provider session',exact:true})).toBeVisible();
+ expect(await page.evaluate(()=>(window as any).fixtureCalls.filter((c:any)=>c.start||c.reviewStart||c.reviewSubmit||c.reviewStop))).toEqual([]);
+ await review.getByRole('button',{name:'New session',exact:true}).click();
+ await review.locator('.review-session-settings > summary').click();
+ await page.screenshot({path:'/opt/data/output/riftcode/review-workspace-modernization/setup-dark.png'});
+});
+
 test('compact right rail preserves Notes Agent Review and never relabels or submits an active edit session',async({page})=>{
  await expect(page.locator('.review-rails')).toBeVisible();
  await expect(page.locator('.workspace-navigation')).toHaveCount(0);
