@@ -6,9 +6,12 @@ import {fault} from './driver-io';
 import {normalize} from './normalize';
 import {parseSource,type Source} from './read-plan';
 import {guardedFetch} from './transport';
+import {findAz,windowsCommand} from '../devops/azure';
 
 async function executable(testExecutable?:string):Promise<string>{
- const candidates=testExecutable?[testExecutable]:(process.env.PATH??'').split(path.delimiter).filter(p=>path.isAbsolute(p)).map(p=>path.join(p,process.platform==='win32'?'az.exe':'az'));
+ // Windows installs the Azure CLI as az.cmd (no az.exe): findAz also checks its default install folder.
+ const windows=process.platform==='win32'&&!testExecutable?await findAz():null;
+ const candidates=testExecutable?[testExecutable]:[...(windows?[windows]:[]),...(process.env.PATH??'').split(path.delimiter).filter(p=>path.isAbsolute(p)).map(p=>path.join(p,process.platform==='win32'?'az.exe':'az'))];
  for(const candidate of candidates)try{if(!path.isAbsolute(candidate))continue;const s=await lstat(candidate);if(!s.isFile()&&!s.isSymbolicLink())continue;await access(candidate,constants.X_OK);return candidate;}catch{}
  throw fault('unavailable','Azure CLI executable unavailable. Install Azure CLI and sign in explicitly outside Rift.');
 }
@@ -16,7 +19,10 @@ export async function azureToken(signal:AbortSignal,check:()=>void,testExecutabl
  const command=await executable(testExecutable);check();
  const text=await new Promise<string>((resolve,reject)=>{
   if(signal.aborted){reject(fault('auth-required'));return;}
-  const owned=spawnOwned(command,['account','get-access-token','--resource','499b84ac-1321-427f-aa17-267ca6975798','--output','json','--only-show-errors'],{stdio:['ignore','pipe','pipe']});
+  const args=['account','get-access-token','--resource','499b84ac-1321-427f-aa17-267ca6975798','--output','json','--only-show-errors'];
+  const viaCmd=process.platform==='win32'&&/\.(cmd|bat)$/i.test(command);
+  const launch=viaCmd?windowsCommand(command,args):{file:command,args};
+  const owned=spawnOwned(launch.file,launch.args,{stdio:['ignore','pipe','pipe'],windowsVerbatimArguments:viaCmd});
   const child=owned.child;
   let bytes=0,errBytes=0,done=false;const chunks:Buffer[]=[];let drain:ReturnType<typeof setTimeout>|undefined;
   const finish=(success=false)=>{

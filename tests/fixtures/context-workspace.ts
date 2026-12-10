@@ -1,6 +1,7 @@
 import type {Page} from '@playwright/test';
+import {reviewChatShim} from './review-chat-shim';
 /** Synthetic boundary only; production App and xterm components are unchanged. */
-export async function contextFixture(page:Page){await page.addInitScript(()=>{
+export async function contextFixture(page:Page){await reviewChatShim(page);await page.addInitScript(()=>{
 const w=window as any;localStorage.setItem('rift:theme','dark');
 w.contextCalls=[];const scope={repositoryToken:'notes-repo',comparisonToken:'working'};
 const ok=(input:any,value:any)=>({ok:true,requestId:input.requestId,scope,snapshotId:'synthetic-1',issues:[],value});

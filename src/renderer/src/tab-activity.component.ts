@@ -10,8 +10,8 @@ import {advanceTabActivity,emptyTabActivity,type TabActivityEvent} from './tab-a
  rect{x:1.5px;y:1.5px;width:calc(100% - 3px);height:calc(100% - 3px);stroke:var(--activity);stroke-width:1.5px;vector-effect:non-scaling-stroke}
  .activity-base{opacity:.3;stroke:var(--activity-base)}
  .activity-trail{stroke-dasharray:16 84;stroke-linecap:round;filter:drop-shadow(0 0 1px var(--activity));animation:none}
- /* Only structured processing animates; liveness and policy-pending submission do not. */
- :host([data-status="working"]) .activity-trail{animation:tab-outline-orbit 2.8s linear infinite}
+ /* Structured processing animates from submission until the turn stops; liveness alone does not. */
+ :host([data-status="starting"]) .activity-trail,:host([data-status="working"]) .activity-trail{animation:tab-outline-orbit 2.2s linear infinite}
  :host([data-status="response-observed"]),:host([data-status="completed"]){--activity:#75cba8;--activity-base:#75cba8}
  :host([data-status="waiting"]),:host([data-status="error"]),:host([data-status="cancelled"]),:host([data-status="stopped"]){--activity:#dfb36b;--activity-base:#dfb36b}
  :host([data-status="response-observed"]) .activity-trail,:host([data-status="completed"]) .activity-trail{stroke-dasharray:none;opacity:1;filter:none}
@@ -19,9 +19,11 @@ import {advanceTabActivity,emptyTabActivity,type TabActivityEvent} from './tab-a
  .activity-dot{position:absolute;right:3px;top:3px;display:none;width:9px;height:9px;line-height:9px;border-radius:50%;font: bold 9px/9px ui-monospace,monospace;color:var(--activity);font-style:normal;text-align:center}
  :host([data-attention="true"]) .activity-dot,:host([data-status="response-observed"]) .activity-dot,:host([data-status="completed"]) .activity-dot{display:block}
  :host([data-status="idle"]) svg{display:none}
+ /* Live session without an observed turn (e.g. right after resume): a quiet outline, never a frozen orbit segment. */
+ :host([data-status="session-active"]) .activity-trail,:host([data-status="ended"]) .activity-trail{display:none}
  .activity-status{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0}
  @keyframes tab-outline-orbit{from{stroke-dashoffset:0}to{stroke-dashoffset:-100}}
- @media(prefers-reduced-motion:reduce){.activity-trail{animation:none!important;filter:none!important}:host([data-status="working"]) .activity-trail{stroke-dasharray:2 4}:host([data-status="starting"]) .activity-dot,:host([data-status="working"]) .activity-dot{display:block}}
+ @media(prefers-reduced-motion:reduce){.activity-trail{animation:none!important;filter:none!important}:host([data-status="working"]) .activity-trail{stroke-dasharray:2 4}:host([data-status="starting"]) .activity-trail{stroke-dasharray:2 4}:host([data-status="starting"]) .activity-dot,:host([data-status="working"]) .activity-dot{display:block}}
  :host-context([data-theme="light"]){--activity:#23758a;--activity-base:#7561a6}
  :host-context([data-theme="light"]):host([data-status="response-observed"]),:host-context([data-theme="light"]):host([data-status="completed"]){--activity:#237855;--activity-base:#237855}
  :host-context([data-theme="light"]):host([data-status="error"]),:host-context([data-theme="light"]):host([data-status="cancelled"]),:host-context([data-theme="light"]):host([data-status="waiting"]),:host-context([data-theme="light"]):host([data-status="stopped"]){--activity:#95600d;--activity-base:#95600d}

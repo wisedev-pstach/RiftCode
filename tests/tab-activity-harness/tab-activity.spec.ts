@@ -9,13 +9,13 @@ for(const provider of ['claude','codex','opencode'])test(`retained slots ${provi
  await (await import('node:fs/promises')).appendFile(native.root+'/harmless-context-fixture', '\nprocess.on("SIGUSR1",()=>process.exit(0));\n');
  await page.addInitScript(({root})=>{(window as any).contextRepository.root=root;},{root:native.root});await page.reload();
  try{
- for(const [slot,host,button] of [['terminal','rift-ai-terminal','Agent'],['review','rift-review-terminal','Open code review']] as const){
+ for(const [slot,host,button] of [['terminal','rift-ai-terminal','Agent'],['review','rift-review-chat','Open code review']] as const){
  await page.getByRole('button',{name:button,exact:true}).click();await expect(page.locator(host)).toBeAttached();
  await page.locator(host).getByRole('combobox',{name:slot==='review'?'Review provider':'Agent provider',exact:true}).selectOption(provider);
  await page.locator(host).getByRole('button',{name:slot==='review'?'Start review session':'Start session',exact:false}).click();
  await expect(page.locator(host).locator('.terminal-status')).toContainText('running');
  }
- const snapshot=await page.evaluate(()=>{const w=window as any;w.activityHosts=[...document.querySelectorAll('rift-ai-terminal,rift-review-terminal')];w.activityXterms=w.activityHosts.map((h:any)=>w.__contextXterms.get(h));return true;});expect(snapshot).toBe(true);
+ const snapshot=await page.evaluate(()=>{const w=window as any;w.activityHosts=[...document.querySelectorAll('rift-ai-terminal,rift-review-chat')];w.activityXterms=w.activityHosts.map((h:any)=>w.__contextXterms.get(h));return true;});expect(snapshot).toBe(true);
  const ids=[native.services.terminal.read(null,0).state!.id,native.services.review.read(null,0).state!.id];const counts=native.calls.length;
  await page.getByRole('button',{name:'Agent',exact:true}).click();
  const review=page.locator('.review-mode-rail rift-tab-activity');await expect(review).toHaveAttribute('data-status','session-active');
@@ -29,7 +29,7 @@ for(const provider of ['claude','codex','opencode'])test(`retained slots ${provi
  await page.getByRole('button',{name:'Open code review',exact:true}).click();await expect(review).toHaveAttribute('data-attention','false');
  await page.getByRole('button',{name:'Agent',exact:true}).click();await expect(review).toHaveAttribute('data-attention','false');
  await page.evaluate(()=>{const w=window as any;const app=w.ng.getComponent(document.querySelector('rift-root'));app.dockTerminal();w.ng.applyChanges(app);});
- await page.getByRole('button',{name:'Project context',exact:true}).click();await page.getByRole('button',{name:'Close context',exact:true}).click();
+ await page.getByRole('button',{name:'Context sources',exact:true}).click();await page.getByRole('button',{name:'Close context',exact:true}).click();
  expect(await page.evaluate(()=>{const w=window as any;return w.activityHosts.every((h:any,i:number)=>document.contains(h)&&w.__contextXterms.get(h)===w.activityXterms[i]);})).toBe(true);
  expect([native.services.terminal.read(null,0).state!.id,native.services.review.read(null,0).state!.id]).toEqual(ids);expect(native.calls.length).toBe(counts);
  // Real harmless child exit, not output silence or model completion.

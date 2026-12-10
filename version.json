@@ -1,11 +1,12 @@
 {
-  "version": "0.10.0",
+  "version": "0.9.0",
   "releaseNotes": [
-    "Explicit Confluence and Azure DevOps work-item/wiki context retrieval, with source content, provenance and refresh state.",
-    "Shared read-only MCP connections with Claude Code, Codex and OpenCode settings import; no DevOps pull-request fetching.",
-    "Fetched content is shared with agent/review requests only after explicit inclusion; manual and no-context workflows remain available.",
-    "Retained Context dock/full views and existing Agent/Review sessions remain independent from retrieval.",
-    "Compact Git controls for local branch switching, selected-file commits, recent commits, fetch, upstream push and fast-forward-only merges.",
-    "Prepare an editable Git action brief for the Agent without submitting or executing it automatically."
+    "Azure DevOps pull requests: pick an open PR (with author and draft label), Rift checks it out, compares against its target and loads the PR description and work items as Context.",
+    "PR comments appear as Comments; reply or add new ones locally and push to Azure DevOps only after you confirm.",
+    "Review is now a clean conversation instead of a terminal: live steps, readable findings with clickable file references, follow-ups and PR comment proposals.",
+    "Filter Changes and Explorer by file kind (services, controllers, tests…) once Context exists; counts follow the filter.",
+    "Context briefing reads better: numbered flows, reference chips, requirement badges and a sources list.",
+    "Explicit Confluence and Azure DevOps work-item/wiki context retrieval, shared with Agent/Review only after you include it.",
+    "Compact Git controls for branch switching, selected-file commits, recent commits, fetch, push and fast-forward merges."
   ]
 }

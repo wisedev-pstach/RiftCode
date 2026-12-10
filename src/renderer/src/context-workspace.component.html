@@ -4,11 +4,11 @@
 @if(!api()){<p class="status">Local Context analysis is unavailable in this bridge. Your saved context is still available. <button (click)="legacyEditor.emit()">Open context editor</button></p>}
 <div class="context-scroll"><div class="reading">
 @if(tab()==='sources'){
- <h2>Sources</h2><p class="muted">Add background, any link, files or folders — or leave this empty. Links and saved paths are references, not permission to read or fetch them.</p>
+ <h2>Sources</h2><p class="muted">Add background, any link, files or folders — or leave this empty. Confluence, Jira and Azure DevOps links are read by the analysis agent through your Claude connectors; other links and saved paths stay references.</p>
  <div (paste)="pasteResources.emit($event)">
  <label><span>Background</span><textarea aria-label="Context background" rows="5" maxlength="40000" placeholder="Goals, constraints, architecture, decisions" [value]="detailsDraft()" (input)="detailsChange.emit($any($event.target).value)"></textarea></label>
- <label><span>Links <small>One reference per line · not fetched</small></span><textarea aria-label="Context links" rows="3" maxlength="60000" [value]="linksDraft()" (input)="linksChange.emit($any($event.target).value)"></textarea></label>
- @for(link of manualContext().links;track $index){<div class="source-row"><strong [title]="link">{{link}}</strong><small>Link · reference only</small><button class="source-button" (click)="copyLink(link)">Copy reference</button><button class="source-button" (click)="remote.useLink(link)">Fetch this link</button></div>}
+ <label><span>Links <small>One per line · Confluence, Jira and Azure DevOps links are read by the agent during analysis, through your Claude connectors</small></span><textarea aria-label="Context links" rows="3" maxlength="60000" [value]="linksDraft()" (input)="linksChange.emit($any($event.target).value)"></textarea></label>
+ @for(link of manualContext().links;track $index){<div class="source-row"><strong [title]="link">{{link}}</strong><small>Link · read by the agent during analysis</small><button class="source-button" (click)="copyLink(link)">Copy reference</button></div>}
  <h3>Files and folders</h3>
  @for(resource of resourcesDraft();track resource.path){<div class="source-row resource"><div><strong [title]="resource.path">{{resource.label || resource.path}}</strong><small>{{resource.kind}} · reference only until explicitly authorized; unsupported formats are not extracted</small></div><button [attr.aria-label]="'Remove ' + (resource.label || resource.path)" (click)="removeResource.emit(resource.path)">×</button></div>}
  <div class="editor-actions"><button [disabled]="!api() || busy() || !catalog()" (click)="chooseReference('file')">Add file</button><button [disabled]="!api() || busy() || !catalog()" (click)="chooseReference('directory')">Add folder</button><button (click)="pasteImage.emit()">Paste image</button></div>
@@ -22,12 +22,11 @@
  @if(document();as doc){<section aria-label="Context document"><div class="document-header"><h2>{{doc.label}}</h2><button (click)="closeDocument()">Back</button></div><p class="muted">Local source · {{doc.format}}@if(doc.focusLine){ · cited line {{doc.focusLine}}}@if(doc.truncated){ · truncated}</p><pre class="doc">{{doc.content}}</pre></section>}
  <div [hidden]="!!document()">
  <rift-semantic-context [active]="active() && !document() && tab()!=='sources'" (progressChange)="analysisProgress.set($event)" [api]="generationApi" [scope]="scope()" [view]="tab()==='file'?'file':'briefing'" [selectedPath]="selectedPath()" [sources]="generationSources()" [hasBackground]="!!manualContext().details" (addSources)="tab.set('sources')" (navigate)="go($event.path || '',$event.line || 1)" (acceptedChange)="generatedChange.emit($event)"></rift-semantic-context>
- @if(tab()==='file' && file();as localFile){<p class="muted">Local file reference · {{localFile.path}} · collected evidence, not agent understanding</p>@if(localFile.short.sources.length){<details><summary>Sources and limitations</summary><p class="muted">Raw local evidence only; opening a document does not run an agent.</p>@for(source of localFile.short.sources;track source.id){<button class="source-button" (click)="openDocument(source)">{{source.label}}</button>}</details>}}
  @if(briefing()?.documents?.length){<details><summary>Documents · {{briefing()!.documents.length}}</summary><p class="muted">Raw local evidence, not a semantic briefing. Read only when opened.</p>@for(source of briefing()!.documents;track source.id){<button class="source-button" (click)="openDocument(source)">{{source.label}}</button>}</details>}
 
  @if(briefing();as brief){<details><summary>Comparison facts · {{brief.totals.changed}} changed files</summary><p class="muted">Deterministic comparison accounting, not agent understanding · {{brief.totals.tests}} test files. Counts include build artifacts.</p>@for(group of brief.groups;track group.key){<details><summary>{{group.title==='Other'?'Other changes':group.title}} · {{group.steps.length}}</summary>@for(step of group.steps;track step.path){<div class="step"><button [title]="step.path" (click)="go(step.path)">{{step.path}}</button></div>}</details>}</details>}
  </div>
 }
-<rift-remote-context #remote [hidden]="tab()!=='sources'" [api]="remoteApi" [repositoryContextKey]="repositoryContextKey()" [view]="tab()" (stateChange)="acceptRemoteState($event)"></rift-remote-context>
-@if(issues().length){<details><summary>Local analysis limitations · {{issues().length}}</summary>@for(issue of issues();track $index){<p class="muted">{{issue}}</p>}</details>}
+<!-- Remote fetching is not offered: the analysis agent reads linked docs through the user's MCP connectors. Kept mounted for saved-source state. -->
+<rift-remote-context #remote [hidden]="true" [api]="remoteApi" [repositoryContextKey]="repositoryContextKey()" [view]="tab()" (stateChange)="acceptRemoteState($event)"></rift-remote-context>
 </div></div>

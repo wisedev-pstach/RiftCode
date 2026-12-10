@@ -35,7 +35,7 @@ test('Claude release identity is rechecked on every request rather than cached',
   }
   const calls=(await readFile(receipt,'utf8')).trim().split('\n').map(s=>JSON.parse(s));
   assert.equal(calls.filter(args=>args[0]==='--version').length,4);
-  assert.equal(calls.filter(args=>args[0]==='--safe-mode').length,1);
+  assert.equal(calls.filter(args=>args.includes('--safe-mode')).length,1);
  }finally{await rm(root,{recursive:true,force:true});}
 });
 

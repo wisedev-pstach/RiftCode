@@ -192,15 +192,18 @@ class MailboxObserver implements ActivityObserver {
    if(this.conversation&&this.conversation!==e.session){this.unavailable();return;}
    this.conversation=e.session;return;
   }
-  if(!this.conversation||e.session!==this.conversation||this.ambiguous)return;
+  if(!this.conversation||e.session!==this.conversation)return;
+  // A lost correlation recovers at the next sequenced submission in the same conversation.
+  if(this.ambiguous){if(e.event!=='UserPromptSubmit')return;this.ambiguous=false;this.turn='';}
   if(e.event==='UserPromptSubmit'){
    if(this.provider==='claude'){
-    // No documented Claude turn ID or final-stop guarantee. A second submission cannot be safely correlated.
-    if(this.run>0){this.unavailable();return;}
-    this.turn=String(++this.run);
+    // Claude has no documented turn ID, but mailbox events are strictly sequenced: a submission after the
+    // previous turn settled starts a new turn. One arriving mid-turn (queued prompt) keeps the turn working.
+    if(this.run>0&&this.turn&&this.snapshot.status==='working'){this.transition('working',this.snapshot.reason);return;}
+    this.turn=String(++this.run);this.displayTurn='';this.displayIndexes.clear();
    }else{
     if(!e.turn||this.seenTurns.has(e.turn))return;
-    if(this.seenTurns.size>=256){this.unavailable();return;}this.seenTurns.add(e.turn);this.turn=e.turn;this.run++;
+    if(this.seenTurns.size>=256){this.unavailable();return;}this.seenTurns.add(e.turn);this.turn=e.turn;this.run++;this.displayTurn='';this.displayIndexes.clear();
    }
    this.transition('working','request-submitted');return;
   }
@@ -216,11 +219,11 @@ class MailboxObserver implements ActivityObserver {
     if((e.displayIndex as number)<=previous)return;
     if(e.displayIndex!==previous+1||this.displayIndexes.size>=256){this.unavailable();return;}
     this.displayIndexes.set(e.displayId,e.displayIndex!);
-    // A completed display segment is not the end of the turn, nor proof a tool is executing.
-    this.transition(e.displayFinal?'unknown':'working',e.displayFinal?'observer-unavailable':'response-stream-observed');break;
+    // A completed display segment is not the end of the turn: the turn keeps working until Stop.
+    this.transition('working','response-stream-observed');break;
    }
    case 'PermissionRequest':this.transition('waiting','approval-request-observed');break;
-   case 'Notification':this.transition('waiting',e.notification==='permission_prompt'?'approval-request-observed':'provider-idle-observed');break;
+   case 'Notification':if(this.snapshot.status==='response-observed'&&e.notification!=='permission_prompt')break;this.transition('waiting',e.notification==='permission_prompt'?'approval-request-observed':'provider-idle-observed');break;
    case 'Stop':this.transition('response-observed','response-stop-observed');break;
    case 'StopFailure':this.transition('error','response-failure-observed');break;
    case 'Interrupt':this.transition('cancelled','interrupted');break;

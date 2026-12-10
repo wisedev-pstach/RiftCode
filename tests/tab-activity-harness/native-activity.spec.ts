@@ -46,9 +46,9 @@ for(const provider of ['claude','codex','opencode'] as const)test(`native callba
  await page.addInitScript(({root})=>{const w=window as any;w.contextRepository.root=root;Object.assign(w.rift,{terminalStart:w.activityStart,terminalRead:w.activityRead,terminalResize:w.activityResize,terminalInput:w.activityInput,terminalStop:w.activityStop,terminalSessions:async()=>[]});document.addEventListener('DOMContentLoaded',()=>{const el=document.createElement('div');el.textContent='Harmless real PTY + official callback contract fixture; no provider/model';el.style.cssText='position:fixed;bottom:0;z-index:9999;color:white;background:#123;font:10px monospace';document.body.append(el);});},{root});
  await page.reload();
  try{
-  for(const [host,button] of [['rift-ai-terminal','Agent'],['rift-review-terminal','Open code review']] as const){
+  for(const [host,button] of [['rift-ai-terminal','Agent'],['rift-review-chat','Open code review']] as const){
    await page.getByRole('button',{name:button,exact:true}).click();await expect(page.locator(host)).toBeAttached();
-   if(host==='rift-review-terminal')await page.locator(host).locator('summary').filter({hasText:'Session settings'}).click();
+   if(host==='rift-review-chat')await page.locator(host).locator('summary').filter({hasText:'Session settings'}).click();
    await page.locator(host).getByRole('combobox',{name:host==='rift-ai-terminal'?'Agent provider':'Review provider',exact:true}).selectOption(provider);
    await page.locator(host).getByRole('button',{name:host==='rift-ai-terminal'?'Start session':'Start review session',exact:false}).click();
    await expect.poll(()=>services[host==='rift-ai-terminal'?'terminal':'review'].read(null,0).state?.status).toBe('running');
@@ -59,7 +59,7 @@ for(const provider of ['claude','codex','opencode'] as const)test(`native callba
   await expect.poll(()=>services.review.read(null,0).data).toContain('READY PID=');
   if(provider!=='opencode')await expect(rail.getByRole('status')).toContainText('Provider callback received');
   const state=services.review.read(null,0).state!,pid=Number(/READY PID=(\d+)/.exec(services.review.read(null,0).data)![1]);
-  const retained=await page.evaluate(()=>{const w=window as any;w.activityRetainedHosts=[document.querySelector('rift-ai-terminal'),document.querySelector('rift-review-terminal')];w.activityRetainedXterms=Array.from(document.querySelectorAll('.xterm'));return w.activityRetainedXterms.length;});expect(retained).toBe(2);
+  const retained=await page.evaluate(()=>{const w=window as any;w.activityRetainedHosts=[document.querySelector('rift-ai-terminal'),document.querySelector('rift-review-chat')];w.activityRetainedXterms=Array.from(document.querySelectorAll('.xterm'));return w.activityRetainedXterms.length;});expect(retained).toBe(2);
   const count=calls.length;process.kill(pid,'SIGUSR1');
   if(provider!=='opencode'){
    await expect(rail).toHaveAttribute('data-status','starting');await expect(agent).toHaveAttribute('data-status','session-active');
@@ -79,7 +79,7 @@ for(const provider of ['claude','codex','opencode'] as const)test(`native callba
    await page.getByRole('button',{name:'Agent',exact:true}).click();await expect(rail).toHaveAttribute('data-attention','true');
    await page.getByRole('button',{name:'Open code review',exact:true}).click();await expect(rail).toHaveAttribute('data-attention','false');await page.getByRole('button',{name:'Agent',exact:true}).click();await expect(rail).toHaveAttribute('data-attention','false');
    await expect(rail).toHaveAttribute('data-status','response-observed');expect(services.review.read(null,0).state!.id).toBe(state.id);
-   expect(await page.evaluate(()=>{const w=window as any;return w.activityRetainedHosts.every((el:Element,i:number)=>el===document.querySelector(i?'rift-review-terminal':'rift-ai-terminal'))&&w.activityRetainedXterms.every((el:Element,i:number)=>el===document.querySelectorAll('.xterm')[i]);})).toBe(true);
+   expect(await page.evaluate(()=>{const w=window as any;return w.activityRetainedHosts.every((el:Element,i:number)=>el===document.querySelector(i?'rift-review-chat':'rift-ai-terminal'))&&w.activityRetainedXterms.every((el:Element,i:number)=>el===document.querySelectorAll('.xterm')[i]);})).toBe(true);
    process.kill(pid,'SIGUSR1');await expect(rail).toHaveAttribute('data-status',provider==='codex'?'starting':'session-active');
    if(provider==='claude')await expect(rail.getByRole('status')).toContainText('Activity correlation lost');
    process.kill(pid,'SIGUSR2');await expect(rail).toHaveAttribute('data-status',provider==='codex'?'response-observed':'session-active');
@@ -89,8 +89,8 @@ for(const provider of ['claude','codex','opencode'] as const)test(`native callba
   // Managed/untrusted hooks are allowed to remain unavailable; telemetry cannot authorize them.
   policyDenied=true;
   await page.getByRole('button',{name:'Open code review',exact:true}).click();
-  await page.locator('rift-review-terminal').getByRole('button',{name:'Stop session',exact:true}).click();
-  await page.locator('rift-review-terminal').getByRole('button',{name:'Start review session',exact:false}).click();
+  await page.locator('rift-review-chat').getByRole('button',{name:'Stop session',exact:true}).click();
+  await page.locator('rift-review-chat').getByRole('button',{name:'Start review session',exact:false}).click();
   await expect.poll(()=>services.review.read(null,0).state?.status).toBe('running');
   await expect.poll(()=>services.review.read(null,0).data).toContain('READY PID=');
   const fallback=services.review.read(null,0),fallbackPid=Number(/READY PID=(\d+)/.exec(fallback.data)![1]);

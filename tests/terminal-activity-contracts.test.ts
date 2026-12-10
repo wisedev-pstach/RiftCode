@@ -61,19 +61,21 @@ for(const version of ['2.1.337','2.1.341'])test(`Claude ${version} real display 
   const responding=launch.activity.poll();assert.equal(responding.status,'working');assert.equal(responding.reason,'response-stream-observed');
   tab=advanceTabActivity(tab,{root,session:{id:binding.sessionId,cwd:root,provider:'claude',mode:'edit',status:'running',activity:responding},visible:false});assert.equal(tab.status,'working');assert.match(tab.label,/Responding/);
   callback(launch,'claude','PermissionRequest',{cwd:root});assert.equal(launch.activity.poll().status,'waiting');
-  callback(launch,'claude','MessageDisplay',{cwd:root,turn_id:'turn-1',message_id:'message-1',index:1,final:true,delta:''});assert.equal(launch.activity.poll().status,'unknown','message final is not whole-turn completion');
+  callback(launch,'claude','MessageDisplay',{cwd:root,turn_id:'turn-1',message_id:'message-1',index:1,final:true,delta:''});assert.equal(launch.activity.poll().status,'working','message final is not whole-turn completion');
   callback(launch,'claude','Stop',{cwd:root});assert.equal(launch.activity.poll().status,'response-observed');
-  callback(launch,'claude','UserPromptSubmit',{cwd:root});assert.equal(launch.activity.poll().status,'unknown');
-  callback(launch,'claude','MessageDisplay',{cwd:root,turn_id:'turn-1',message_id:'old',index:2,final:false,delta:'late'});assert.equal(launch.activity.poll().status,'unknown');
+  callback(launch,'claude','UserPromptSubmit',{cwd:root});const next=launch.activity.poll();assert.equal(next.status,'working');assert.equal(next.reason,'request-submitted');
+  callback(launch,'claude','MessageDisplay',{cwd:root,turn_id:'turn-2',message_id:'new',index:0,final:false,delta:'next'});assert.equal(launch.activity.poll().reason,'response-stream-observed');
  }finally{launch.activity?.cleanup();await rm(root,{recursive:true,force:true});}
 });
 
-test('Claude no-turn-ID contract degrades to unknown on second submission; no late Stop can colour a new request',async()=>{
+test('Claude sequenced submissions start a new turn after Stop; a mid-turn submission keeps working',async()=>{
  const root=await mkdtemp(join(tmpdir(),'rift-claude-correlation-'));const launch=await prepared('claude',root);
  try{
   callback(launch,'claude','SessionStart',{cwd:root,source:'startup'});callback(launch,'claude','UserPromptSubmit',{cwd:root,prompt:'discard'});assert.equal(launch.activity!.poll().status,'working');
   callback(launch,'claude','Stop',{cwd:root,stop_hook_active:false});assert.equal(launch.activity!.poll().status,'response-observed');
-  callback(launch,'claude','UserPromptSubmit',{cwd:root,prompt:'new request'});assert.equal(launch.activity!.poll().status,'unknown');
-  callback(launch,'claude','Stop',{cwd:root,stop_hook_active:true});assert.equal(launch.activity!.poll().status,'unknown');
+  callback(launch,'claude','UserPromptSubmit',{cwd:root,prompt:'new request'});const second=launch.activity!.poll();assert.equal(second.status,'working');assert.equal(second.runId,'2');
+  callback(launch,'claude','UserPromptSubmit',{cwd:root,prompt:'queued'});assert.equal(launch.activity!.poll().runId,'2','mid-turn submission does not reset the turn');
+  callback(launch,'claude','Stop',{cwd:root,stop_hook_active:true});assert.equal(launch.activity!.poll().status,'response-observed');
+  callback(launch,'claude','Notification',{cwd:root,notification_type:'idle_prompt'});assert.equal(launch.activity!.poll().status,'response-observed','idle after Stop keeps the finished outline');
  }finally{launch.activity?.cleanup();await rm(root,{recursive:true,force:true});}
 });

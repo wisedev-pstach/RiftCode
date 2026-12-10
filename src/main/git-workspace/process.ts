@@ -9,11 +9,12 @@ function rejectionMessage(stderr:string):string {
  return 'Git rejected the operation. Inspect Git in your CLI for the exact cause; unclassified diagnostic output is not displayed.'+recovery;
 }
 /** One owned process group per command; never shell-interpolate repository data. */
-export function runGit(root:string,args:string[],signal?:AbortSignal,timeout=30_000):Promise<string>{
+/** extraEnv is applied after GIT_* is stripped, for one-shot per-command config such as an auth header. */
+export function runGit(root:string,args:string[],signal?:AbortSignal,timeout=30_000,extraEnv?:Record<string,string>):Promise<string>{
  return new Promise((resolve,reject)=>{
   if(signal?.aborted){reject(new GitFailure('cancelled','Cancelled before dispatch.'));return;}
   const env={...process.env};for(const key of Object.keys(env))if(key.startsWith('GIT_'))delete env[key];
-  Object.assign(env,{GIT_OPTIONAL_LOCKS:'0',GIT_TERMINAL_PROMPT:'0',GIT_LITERAL_PATHSPECS:'1',LC_ALL:'C'});
+  Object.assign(env,{GIT_OPTIONAL_LOCKS:'0',GIT_TERMINAL_PROMPT:'0',GIT_LITERAL_PATHSPECS:'1',LC_ALL:'C'},extraEnv??{});
   const child=spawn('git',['-c','core.fsmonitor=false',...args],{cwd:root,env,shell:false,windowsHide:true,detached:process.platform!=='win32',stdio:['ignore','pipe','pipe']});
   let out='',bytes=0,done=false,stopping=false;let drain:NodeJS.Timeout|undefined;
   const diagnostic=Buffer.alloc(16*1024);let diagnosticBytes=0;

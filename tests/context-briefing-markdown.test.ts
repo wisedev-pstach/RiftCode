@@ -5,8 +5,8 @@ const scope={repositoryToken:'r',comparisonToken:'c'};const claim={text:'Generat
 const legacyAccepted={scope,id:'saved',fingerprint:'a'.repeat(64),label:'Fixture',provider:'claude' as const,createdAt:123,included:false,selection:{scope,provider:'claude' as const,sourceIds:[],includeBackground:false},content:{purpose:claim,priorities:[],files:[]}};
 import {renderBriefingMarkdown} from '../src/renderer/src/context-briefing-markdown';
 test('generated Markdown renders headings but has no executable links, raw HTML or image requests',()=>{
- const html=renderBriefingMarkdown('# Generated\n\n[bad](javascript:alert) ![pixel](https://invalid/pixel) <img src=x onerror=alert(1)>');
- assert.match(html,/<h1>Generated<\/h1>/);assert.doesNotMatch(html,/<a\b|<img\b/);assert.match(html,/&lt;img/);
+ const html=renderBriefingMarkdown('# Generated title\n\n## Intent\n\n[bad](javascript:alert) ![pixel](https://invalid/pixel) <img src=x onerror=alert(1)>');
+ assert.doesNotMatch(html,/Generated title/,'leading document title is dropped');assert.match(html,/<h2>Intent<\/h2>/);assert.doesNotMatch(html,/<a\b|<img\b/);assert.match(html,/&lt;img/);
 });
 test('Markdown storage rejects public/missing files and failed publication retains last good JSON and Markdown',async()=>{
  const base=await fs.mkdtemp('/opt/data/cache/scratch/markdown-storage-');try{const repo=join(base,'repo');await fs.mkdir(repo);const store=await GenerationStore.open(base,repo,['pinned'],()=>{});const markdown='# Last good';const saved={...legacyAccepted,markdown,markdownLocation:store.markdownPath(markdown)};await store.write(saved,()=>{});

@@ -5,7 +5,7 @@ import {resolve} from 'node:path';
 // Actual App + harmless real PTYs; saved-state and legacy model RPC boundaries are synthetic.
 async function fixture(page:Page,mode:'pending'|'failed'|'ready'|'mismatch'='pending',included=true,deferredStage:'discovery'|'load'='load'){
  await contextFixture(page);const terminals=await nativeContextTerminals(page);
- const submissions:string[]=[];await page.exposeFunction('hydrationSubmit',async(id:string,text:string)=>{submissions.push(text);await terminals.services.review.submitReview(id,text);});
+ const submissions:string[]=[];await page.exposeFunction('hydrationSubmit',async(id:string,text:string)=>{submissions.push(text);});
  await page.addInitScript(({mode,included,deferredStage})=>{
   const w=window as any;w.rift.terminalSubmitReview=w.hydrationSubmit;w.hydrationCalls=[];w.modelCalls=[];w.pendingHydration=[];w.hydrationMode=mode;w.hydrationSettled=0;
   const defer=async(state:any)=>{try{await new Promise<void>((resolve,reject)=>w.pendingHydration.push({resolve,reject,state}));}finally{w.hydrationSettled++;}};
@@ -32,7 +32,7 @@ async function fixture(page:Page,mode:'pending'|'failed'|'ready'|'mismatch'='pen
 async function appValue(page:Page,expression:string){return page.evaluate(expression=>{const w=window as any;const app=w.ng.getComponent(document.querySelector('rift-root'));return new Function('app',`return (${expression})`)(app);},expression);}
 async function openReadiness(page:Page){await page.getByRole('button',{name:'Context status',exact:true}).click();}
 async function continueWithout(page:Page){await openReadiness(page);await page.getByRole('button',{name:'Continue without saved agent context',exact:true}).click();}
-async function startReview(page:Page){const agent=page.locator('rift-ai-terminal'),review=page.locator('rift-review-terminal');await agent.getByRole('button',{name:'Start session',exact:true}).click();await expect(agent.locator('.terminal-surface')).toContainText('CONTEXT_PTY_READY');await agent.getByRole('button',{name:'Dock to bottom',exact:true}).click();await page.getByRole('button',{name:'Open code review',exact:true}).click();await review.getByRole('button',{name:'Start review session',exact:true}).click();await expect(review.getByRole('button',{name:'Run review',exact:true})).toBeEnabled();return review;}
+async function startReview(page:Page){const agent=page.locator('rift-ai-terminal'),review=page.locator('rift-review-chat');await agent.getByRole('button',{name:'Start session',exact:true}).click();await expect(agent.locator('.terminal-surface')).toContainText('CONTEXT_PTY_READY');await agent.getByRole('button',{name:'Dock to bottom',exact:true}).click();await page.getByRole('button',{name:'Open code review',exact:true}).click();await expect(review.getByRole('button',{name:'Run review',exact:true})).toBeEnabled();return review;}
 
 for(const stage of ['discovery','load'] as const)for(const outcome of ['reject','resolve'] as const)test(`local-only recovery fences late ${stage} ${outcome} and permits an explicit retry`,async({page})=>{
  const terminals=await fixture(page,'pending',true,stage);try{
@@ -53,7 +53,7 @@ for(const stage of ['discovery','load'] as const)for(const outcome of ['reject',
   expect(terminals.calls).toEqual(baseline);expect(terminals.submissions).toEqual([]);expect(await page.evaluate(()=>(window as any).modelCalls)).toEqual([]);
   // A later user-initiated Context load must not inherit the abandoned rejected promise.
   await page.evaluate(()=>{(window as any).hydrationMode='ready';});
-  await page.getByRole('button',{name:'Project context',exact:true}).click();
+  await page.getByRole('button',{name:'Context sources',exact:true}).click();
   await expect.poll(()=>appValue(page,'app.generatedState?.accepted?.included')).toBe(true);
   expect(await choice()).toEqual({status:'local-only',ready:true,context:null});
   expect(await appValue(page,'app.withWorkspaceContext("explicit future prompt")')).not.toContain('SYNTHETIC SAVED');
@@ -111,7 +111,7 @@ test('A-B-A deferred load replies cannot install old acceptance; comparison/prov
   expect(await appValue(page,'app.currentGeneratedContext()')).toBe(null);expect(await appValue(page,'app.generatedContextReady()')).toBe(false);
   await page.evaluate(()=>{const w=window as any;w.pendingHydration[2].resolve();});await expect.poll(()=>appValue(page,'app.generatedContextReady()')).toBe(true);
   expect(await appValue(page,'app.currentGeneratedContext().id')).toBe('fixture-3');
-  await page.getByRole('button',{name:'Project context',exact:true}).click();const panel=page.locator('rift-context-workspace');await panel.getByRole('tab',{name:/Sources/}).click();await panel.getByRole('tab',{name:'Briefing',exact:true}).click();
+  await page.getByRole('button',{name:'Context sources',exact:true}).click();const panel=page.locator('rift-context-workspace');await panel.getByRole('tab',{name:/Sources/}).click();await panel.getByRole('tab',{name:'Briefing',exact:true}).click();
   expect(await appValue(page,'app.currentGeneratedContext().id')).toBe('fixture-3');expect(await page.evaluate(()=>(window as any).hydrationCalls.length)).toBe(3);expect(terminals.calls).toEqual([]);
   await appValue(page,`app.repository.set({...app.repository(),comparisonId:'other-comparison'})`);await expect.poll(()=>page.evaluate(()=>(window as any).hydrationCalls.length)).toBe(4);expect(await appValue(page,'app.currentGeneratedContext()')).toBe(null);expect(terminals.calls).toEqual([]);
  }finally{await terminals.cleanup();}
@@ -201,7 +201,7 @@ test('subtle header failure retries honestly and explicit opt-out fences late co
 
 test('subtle header analysis progress covers preparation and generation without changing consent',async({page})=>{
  const terminals=await fixture(page,'ready');try{
-  await page.getByRole('button',{name:'Project context',exact:true}).click();
+  await page.getByRole('button',{name:'Context sources',exact:true}).click();
   const panel=page.locator('rift-context-workspace'),semantic=panel.locator('rift-semantic-context');
   await expect(semantic.getByRole('button',{name:'Analyse',exact:true})).toBeVisible();
   await page.evaluate(()=>{const w=window as any,s=w.ng.getComponent(document.querySelector('rift-semantic-context'));w.semanticCalls=[];s.apiValue.set({...s.apiValue(),prepare:async()=>{w.semanticCalls.push('prepare');return new Promise(resolve=>w.prepareAnalysis=resolve);},generate:async()=>{w.semanticCalls.push('generate');return new Promise((resolve,reject)=>w.rejectAnalysis=reject);}});});

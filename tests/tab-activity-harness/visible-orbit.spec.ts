@@ -23,7 +23,7 @@ for(const reduced of [false,true])test(reduced?'processing-only reduced motion':
  await page.addInitScript(({root})=>{(window as any).contextRepository.root=root;},{root:native.root});await page.reload();
  const errors:string[]=[];page.on('pageerror',error=>errors.push(error.message));
  try{
- for(const [host,button] of [['rift-ai-terminal','Agent'],['rift-review-terminal','Open code review']] as const){
+ for(const [host,button] of [['rift-ai-terminal','Agent'],['rift-review-chat','Open code review']] as const){
   await page.getByRole('button',{name:button,exact:true}).click();await expect(page.locator(host)).toBeAttached();
   await page.locator(host).getByRole('button',{name:host==='rift-ai-terminal'?'Start session':'Start review session',exact:false}).click();
   await expect.poll(()=>native.services[host==='rift-ai-terminal'?'terminal':'review'].read(null,0).state?.status).toBe('running');
@@ -32,7 +32,7 @@ for(const reduced of [false,true])test(reduced?'processing-only reduced motion':
  const button=page.locator('.conversation-rail'),agent=button.locator('rift-tab-activity'),review=page.locator('.review-mode-rail rift-tab-activity');
  const before=await button.boundingBox(),count=native.calls.length;
  const ids=[native.services.terminal.read(null,0).state!.id,native.services.review.read(null,0).state!.id];
- await page.evaluate(()=>{const w=window as any;w.orbitHosts=[...document.querySelectorAll('rift-ai-terminal,rift-review-terminal')];w.orbitXterms=w.orbitHosts.map((host:any)=>w.__contextXterms.get(host));});
+ await page.evaluate(()=>{const w=window as any;w.orbitHosts=[...document.querySelectorAll('rift-ai-terminal,rift-review-chat')];w.orbitXterms=w.orbitHosts.map((host:any)=>w.__contextXterms.get(host));});
  for(const target of [agent,review]){
   await expect(target).toHaveAttribute('data-status','session-active');await expect(target.getByRole('status')).toContainText('Session active — turn activity unavailable');
   const trail=target.locator('.activity-trail');expect((await frame(trail,700)).offset).toBe((await frame(trail,0)).offset);
@@ -42,7 +42,7 @@ for(const reduced of [false,true])test(reduced?'processing-only reduced motion':
  // Renderer-only structured seam: visual proof, NOT authenticated provider processing evidence.
  async function event(status:string,sequence:number,reason?:string){await page.evaluate(({status,sequence,reason})=>{const w=window as any,c=w.ng.getComponent(document.querySelector('.review-mode-rail rift-tab-activity'));c.activity={root:c.root,sessionId:c.session.id,runId:'visual-fixture',sequence,status,reason};c.ngOnChanges();w.ng.applyChanges(c);},{status,sequence,reason});}
  await event('working',1,'request-submitted');await expect(review).toHaveAttribute('data-status','starting');
- expect((await frame(review.locator('.activity-trail'),700)).offset).toBe((await frame(review.locator('.activity-trail'),0)).offset);
+ {const s0=await frame(review.locator('.activity-trail'),0),s1=await frame(review.locator('.activity-trail'),700);if(reduced)expect(s1.offset).toBe(s0.offset);else expect(Math.abs(s1.offset-s0.offset)).toBeGreaterThan(20);}
  await event('working',2);await expect(review).toHaveAttribute('data-status','working');
  const trail=review.locator('.activity-trail'),a=await frame(trail,0),b=await frame(trail,700);
  if(reduced){expect(b.offset).toBe(a.offset);expect(a.dash).toEqual([2,4]);}else expect(Math.abs(b.offset-a.offset)).toBeGreaterThan(20);

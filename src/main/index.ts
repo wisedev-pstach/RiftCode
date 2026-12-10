@@ -13,6 +13,7 @@ import type { AgentConversationHistory, AgentConversationMessage, AgentId, Agent
 import versionManifest from "../../version.json";
 import { TerminalWorkspace } from './terminal-workspace';
 import { terminalLaunch, terminalEnvironment } from './terminal-service';
+import {ReviewChatService} from './review-chat/service';
 import {prepareActivityLaunch} from './terminal-activity';
 import type { TerminalProvider } from '../shared/terminal';
 import { assertTerminalProvider, providerArgs, openCodeInteractiveArgs } from '../shared/terminal';
@@ -26,6 +27,8 @@ import { createRemoteContextService, remoteDriverIsCurrent } from './remote-cont
 import { createRemoteDriver } from './remote-context/driver';
 import { registerRemoteContextIpc } from './remote-context/ipc';
 import {registerGitWorkspaceIpc} from './git-workspace/ipc';
+import {createDevOpsService} from './devops/service';
+import {runGit} from './git-workspace/process';
 import {createGitWorkspaceService, type GitBinding} from './git-workspace/service';
 import type {GitWorkspaceApi} from '../shared/git-workspace';
 import {GenerationManager} from './context-generation/manager';
@@ -72,6 +75,8 @@ const terminals = new TerminalWorkspace(resolveTerminalCommand,providerSessions,
 });
 
 const terminal=terminals.terminal;
+const reviewChat=new ReviewChatService({resolveCommand:resolveTerminalCommand,sessions:providerSessions,environment:()=>({...terminalEnvironment(),NO_COLOR:'1'}),help:(command,root)=>terminalMetadataCommand(command,['--help'],root)});
+const resetSessions=()=>{terminals.reset();reviewChat.reset();};
 
 function agentSessionTitle(prompt: string): string {
   const line = prompt.split(/\r?\n/).map((part) => part.trim()).find((part) => part && !part.startsWith("#"));
@@ -197,9 +202,15 @@ async function openRemoteAuthorization(value: string): Promise<void> {
   if (window !== mainWindow || contextEpoch() !== epoch || !contextBinding() || !remoteDriverIsCurrent(() => true)) throw new Error('Context workspace changed during authorization.');
 }
 
+/** A file Rift itself just wrote for Context (an Azure DevOps PR description): granted once, briefly, instead of the picker. */
+let pendingDevOpsReference: {path: string; expires: number} | null = null;
 async function chooseContextReference(kind: 'file' | 'directory'): Promise<string | null> {
   const window = mainWindow;
   if (!contextBinding() || !window) throw new Error('Context workspace is unavailable.');
+  if (kind === 'file' && pendingDevOpsReference) {
+    const pending = pendingDevOpsReference; pendingDevOpsReference = null;
+    if (pending.expires > Date.now()) return pending.path;
+  }
   const frame = window.webContents.mainFrame, epoch = contextEpoch();
   const result = await dialog.showOpenDialog(window, {title: 'Add Context reference',
     properties: kind === 'file' ? ['openFile'] : ['openDirectory']});
@@ -975,7 +986,7 @@ function repositoryFilePath(path: unknown): string {
 }
 
 async function openRepository(path: string): Promise<RepositorySnapshot> {
-  terminals.reset();terminal.checkpoints.clear();
+  resetSessions();terminal.checkpoints.clear();
   const previousPath = currentRepositoryPath;
   const previousComparisonId = activeComparisonId;
   const previousTargetBranch = activeTargetBranch;
@@ -1021,7 +1032,7 @@ function getGenerationManager(): GenerationManager {
   contextGenerationManager ??= new GenerationManager({getBinding: contextBinding, create: async binding => {
     const check = () => { if (contextBinding()?.epoch !== binding.epoch) throw new Error('Context generation lifetime changed'); };
     return createNativeGenerationService({userData: app.getPath('userData'), binding, getBinding: contextBinding,
-      adapter: await createProviderManagedAdapter({root: binding.snapshot.root, scratch: app.getPath('userData'), resolve: resolveCommand}),
+      adapter: await createProviderManagedAdapter({root: binding.snapshot.root, scratch: app.getPath('userData'), resolve: resolveCommand, remoteDocs: true}),
       local: () => getContextManager().current(),
       sources: async () => {
         check(); const remote = await getRemoteContextManager().current(); check();
@@ -1095,6 +1106,18 @@ function getGitWorkspaceService(): GitWorkspaceApi {
   return gitWorkspaceService;
 }
 function registerGitIpc(): void {
+  // Azure DevOps pull request mode. Reads use the user's az login; writes (push) happen only after consent in the renderer.
+  const devops=createDevOpsService({root:()=>currentRepositoryPath,git:(root,args,timeout,env)=>runGit(root,args,undefined,timeout,env),dataDir:join(app.getPath('userData'),'devops-context')});
+  const isId=(input:unknown):input is {id:number}=>!!input&&typeof input==='object'&&Number.isInteger((input as {id:unknown}).id)&&(input as {id:number}).id>0;
+  ipcMain.handle('devops:status',event=>{assertTrustedSender(event);return devops.status();});
+  ipcMain.handle('devops:login',event=>{assertTrustedSender(event);return devops.login();});
+  ipcMain.handle('devops:pull-requests',event=>{assertTrustedSender(event);return devops.pullRequests();});
+  ipcMain.handle('devops:checkout',(event,input)=>{assertTrustedSender(event);if(!isId(input))throw new Error('Invalid pull request');return devops.checkout({id:input.id});});
+  ipcMain.handle('devops:threads',(event,input)=>{assertTrustedSender(event);if(!isId(input))throw new Error('Invalid pull request');return devops.threads({id:input.id});});
+  ipcMain.handle('devops:context-file',async(event,input)=>{assertTrustedSender(event);if(!isId(input))throw new Error('Invalid pull request');const result=await devops.contextFile({id:input.id});if(result.ok)pendingDevOpsReference={path:result.value.path,expires:Date.now()+30_000};return result;});
+  ipcMain.handle('devops:push',(event,input)=>{assertTrustedSender(event);if(!isId(input)||!Array.isArray((input as {items?:unknown}).items))throw new Error('Invalid push');
+    const items=((input as unknown as {items:unknown[]}).items).filter((item):item is import('../shared/devops').DevOpsPushItem=>!!item&&typeof item==='object'&&typeof (item as {content?:unknown}).content==='string'&&typeof (item as {key?:unknown}).key==='string'&&((item as {kind?:unknown}).kind==='thread'||((item as {kind?:unknown}).kind==='reply'&&Number.isInteger((item as {threadId?:unknown}).threadId))));
+    return devops.push({id:input.id,items});});
   registerGitWorkspaceIpc(ipcMain,async()=>getGitWorkspaceService(),raw=>{
     const event=raw as IpcMainInvokeEvent;assertTrustedSender(event);const binding=gitWorkspaceBinding();
     const check=()=>{assertTrustedSender(event);if(!mainWindow||mainWindow.isDestroyed()||event.sender.isDestroyed()||!binding||gitWorkspaceBinding()?.epoch!==binding.epoch||gitWorkspaceBinding()?.key!==binding.key)throw Error('Git scope changed; operation may have completed.');};
@@ -1148,6 +1171,18 @@ function registerIpc(): void {
     };
     assertCurrent();return terminals.review.submitReview(id,text,assertCurrent);
   });
+  ipcMain.handle('review-chat:send',async(event,input)=>{
+    assertTrustedSender(event);
+    if(!snapshot||snapshot.root!==currentRepositoryPath)throw new Error('Open a repository first.');
+    if(!input||typeof input!=='object')throw new Error('Invalid message.');
+    const {provider,text,title,resume}=input as Record<string,unknown>;
+    if(typeof text!=='string'||(title!==undefined&&(typeof title!=='string'||title.length>200))||(resume!==undefined&&typeof resume!=='string'))throw new Error('Invalid message.');
+    assertTerminalProvider(provider);
+    return reviewChat.send(snapshot.root,{provider,text,...(title?{title}:{}),...(resume!==undefined?{resume}:{})});
+  });
+  ipcMain.handle('review-chat:read',(event,revision)=>{assertTrustedSender(event);return reviewChat.read(Number(revision));});
+  ipcMain.handle('review-chat:stop',event=>{assertTrustedSender(event);reviewChat.stop();});
+  ipcMain.handle('review-chat:reset',event=>{assertTrustedSender(event);reviewChat.reset();});
   ipcMain.handle('terminal:stop', async (event,slot) => {
     assertTrustedSender(event);terminals.slot(slot).reset();
     if(slot==='review')return {checkpointError:null};
@@ -1464,10 +1499,10 @@ function createWindow(): void {
       sandbox: true
     }
   });
-  mainWindow.webContents.on('render-process-gone', () => { terminals.reset(); invalidateContextRenderer(); });
-  mainWindow.webContents.on('destroyed', () => { terminals.reset(); invalidateContextRenderer(); });
-  mainWindow.webContents.on('did-start-navigation', (_event, _url, _inPlace, isMainFrame) => { if (isMainFrame) { terminals.reset(); invalidateContextRenderer(); } });
-  mainWindow.on('closed', () => { terminals.reset(); invalidateContextRenderer(); });
+  mainWindow.webContents.on('render-process-gone', () => { resetSessions(); invalidateContextRenderer(); });
+  mainWindow.webContents.on('destroyed', () => { resetSessions(); invalidateContextRenderer(); });
+  mainWindow.webContents.on('did-start-navigation', (_event, _url, _inPlace, isMainFrame) => { if (isMainFrame) { resetSessions(); invalidateContextRenderer(); } });
+  mainWindow.on('closed', () => { resetSessions(); invalidateContextRenderer(); });
   mainWindow.setMenuBarVisibility(false);
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   mainWindow.webContents.on("will-navigate", (event) => event.preventDefault());

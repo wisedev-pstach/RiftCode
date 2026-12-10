@@ -22,7 +22,7 @@ test('future Claude with advertised additive settings accepts documented hooks; 
   const tab=advanceTabActivity(emptyTabActivity(),{root:base.root,session:{id:base.binding.sessionId,cwd:base.root,provider:'claude',mode:'edit',status:'running',activity:pending},visible:false});assert.equal(tab.status,'starting');
   emit('MessageDisplay',{turn_id:'t',message_id:'m',index:0,final:false});assert.equal(launch.activity.poll().reason,'response-stream-observed');
   emit('Stop');assert.equal(launch.activity.poll().status,'response-observed');
-  emit('UserPromptSubmit');emit('Stop');assert.equal(launch.activity.poll().status,'unknown');
+  emit('UserPromptSubmit');assert.equal(launch.activity.poll().status,'working','a later request starts a new observed turn');emit('Stop');assert.equal(launch.activity.poll().status,'response-observed');
  }finally{launch.activity?.cleanup();}
 });
 

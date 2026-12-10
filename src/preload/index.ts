@@ -7,6 +7,15 @@ const api: RiftApi = {
     execute: input => ipcRenderer.invoke('git-workspace:execute',input),
     cancel: input => ipcRenderer.invoke('git-workspace:cancel',input)
   } satisfies NonNullable<RiftApi['gitWorkspace']>),
+  devops: Object.freeze({
+    status: () => ipcRenderer.invoke('devops:status'),
+    login: () => ipcRenderer.invoke('devops:login'),
+    pullRequests: () => ipcRenderer.invoke('devops:pull-requests'),
+    checkout: input => ipcRenderer.invoke('devops:checkout', input),
+    threads: input => ipcRenderer.invoke('devops:threads', input),
+    contextFile: input => ipcRenderer.invoke('devops:context-file', input),
+    push: input => ipcRenderer.invoke('devops:push', input)
+  } satisfies NonNullable<RiftApi['devops']>),
   contextGeneration: Object.freeze({
     progress: input => ipcRenderer.invoke('rift:context-generation:progress',input),
     load: input => ipcRenderer.invoke('rift:context-generation:load',input),
@@ -50,6 +59,10 @@ const api: RiftApi = {
   terminalInput: (id, data, paste, slot) => ipcRenderer.invoke('terminal:input', id, data, paste, slot),
   terminalResize: (id, cols, rows, slot) => ipcRenderer.invoke('terminal:resize', id, cols, rows, slot),
   terminalSubmitReview:(id,text)=>ipcRenderer.invoke('terminal:submit-review',id,text),
+  reviewChatSend:input=>ipcRenderer.invoke('review-chat:send',input),
+  reviewChatRead:revision=>ipcRenderer.invoke('review-chat:read',revision),
+  reviewChatStop:()=>ipcRenderer.invoke('review-chat:stop'),
+  reviewChatReset:()=>ipcRenderer.invoke('review-chat:reset'),
   terminalStop: (slot) => ipcRenderer.invoke('terminal:stop',slot),
   setTheme: (theme) => ipcRenderer.invoke("window:set-theme", theme),
   saveImageAttachment: (name, type, data) => ipcRenderer.invoke("attachment:save-image", name, type, data),
