@@ -44,14 +44,15 @@ function runtimePath(explicit?:string){
 /** Version equality is deliberate: only publicly verified contracts are enabled. No provider process here. */
 export async function prepareActivityLaunch(options:Options):Promise<PreparedTerminalLaunch>{
  const {provider,version,command,args,root,binding,resumeSessionId}=options;
- if((options.platform??process.platform)==='win32'||/\.(cmd|bat)$/i.test(command)||provider==='opencode'||!(provider==='claude'?['2.1.337','2.1.340'].includes(version):version==='0.175.0'))return {args};
+ if((options.platform??process.platform)==='win32'||/\.(cmd|bat)$/i.test(command)||provider==='opencode'||!(provider==='claude'?['2.1.337','2.1.340','2.1.341'].includes(version):version==='0.175.0'))return {args};
  const runtime=runtimePath(options.runtime);if(!runtime)return {args};
  let directory:string|undefined;
  try{
   directory=mkdtempSync(join(realpathSync(tmpdir()),'rift-activity-')); // mkdtemp is exclusive, mode 0700.
   const helper=join(directory,'observer.cjs'),bindingFile=join(directory,'binding.json'),settings=join(directory,'settings.json');
-  // MessageDisplay exec-form contract verified in the exact official 2.1.337 native artifact.
-  const events=provider==='claude'?[...claudeEvents,...(version==='2.1.337'?['MessageDisplay']:[])]:codexEvents;
+  // Exact official 2.1.337 source / 2.1.341 Darwin artifact contract + public hooks reference.
+  // MessageDisplay observes assistant text, not thinking, a model request start, or tool execution.
+  const events=provider==='claude'?[...claudeEvents,...(['2.1.337','2.1.341'].includes(version)?['MessageDisplay']:[])]:codexEvents;
   const secret=randomBytes(32).toString('hex');
   writeFileSync(helper,helperSource,{flag:'wx',mode:0o600});
   writeFileSync(bindingFile,JSON.stringify({provider,root,id:binding.sessionId,generation:binding.generation,secret,events}),{flag:'wx',mode:0o600});

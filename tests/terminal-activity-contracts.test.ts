@@ -42,10 +42,17 @@ test('Codex native trusted-hook contract: fresh/resume exact TOML, no notify ove
  }}finally{await rm(root,{recursive:true,force:true});}
 });
 
-test('Claude 2.1.337 real display callbacks report responding, not submission or tool permission as processing',async()=>{
- const root=await mkdtemp(join(tmpdir(),'rift-claude-display-'));const launch=await prepared('claude',root,{version:'2.1.337'});
+for(const version of ['2.1.337','2.1.341'])test(`Claude ${version} real display callbacks report responding, not submission or tool permission as processing`,async()=>{
+ const root=await mkdtemp(join(tmpdir(),'rift-claude-display-'));const launch=await prepared('claude',root,{version});
  try{
   assert.ok(launch.activity,'verified released Claude supports private observer');
+  assert.equal(launch.args.at(-2),'--settings');
+  const settings=JSON.parse(readFileSync(launch.args.at(-1)!,'utf8'));
+  assert.deepEqual(Object.keys(settings),['hooks'],'additive observer configuration only');
+  const display=settings.hooks.MessageDisplay[0].hooks[0];
+  assert.deepEqual(Object.keys(display),['type','command','args','timeout']);assert.equal(display.type,'command');assert.equal(display.timeout,1);
+  assert.equal(display.command,trustedRuntime(process.execPath)!.path);assert.equal(display.args.length,2);
+  assert.ok(display.args.every((p:string)=>p.startsWith(launch.directory!+'/')));
   callback(launch,'claude','SessionStart',{cwd:root,source:'startup'});
   callback(launch,'claude','UserPromptSubmit',{cwd:root});
   let tab=advanceTabActivity(emptyTabActivity(),{root,session:{id:binding.sessionId,cwd:root,provider:'claude',mode:'edit',status:'running',activity:launch.activity.poll()},visible:false});assert.equal(tab.status,'starting');

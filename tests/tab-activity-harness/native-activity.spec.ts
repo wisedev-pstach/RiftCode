@@ -7,7 +7,9 @@ import {readFileSync,existsSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {parse} from 'smol-toml';
+import {createHash} from 'node:crypto';
 const evidence=process.env.RIFT_TAB_ACTIVITY_EVIDENCE_DIR??'test-results/tab-activity';
+const claudeVersion=process.env.RIFT_ACTIVITY_CLAUDE_VERSION??'2.1.337';
 for(const provider of ['claude','codex','opencode'] as const)test(`native callback polling actual App ${provider}`,async({page})=>{
  const root=await mkdtemp(join(tmpdir(),'rift-activity-browser-')),fixture=join(root,'consumer.cjs');
  let serial=0,policyDenied=false;const directories:string[]=[];const calls:{kind:string;data?:string}[]=[];const errors:string[]=[];
@@ -24,7 +26,7 @@ for(const provider of ['claude','codex','opencode'] as const)test(`native callba
  emit('SessionStart');console.log('READY PID='+process.pid);process.stdout.write('\\x1b[?2004h');`);
  const services=Object.fromEntries(['terminal','review'].map(slot=>[slot,new TerminalService(async()=>process.execPath,async()=>[],async(p,m,id,command,cwd,binding)=>{
   const callbacks=join(root,'callbacks-'+(++serial)+'.json');
-  const launch=await prepareActivityLaunch({provider:p,version:p==='claude'?'2.1.337':p==='codex'?'0.175.0':'2.5.0',command,args:[fixture,callbacks],root:cwd,binding,runtime:process.execPath});
+  const launch=await prepareActivityLaunch({provider:p,version:p==='claude'?claudeVersion:p==='codex'?'0.175.0':'2.5.0',command,args:[fixture,callbacks],root:cwd,binding,runtime:process.execPath});
   const hooks:any={};if(launch.activity){directories.push(launch.directory!);if(p==='claude'){const c=JSON.parse(readFileSync(launch.args.at(-1)!,'utf8'));for(const [e,v] of Object.entries(c.hooks))hooks[e]=(v as any)[0].hooks[0];}else for(const arg of launch.args.filter(a=>a.startsWith('hooks.'))){const c=parse(arg) as any;const e=Object.keys(c.hooks)[0];hooks[e]={command:'/bin/sh',args:['-c',c.hooks[e][0].hooks[0].command]};}}
   await writeFile(callbacks,JSON.stringify({...hooks,policyDenied}));return launch;
  })])) as Record<string,TerminalService>;
@@ -50,6 +52,7 @@ for(const provider of ['claude','codex','opencode'] as const)test(`native callba
   await expect(rail).toHaveAttribute('data-status','session-active');
   await expect.poll(()=>services.review.read(null,0).data).toContain('READY PID=');
   const state=services.review.read(null,0).state!,pid=Number(/READY PID=(\d+)/.exec(services.review.read(null,0).data)![1]);
+  const retained=await page.evaluate(()=>{const w=window as any;w.activityRetainedHosts=[document.querySelector('rift-ai-terminal'),document.querySelector('rift-review-terminal')];w.activityRetainedXterms=Array.from(document.querySelectorAll('.xterm'));return w.activityRetainedXterms.length;});expect(retained).toBe(2);
   const count=calls.length;process.kill(pid,'SIGUSR1');
   if(provider!=='opencode'){
    await expect(rail).toHaveAttribute('data-status','starting');await expect(agent).toHaveAttribute('data-status','session-active');
@@ -57,13 +60,19 @@ for(const provider of ['claude','codex','opencode'] as const)test(`native callba
    await page.screenshot({path:evidence+'/native-policy-pending-'+provider+'.png'});
    if(provider==='claude'){
     process.kill(pid,'SIGURG');await expect(rail).toHaveAttribute('data-status','working');await expect(rail.getByRole('status')).toContainText('Responding — assistant text streaming');
-    const offsets=await trail.evaluate(async el=>{const animation=el.getAnimations()[0];if(!animation)return [0,0];animation.pause();animation.currentTime=0;await new Promise<void>(r=>requestAnimationFrame(()=>r()));const a=parseFloat(getComputedStyle(el).strokeDashoffset);animation.currentTime=700;await new Promise<void>(r=>requestAnimationFrame(()=>r()));return [a,parseFloat(getComputedStyle(el).strokeDashoffset)];});expect(Math.abs(offsets[1]-offsets[0])).toBeGreaterThan(20);await page.screenshot({path:evidence+'/native-display-claude-337.png'});
+    const pixelsBefore=await rail.screenshot();await page.waitForTimeout(300);const pixelsAfter=await rail.screenshot();expect(pixelsBefore.equals(pixelsAfter)).toBe(false);
+    await writeFile(evidence+'/native-stream-pixels.json',JSON.stringify({version:claudeVersion,before:createHash('sha256').update(pixelsBefore).digest('hex'),after:createHash('sha256').update(pixelsAfter).digest('hex'),different:!pixelsBefore.equals(pixelsAfter)},null,2));
+    const offsets=await trail.evaluate(async el=>{const animation=el.getAnimations()[0];if(!animation)return [0,0];animation.pause();animation.currentTime=0;await new Promise<void>(r=>requestAnimationFrame(()=>r()));const a=parseFloat(getComputedStyle(el).strokeDashoffset);animation.currentTime=700;await new Promise<void>(r=>requestAnimationFrame(()=>r()));return [a,parseFloat(getComputedStyle(el).strokeDashoffset)];});expect(Math.abs(offsets[1]-offsets[0])).toBeGreaterThan(20);await page.screenshot({path:evidence+'/native-display-claude-'+claudeVersion+'.png'});
    }
    process.kill(pid,'SIGUSR2');await expect(rail).toHaveAttribute('data-status','response-observed');await expect(rail).toHaveAttribute('data-attention','true');await expect(rail.getByRole('status')).toContainText('Response received — check result');
    await expect(rail.getByRole('status')).not.toContainText('completed');
+   const responseStyle=await rail.locator('.activity-trail').evaluate(el=>{const s=getComputedStyle(el);return {stroke:s.stroke,dash:s.strokeDasharray,animation:s.animationName};});expect(responseStyle).toEqual({stroke:'rgb(117, 203, 168)',dash:'none',animation:'none'});
+   await writeFile(evidence+'/native-response-style.json',JSON.stringify({provider,version:claudeVersion,...responseStyle},null,2));
    await page.screenshot({path:evidence+'/native-response-'+provider+'.png'});
    await page.getByRole('button',{name:'Agent',exact:true}).click();await expect(rail).toHaveAttribute('data-attention','true');
    await page.getByRole('button',{name:'Open code review',exact:true}).click();await expect(rail).toHaveAttribute('data-attention','false');await page.getByRole('button',{name:'Agent',exact:true}).click();await expect(rail).toHaveAttribute('data-attention','false');
+   await expect(rail).toHaveAttribute('data-status','response-observed');expect(services.review.read(null,0).state!.id).toBe(state.id);
+   expect(await page.evaluate(()=>{const w=window as any;return w.activityRetainedHosts.every((el:Element,i:number)=>el===document.querySelector(i?'rift-review-terminal':'rift-ai-terminal'))&&w.activityRetainedXterms.every((el:Element,i:number)=>el===document.querySelectorAll('.xterm')[i]);})).toBe(true);
    process.kill(pid,'SIGUSR1');await expect(rail).toHaveAttribute('data-status',provider==='codex'?'starting':'session-active');
    process.kill(pid,'SIGUSR2');await expect(rail).toHaveAttribute('data-status',provider==='codex'?'response-observed':'session-active');
   }else{await expect.poll(()=>services.review.read(null,0).data).toContain('REQUEST=1');await expect(rail).toHaveAttribute('data-status','session-active');}
