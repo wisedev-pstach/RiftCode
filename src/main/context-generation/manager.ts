@@ -8,6 +8,7 @@ export class GenerationManager {
  private serial<T>(work:()=>Promise<T>):Promise<T>{const result=this.queue.then(work);this.queue=result.catch(()=>{});return result;}
  private async cleanup(){if(this.service){await this.service.dispose();this.service=null;}}
  invalidate():Promise<void>{this.version++;this.epoch=null;this.acquisition=null;return this.serial(()=>this.cleanup());}
+ existing():Promise<NativeGenerationService>{const binding=this.options.getBinding();if(!this.service||!binding||this.epoch!==binding.epoch)return Promise.reject(Error('Generation progress unavailable'));return Promise.resolve(this.service);}
  current():Promise<NativeGenerationService>{
   const binding=this.options.getBinding();if(!binding)return Promise.reject(Error('Context generation workspace unavailable'));
   if(this.epoch===binding.epoch&&this.acquisition)return this.acquisition;

@@ -9,7 +9,7 @@ import {createRevisionReader} from './revision-reader';
 import {GenerationStore} from './store';
 export interface NativeGenerationAdapter {
  providers:GenerationState['providers'];
- run(provider:GenerationProvider,input:string,signal:AbortSignal,model?:string):Promise<string>;
+ run(provider:GenerationProvider,input:string,signal:AbortSignal,model?:string,onActivity?:(event:import('../../shared/context-generation').GenerationActivity)=>void):Promise<string>;
  dispose?():Promise<void>;
 }
 export interface NativeGenerationOptions {
@@ -38,8 +38,8 @@ export async function createNativeGenerationService(options:NativeGenerationOpti
  const assertEvidence=async(selection:Parameters<ContextGenerationApi['prepare']>[0],bundle:import('./service').GenerationBundle)=>{guard();const available=selection.allSources||selection.sourceIds.length?await options.sources():[];guard();const sources=(selection.allSources?available:selection.sourceIds.map(id=>{const source=available.find(s=>s.id===id);if(!source)throw Error('Context source was removed');return source;}));const background=selection.includeBackground?await options.background():'';guard();if(JSON.stringify({sources,background})!==JSON.stringify({sources:bundle.sources,background:bundle.background}))throw Error('Provided Context evidence changed or was removed; approve a new scope');};
  const core=createGenerationService({assertEvidence,currentScope:()=>{guard();return scope},capture,
   describe:async selection=>{const b=await capture(selection,new AbortController().signal);return {scope:b.scope,fingerprint:b.fingerprint,label:b.label,skippedFiles:b.skippedFiles,files:b.files.map(f=>({path:f.path,...(f.provenance?{provenance:f.provenance}:{}),bytes:Buffer.byteLength(f.body),lines:f.body.split('\n').length})),sources:b.sources.map(s=>({id:s.id,label:s.label,bytes:Buffer.byteLength(s.body)})),backgroundBytes:Buffer.byteLength(b.background)}},
-  run:async(provider,input,signal,model)=>{guard();if(!options.adapter||!providers.some(p=>p.id===provider&&p.available))throw Error('Native provider-managed generation adapter unavailable');const work=options.adapter.run(provider,input,signal,model);pending.add(work);try{const value=await work;guard();return value}finally{pending.delete(work)}},
-  persist:async value=>{guard();await store.write(value,guard);guard()},load:async requested=>{guard();const value=await store.read(requested,guard);guard();return value},providers,
+  run:async(provider,input,signal,model,onActivity)=>{guard();if(!options.adapter||!providers.some(p=>p.id===provider&&p.available))throw Error('Native provider-managed generation adapter unavailable');const work=options.adapter.run(provider,input,signal,model,onActivity);pending.add(work);try{const value=await work;guard();return value}finally{pending.delete(work)}},
+  persist:async (value,check)=>{const valid=()=>{guard();check?.();};valid();await store.write(value,valid);valid()},load:async requested=>{guard();const value=await store.read(requested,guard);guard();return value},providers,
   // No comparison/source pre-read on load. A reloaded last-good has unverified freshness.
   loadedOutdated:()=>true
  });
@@ -47,5 +47,5 @@ export async function createNativeGenerationService(options:NativeGenerationOpti
  const tracked = <A extends unknown[],R>(method:(...args:A)=>Promise<R>) => (...args:A):Promise<R> => {
   const work=method(...args);pending.add(work);void work.then(()=>pending.delete(work),()=>pending.delete(work));return work;
  };
- return {load:tracked(core.load),prepare:tracked(core.prepare),generate:tracked(core.generate),accept:tracked(core.accept),setIncluded:tracked(core.setIncluded),cancel:tracked(core.cancel),dispose(){if(disposing)return disposing;closed=true;core.dispose();disposing=(async()=>{await options.adapter?.dispose?.();await Promise.allSettled([...pending])})();void disposing.catch(()=>{disposing=null});return disposing;}};
+ return {progress:tracked(core.progress!),load:tracked(core.load),prepare:tracked(core.prepare),generate:tracked(core.generate),accept:tracked(core.accept),setIncluded:tracked(core.setIncluded),cancel:tracked(core.cancel),dispose(){if(disposing)return disposing;closed=true;core.dispose();disposing=(async()=>{await options.adapter?.dispose?.();await Promise.allSettled([...pending])})();void disposing.catch(()=>{disposing=null});return disposing;}};
 }

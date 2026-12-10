@@ -8,6 +8,7 @@ const api: RiftApi = {
     cancel: input => ipcRenderer.invoke('git-workspace:cancel',input)
   } satisfies NonNullable<RiftApi['gitWorkspace']>),
   contextGeneration: Object.freeze({
+    progress: input => ipcRenderer.invoke('rift:context-generation:progress',input),
     load: input => ipcRenderer.invoke('rift:context-generation:load',input),
     prepare: input => ipcRenderer.invoke('rift:context-generation:prepare',input),
     generate: input => ipcRenderer.invoke('rift:context-generation:generate',input),

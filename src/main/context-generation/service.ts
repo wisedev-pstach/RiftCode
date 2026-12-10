@@ -1,7 +1,7 @@
 import {randomUUID} from 'node:crypto';
 import {partitionFiles,generationCalls} from './partitions';
 import type {ContextScope} from '../../shared/context-workspace';
-import {validGenerationModel,contextRoles,type ContextGenerationApi,type ContextClaim,type SemanticContext,type GenerationInventory,type GenerationSelection,type GenerationPlan,type GeneratedContext,type GenerationState,type GenerationProvider} from '../../shared/context-generation';
+import {validGenerationModel,contextRoles,type ContextGenerationApi,type GenerationProgress,type ContextClaim,type SemanticContext,type GenerationInventory,type GenerationSelection,type GenerationPlan,type GeneratedContext,type GenerationState,type GenerationProvider} from '../../shared/context-generation';
 export interface GenerationBundle {skippedFiles?:{path:string;reason:string}[];scope:ContextScope;fingerprint:string;label:string;files:{path:string;body:string;startLine:number;provenance?:{revision:string|null;side:"preimage"|"end"|"working-tree"}}[];sources:{id:string;label:string;body:string}[];background:string}
 export interface GenerationAuthority {
  currentScope():ContextScope|null;
@@ -9,10 +9,10 @@ export interface GenerationAuthority {
  describe(selection:GenerationSelection):Promise<GenerationInventory>;
  /** Read only already-authorized bounded comparison files and explicitly selected cached source IDs. Never fetch URLs. */
  capture(selection:GenerationSelection,signal:AbortSignal):Promise<GenerationBundle>;
- run(provider:GenerationProvider,input:string,signal:AbortSignal,model?:string):Promise<string>;
+ run(provider:GenerationProvider,input:string,signal:AbortSignal,model?:string,onActivity?:(event:import('../../shared/context-generation').GenerationActivity)=>void):Promise<string>;
  /** Recheck source/grant snapshots between paid stages without authorizing new reads. */
  assertEvidence?(selection:GenerationSelection,bundle:GenerationBundle):Promise<void>;
- persist(value:GeneratedContext):Promise<void>;
+ persist(value:GeneratedContext,check?:()=>void):Promise<void>;
  load(scope:ContextScope):Promise<GeneratedContext|null>;
  providers?:GenerationState['providers'];
  /** Native load must not pre-read a model bundle. Unknown saved freshness is conservatively outdated. */
@@ -41,9 +41,12 @@ export function validateSemanticContext(raw:string,bundle:GenerationBundle,allow
 }
 export function createGenerationService(authority:GenerationAuthority):ContextGenerationApi&{dispose():void} {
  const plans=new Map<string,{plan:GenerationPlan;selection:GenerationSelection}>(),previews=new Map<string,GeneratedContext>(),pending=new Map<string,AbortController>();
+ const jobs=new Map<string,{scope:ContextScope;started:number;previewId?:string;value:GenerationProgress}>();
+ const prune=()=>{for(const [id,j] of jobs)if(Date.now()-j.started>3600000&&!pending.has(id))jobs.delete(id);while(jobs.size>=8)jobs.delete(jobs.keys().next().value!);};
  let closed=false;const check=(scope:ContextScope)=>{if(closed||!same(authority.currentScope(),scope))throw Error('Context scope is stale');};
  const accepted=async(scope:ContextScope)=>{check(scope);const value=await authority.load(scope);check(scope);return value;};
  return {
+ async progress({scope,requestId}){check(scope);prune();const job=jobs.get(requestId);if(!job||!same(job.scope,scope))throw Error('Generation progress unavailable');return structuredClone({...job.value,elapsedMs:Date.now()-job.started});},
  async load({scope}){const value=await accepted(scope);let outdated=false;if(value){if(authority.loadedOutdated){outdated=authority.loadedOutdated();}else{try{const inventory=await authority.describe(value.selection);check(scope);outdated=inventory.fingerprint!==value.fingerprint;}catch{check(scope);outdated=true;}}}return {scope,accepted:value,outdated,providers:authority.providers??[]};},
  async prepare(selection){check(selection.scope);if(selection.model!==undefined&&!validGenerationModel(selection.model))throw Error('Invalid analysis model');if(!['claude','codex','opencode'].includes(selection.provider)||!Array.isArray(selection.sourceIds)||selection.sourceIds.length>24||new Set(selection.sourceIds).size!==selection.sourceIds.length||selection.sourceIds.some(s=>!text(s,256))||typeof selection.includeBackground!=='boolean')throw Error('Invalid generation selection');
   const inventory=await authority.describe(selection);check(selection.scope);if(!same(inventory.scope,selection.scope)||inventory.files.length>1024||inventory.sources.length>24||inventory.files.some(f=>!pathOk(f.path)))throw Error('Invalid authorized inventory');
@@ -51,29 +54,33 @@ export function createGenerationService(authority:GenerationAuthority):ContextGe
   if(selection.sourceIds.some(id=>!inventory.sources.some(s=>s.id===id)))throw Error('Selected source is not retrieved');
   const plan:GenerationPlan={...structuredClone(inventory),id:randomUUID(),provider:selection.provider,...(selection.model?{model:selection.model}:{}),...generationCalls(inventory),sourceIds:[...selection.sourceIds],includeBackground:selection.includeBackground,expiresAt:Date.now()+600000};if(plans.size>=8)plans.delete(plans.keys().next().value!);plans.set(plan.id,{plan,selection:structuredClone(selection)});return structuredClone(plan);},
  async generate(input){check(input.scope);if(input.consent!==true)throw Error('Explicit generation consent required');if(pending.size)throw Error('Context generation is already in progress');const entry=plans.get(input.planId);if(!entry||!same(entry.plan.scope,input.scope)||entry.plan.expiresAt<Date.now())throw Error('Generation consent plan expired');plans.delete(input.planId);if(!text(input.requestId,160)||pending.has(input.requestId))throw Error('Invalid request ID');
+  if(jobs.has(input.requestId))throw Error('Generation request ID already used');prune();
+  const counts=generationCalls(entry.plan);const job={scope:structuredClone(input.scope),started:Date.now(),previewId:undefined as string|undefined,value:{requestId:input.requestId,phase:'preparing',elapsedMs:0,completedCalls:0,totalCalls:counts.callCount,completedBatches:0,totalBatches:counts.batchCount,completedFiles:0,totalFiles:entry.plan.files.length} as GenerationProgress};jobs.set(input.requestId,job);
+  const note=(message:string)=>{job.value.status=message;const events=job.value.activity??=[];events.push({elapsedMs:Date.now()-job.started,message});if(events.length>24)events.shift();};note('Preparing authorised sources and code');
   const controller=new AbortController();pending.set(input.requestId,controller);const fence=()=>{check(input.scope);if(controller.signal.aborted)throw Error('Generation cancelled');};
   try{const bundle=await authority.capture(entry.selection,controller.signal);fence();if(!same(bundle.scope,input.scope)||bundle.fingerprint!==entry.plan.fingerprint)throw Error('Context inputs changed; approve a new scope');
    if(bundle.files.length!==entry.plan.files.length||bundle.files.some(f=>!pathOk(f.path)||!entry.plan.files.some(i=>i.path===f.path)||f.startLine!==1)||bundle.sources.length!==entry.selection.sourceIds.length||bundle.sources.some(s=>!entry.selection.sourceIds.includes(s.id))||(!entry.selection.includeBackground&&bundle.background))throw Error('Captured inputs differ from consent');
    const invoke=async(b:GenerationBundle,summary?:SemanticContext[])=>{
     fence();await authority.assertEvidence?.(entry.selection,bundle);fence();const inputText=prompt(b,summary);
     if(Buffer.byteLength(inputText)>240000)throw Error('Code and evidence exceed per-call input limit; last accepted context is unchanged');
-    const raw=await authority.run(entry.plan.provider,inputText,controller.signal,entry.selection.model);fence();await authority.assertEvidence?.(entry.selection,bundle);fence();const parsed=validateSemanticContext(raw,b,summary?.map(synthesisSummary).flatMap(s=>[s.purpose,...s.priorities,...s.files.flatMap(f=>[f.purpose,f.placement,...f.flows])].flatMap(c=>c.evidence)));return parsed;
+    const raw=await authority.run(entry.plan.provider,inputText,controller.signal,entry.selection.model,event=>{try{fence();}catch{return;}const messages={compatibility:'Checking CLI compatibility',sending:'Sending bounded analysis input',waiting:'CLI running — waiting for provider output',validating:'Checking provider response format'};if(Object.hasOwn(messages,event))note(messages[event]);});fence();note('Validating citations and coverage');await authority.assertEvidence?.(entry.selection,bundle);fence();const parsed=validateSemanticContext(raw,b,summary?.map(synthesisSummary).flatMap(s=>[s.purpose,...s.priorities,...s.files.flatMap(f=>[f.purpose,f.placement,...f.flows])].flatMap(c=>c.evidence)));job.value.completedCalls++;return parsed;
    };
    const batches=partitionFiles(bundle.files.map(f=>({...f,bytes:Buffer.byteLength(f.body)})));
    const results:SemanticContext[]=[];
-   for(const files of batches){results.push(await invoke({...bundle,files}));}
+   for(const files of batches){job.value.phase='analysing';note(`Analysing batch ${job.value.completedBatches+1} of ${job.value.totalBatches}`);results.push(await invoke({...bundle,files}));job.value.completedBatches++;job.value.completedFiles+=files.length;}
    let summaries=results;
-   while(summaries.length>1){const next:SemanticContext[]=[];for(let i=0;i<summaries.length;i+=2)next.push(await invoke({...bundle,files:[]},summaries.slice(i,i+2)));summaries=next;}
+   while(summaries.length>1){job.value.phase='synthesising';note('Building branch briefing from checked batches');const next:SemanticContext[]=[];for(let i=0;i<summaries.length;i+=2)next.push(await invoke({...bundle,files:[]},summaries.slice(i,i+2)));summaries=next;}
+   job.value.phase='checking';note('Checking current source identity before saving');
    const content:SemanticContext={...summaries[0],files:results.flatMap(s=>s.files)};
    if(Buffer.byteLength(JSON.stringify(content))>7800000)throw Error('Combined context exceeds storage bound; last accepted context unchanged');
    // Sources can be refreshed, removed or replaced without changing repository scope.
    const latest=await authority.describe(entry.selection);fence();if(latest.fingerprint!==bundle.fingerprint)throw Error('Context evidence changed during analysis; approve a new scope');
    const preview:GeneratedContext={coverage:{files:structuredClone(entry.plan.files),sources:structuredClone(entry.plan.sources),backgroundBytes:entry.plan.backgroundBytes,skippedFiles:structuredClone(entry.plan.skippedFiles??[])},selection:structuredClone(entry.selection),id:randomUUID(),scope:structuredClone(input.scope),fingerprint:bundle.fingerprint,label:entry.plan.label,provider:entry.plan.provider,createdAt:Date.now(),content,included:false};
-   if(previews.size>=8)previews.delete(previews.keys().next().value!);previews.set(preview.id,preview);return structuredClone(preview);
-  }finally{pending.delete(input.requestId);}},
- async accept({scope,previewId}){check(scope);const value=previews.get(previewId);if(!value||!same(value.scope,scope))throw Error('Preview unavailable');const planInventory=await authority.describe(value.selection);check(scope);if(planInventory.fingerprint!==value.fingerprint)throw Error('Preview is stale; last accepted context unchanged');await authority.persist(structuredClone(value));check(scope);previews.delete(previewId);return structuredClone(value);},
+   if(previews.size>=8)previews.delete(previews.keys().next().value!);previews.set(preview.id,preview);job.previewId=preview.id;return structuredClone(preview);
+  }catch(error){jobs.delete(input.requestId);throw error;}finally{pending.delete(input.requestId);}},
+ async accept({scope,previewId}){check(scope);const value=previews.get(previewId);if(!value||!same(value.scope,scope))throw Error('Preview unavailable');const job=[...jobs.values()].find(j=>j.previewId===previewId);if(!job)throw Error('Preview unavailable');job.value.phase='saving';job.value.status='Checking and saving locally';job.value.activity?.push({elapsedMs:Date.now()-job.started,message:'Checking and saving locally'});if((job.value.activity?.length??0)>24)job.value.activity?.shift();const valid=()=>{check(scope);if(![...jobs.values()].includes(job))throw Error('Generation cancelled');};const planInventory=await authority.describe(value.selection);valid();if(planInventory.fingerprint!==value.fingerprint)throw Error('Preview is stale; last accepted context unchanged');await authority.persist(structuredClone(value),valid);valid();previews.delete(previewId);job.value.phase='ready';job.value.status='Results saved locally';job.value.activity?.push({elapsedMs:Date.now()-job.started,message:'Results saved locally'});if((job.value.activity?.length??0)>24)job.value.activity?.shift();return structuredClone(value);},
  async setIncluded({scope,included}){if(typeof included!=='boolean')throw Error('Invalid inclusion');const value=await accepted(scope);if(!value)throw Error('No accepted context');const next={...value,included};await authority.persist(next);check(scope);return next;},
- async cancel({requestId}){pending.get(requestId)?.abort();},
- dispose(){closed=true;for(const controller of pending.values())controller.abort();plans.clear();previews.clear();}
+ async cancel({requestId}){pending.get(requestId)?.abort();const job=jobs.get(requestId);if(job?.previewId)previews.delete(job.previewId);jobs.delete(requestId);},
+ dispose(){closed=true;for(const controller of pending.values())controller.abort();plans.clear();previews.clear();jobs.clear();}
  };
 }

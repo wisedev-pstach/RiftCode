@@ -14,11 +14,14 @@ export interface GenerationSelection {scope:ContextScope;provider:GenerationProv
 export interface GenerationPlan extends GenerationInventory {id:string;provider:GenerationProvider;model?:string;allSources?:true;sourceIds:string[];includeBackground:boolean;callCount?:number;batchCount?:number;expiresAt:number}
 export interface GeneratedContext {coverage?:Pick<GenerationInventory,'files'|'sources'|'backgroundBytes'|'skippedFiles'>;selection:GenerationSelection;id:string;scope:ContextScope;fingerprint:string;label:string;provider:GenerationProvider;createdAt:number;content:SemanticContext;included:boolean}
 export interface GenerationState {scope:ContextScope;accepted:GeneratedContext|null;outdated:boolean;providers:{id:GenerationProvider;available:boolean;reason:string}[]}
-export const generationMethods=['load','prepare','generate','accept','setIncluded','cancel'] as const;
+export type GenerationActivity='compatibility'|'sending'|'waiting'|'validating';
+export interface GenerationProgress {activity?:{elapsedMs:number;message:string}[];status?:string;requestId:string;phase:'preparing'|'analysing'|'synthesising'|'checking'|'saving'|'ready';elapsedMs:number;completedCalls:number;totalCalls:number;completedBatches:number;totalBatches:number;completedFiles:number;totalFiles:number}
+export const generationMethods=['load','prepare','generate','accept','setIncluded','cancel','progress'] as const;
 export const generationChannel=(method:typeof generationMethods[number])=>`rift:context-generation:${method}`;
 /** Preload-only bridge constructor. The parent exposes this closed namespace through contextBridge. */
 export function createContextGenerationBridge(invoke:(channel:string,input:unknown)=>Promise<any>):ContextGenerationApi {
  return Object.freeze({
+  progress:(input)=>invoke(generationChannel('progress'),input),
   load:(input)=>invoke(generationChannel('load'),input),
   prepare:(input)=>invoke(generationChannel('prepare'),input),
   generate:(input)=>invoke(generationChannel('generate'),input),
@@ -28,6 +31,8 @@ export function createContextGenerationBridge(invoke:(channel:string,input:unkno
  } satisfies ContextGenerationApi);
 }
 export interface ContextGenerationApi {
+ /** Metadata only; never prepares or reads evidence. Optional for older native bridges. */
+ progress?(input:{scope:ContextScope;requestId:string}):Promise<GenerationProgress>;
  load(input:{scope:ContextScope}):Promise<GenerationState>;
  prepare(input:GenerationSelection):Promise<GenerationPlan>;
  generate(input:{scope:ContextScope;planId:string;requestId:string;consent:true}):Promise<GeneratedContext>;

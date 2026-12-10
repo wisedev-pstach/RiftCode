@@ -1047,7 +1047,7 @@ function registerGenerationIpc(): void {
       const event = raw as IpcMainInvokeEvent; assertTrustedSender(event); const epoch = contextEpoch();
       const check = () => { assertTrustedSender(event); if (!mainWindow || mainWindow.isDestroyed() || event.sender.isDestroyed() || !contextBinding() || contextEpoch() !== epoch) throw new Error('Context generation lifetime changed'); };
       check(); return check;
-    }, service: () => getGenerationManager().current()});
+    }, progressService: () => contextGenerationManager?.existing() ?? Promise.reject(Error('Generation progress unavailable')), service: () => getGenerationManager().current()});
 }
 
 function registerRemoteIpc(): void {
