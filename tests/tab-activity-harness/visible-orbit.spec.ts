@@ -8,6 +8,11 @@ async function frame(trail:Locator,time:number){return trail.evaluate(async(el,t
  await new Promise<void>(resolve=>requestAnimationFrame(()=>resolve()));
  const style=getComputedStyle(el);return {offset:parseFloat(style.strokeDashoffset),dash:style.strokeDasharray.split(',').map(value=>parseFloat(value))};
 },time);}
+async function solidGreen(trail:Locator){
+ const style=await trail.evaluate(el=>{const s=getComputedStyle(el);return {dash:s.strokeDasharray,stroke:s.stroke,opacity:s.opacity,animation:s.animationName,radius:el.getAttribute('rx')};});
+ expect(style).toEqual({dash:'none',stroke:'rgb(117, 203, 168)',opacity:'1',animation:'none',radius:'4'});
+ return style;
+}
 async function capture(page:Page,name:string){
  const box=(await page.locator('.review-mode-rail').boundingBox())!;
  await page.screenshot({path:`${evidence}/${name}.png`,clip:{x:box.x,y:box.y,width:box.width,height:box.height}});
@@ -44,13 +49,24 @@ for(const reduced of [false,true])test(reduced?'processing-only reduced motion':
  await writeFile(`${evidence}/${reduced?'reduced':'normal'}-observations.json`,JSON.stringify({fixture:'actual App + harmless PTY; processing event renderer seam only',a,b},null,2));
  if(!reduced)for(let i=0;i<28;i++){await frame(trail,i*100);await capture(page,`working-${String(i).padStart(2,'0')}`);}
  await event('response-observed',3);await expect(review).toHaveAttribute('data-status','response-observed');await expect(review.getByRole('status')).toContainText('Response received — check result');await expect(review.locator('.activity-dot')).toHaveText('✓');await expect(review.locator('.activity-dot')).toBeVisible();await expect(review).toHaveAttribute('data-attention','true');
- expect((await frame(trail,700)).offset).toBe((await frame(trail,0)).offset);await capture(page,`${reduced?'reduced':'normal'}-response`);
+ const response=await solidGreen(trail);expect((await frame(trail,700)).offset).toBe((await frame(trail,0)).offset);await capture(page,`${reduced?'reduced':'normal'}-response`);
+ await writeFile(`${evidence}/${reduced?'reduced':'normal'}-response-style.json`,JSON.stringify(response,null,2));
  await page.getByRole('button',{name:'Agent',exact:true}).click();await expect(review).toHaveAttribute('data-attention','true');
  await page.getByRole('button',{name:'Open code review',exact:true}).click();await expect(review).toHaveAttribute('data-attention','false');
  await page.getByRole('button',{name:'Agent',exact:true}).click();await expect(review).toHaveAttribute('data-attention','false');await expect(review.locator('.activity-dot')).toBeVisible();
- await event('waiting',4,'approval-request-observed');await expect(review.getByRole('status')).toContainText('Approval request observed');await expect(review.locator('.activity-dot')).toHaveText('!');
- await event('completed',5);await expect(review.getByRole('status')).toContainText('Finished processing');await expect(review.locator('.activity-dot')).toHaveText('✓');expect((await frame(trail,700)).offset).toBe((await frame(trail,0)).offset);await capture(page,`${reduced?'reduced':'normal'}-finished`);
+ await solidGreen(trail);
+ for(const rail of [button,page.locator('.review-mode-rail')]){
+  await rail.hover();await rail.focus();await page.waitForTimeout(250);
+  await expect(page.locator('rift-terminal-peek')).toHaveCount(0);
+  await expect(page.getByRole('dialog',{name:/terminal preview/})).toHaveCount(0);
+  await expect(rail).toHaveAttribute('title',/Session active|Response received/);await expect(rail).toHaveAttribute('aria-description',/Session active|Response received/);
+ }
+ await event('waiting',4,'approval-request-observed');await expect(review.getByRole('status')).toContainText('Approval request observed');await expect(review.locator('.activity-dot')).toHaveText('!');expect(await trail.evaluate(el=>getComputedStyle(el).stroke)).toBe('rgb(223, 179, 107)');
+ await event('completed',5);await solidGreen(trail);await expect(review.getByRole('status')).toContainText('Finished processing');await expect(review.locator('.activity-dot')).toHaveText('✓');expect((await frame(trail,700)).offset).toBe((await frame(trail,0)).offset);await capture(page,`${reduced?'reduced':'normal'}-finished`);
  await event('working',6);await event('unknown',7);await event('unknown',7);await expect(review).toHaveAttribute('data-status','session-active');expect((await frame(trail,700)).offset).toBe((await frame(trail,0)).offset);
+ // A clean CLI exit is lifecycle evidence, never a green response/success check.
+ const ended=await page.evaluate(()=>{const w=window as any,host=document.querySelector('.review-mode-rail rift-tab-activity')!,c=w.ng.getComponent(host);c.activity=null;c.session={...c.session,status:'exited',exitCode:0};c.ngOnChanges();w.ng.applyChanges(c);const style=getComputedStyle(host.querySelector('.activity-trail')!);return {status:c.state.status,label:c.state.label,mark:host.querySelector('.activity-dot')!.textContent,stroke:style.stroke,animation:style.animationName};});
+ expect(ended.status).toBe('ended');expect(ended.label).toContain('Session ended');expect(ended.mark).not.toBe('✓');expect(ended.stroke).not.toBe('rgb(117, 203, 168)');expect(ended.animation).toBe('none');
  expect(before!.width).toBe(38);expect((await page.locator('.review-rails').boundingBox())!.width).toBe(44);
  expect(await button.locator('small').evaluate(el=>({writing:getComputedStyle(el).writingMode,orientation:getComputedStyle(el).textOrientation}))).toEqual({writing:'vertical-rl',orientation:'upright'});
  expect(await button.evaluate(el=>{const b=el.getBoundingClientRect();return el.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2));})).toBe(true);

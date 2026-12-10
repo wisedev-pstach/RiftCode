@@ -1,16 +1,17 @@
 # Agent and Review activity outlines
 
-A thin travelling outline indicates a supported activity observation. Attention remains on its own tab until you open it. The original upright rail, terminal processes and xterm instances are retained. Acknowledging a tab sends no input. Reduced motion uses a static, labelled outline instead.
+A thin travelling outline appears only while supported observations indicate processing. Attention remains on its own tab until you open it. The original upright rail, terminal processes and xterm instances are retained. Acknowledging a tab sends no input. Reduced motion uses a static, labelled outline instead.
 
 ## What the status means
 
 - **Starting session / open / unknown:** static outline; an open process never causes animation.
 - **Session active — turn activity unavailable:** the CLI process is alive, but no reliable turn observation is available. This is not a claim the model is working.
 - **Request submitted — policy/start pending:** static; a supported provider hook observed a request, but provider approval/policy may still prevent execution.
-- **Response received — check result:** static green check from a response-stop observation, distinct from amber approval waiting. A blockable stop hook does not prove task success. Unread attention clears only when its own tab is opened; the check remains visible.
-- **Session ended / Failed / Session stopped:** actual process-lifecycle state, not model acceptance criteria.
+- **Response received — check result:** a solid green rounded outline and check from a response-stop observation, distinct from amber approval waiting. The outline stays static and solid with reduced motion too. A blockable stop hook does not prove task success. Opening the tab clears unread attention only; the green response state remains until a new processing/request observation or an explicit lifecycle/scope reset.
+- **Finished processing — check result:** a supported structured completion event also uses the static solid green outline; it does not verify the requested job.
+- **Session ended / Failed / Session stopped:** actual process-lifecycle state, not model acceptance criteria. A clean process exit does not get the green response outline or a completion check.
 
-Hover or focus the Agent/Review rail button for a mini preview of that retained terminal's visible output (at most 12 lines × 240 characters), with Pin, Close and Escape. It opens no additional PTY, sends no input and creates no native polling. No session is labelled explicitly. Context analysis has its own separate activity timeline; it is not this terminal preview.
+Agent/Review rail buttons retain their normal status tooltips and accessible labels; hovering or focusing them opens no terminal preview. Context analysis retains its separate activity timeline.
 
 No completion is inferred from output silence, terminal text or bracketed-paste readiness. The current integration does **not** implement universal per-turn Done detection or verify that a requested job's tests passed.
 
