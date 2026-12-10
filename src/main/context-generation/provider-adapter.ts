@@ -11,10 +11,10 @@ export async function createProviderManagedAdapter(options:{root:string;scratch:
  let closed=false;const active=new Set<{controller:AbortController;work:Promise<string>}>();
  return {
   providers:providerBoundaries.map(p=>({...p,available:commands.has(p.id),reason:commands.has(p.id)?p.reason:'CLI executable unavailable. Install/sign in with this provider in its normal CLI, then retry. No credential cache is read by Rift.'})),
-  async run(provider,input,signal,model,onActivity){
+  async run(provider,input,signal,model,onActivity,nativeRoot){
    if(closed)throw Error('Context generator disposed');const executable=commands.get(provider);if(!executable)throw Error('Provider CLI unavailable');
    const controller=new AbortController(),abort=()=>controller.abort();signal.addEventListener('abort',abort,{once:true});if(signal.aborted)abort();
-   const work=runTextGeneration({provider,model,onActivity,executable,root:options.root,scratch:options.scratch},input,controller.signal);const entry={controller,work};active.add(entry);
+   const work=runTextGeneration({provider,model,onActivity,executable,root:nativeRoot??options.root,...(nativeRoot?{privateComparisonRoot:true as const}:{}),scratch:options.scratch},input,controller.signal);const entry={controller,work};active.add(entry);
    try{return await work}finally{active.delete(entry);signal.removeEventListener('abort',abort)}
   },
   async dispose(){closed=true;const owned=[...active];for(const e of owned)e.controller.abort();await Promise.allSettled(owned.map(e=>e.work));}

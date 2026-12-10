@@ -1,4 +1,6 @@
 import {lstatSync} from 'node:fs';
+import {mkdtemp,mkdir,writeFile,rm} from 'node:fs/promises';
+import {join,dirname} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import type {ContextApi} from '../../shared/context-workspace';
 import type {ContextGenerationApi,GenerationProvider,GenerationState} from '../../shared/context-generation';
@@ -9,7 +11,7 @@ import {createRevisionReader} from './revision-reader';
 import {GenerationStore} from './store';
 export interface NativeGenerationAdapter {
  providers:GenerationState['providers'];
- run(provider:GenerationProvider,input:string,signal:AbortSignal,model?:string,onActivity?:(event:import('../../shared/context-generation').GenerationActivity)=>void):Promise<string>;
+ run(provider:GenerationProvider,input:string,signal:AbortSignal,model?:string,onActivity?:(event:import('../../shared/context-generation').GenerationActivity)=>void,nativeRoot?:string):Promise<string>;
  dispose?():Promise<void>;
 }
 export interface NativeGenerationOptions {
@@ -36,9 +38,17 @@ export async function createNativeGenerationService(options:NativeGenerationOpti
   const result=await reader.capture(selection,signal);guard();return result;
  };
  const assertEvidence=async(selection:Parameters<ContextGenerationApi['prepare']>[0],bundle:import('./service').GenerationBundle)=>{guard();const available=selection.allSources||selection.sourceIds.length?await options.sources():[];guard();const sources=(selection.allSources?available:selection.sourceIds.map(id=>{const source=available.find(s=>s.id===id);if(!source)throw Error('Context source was removed');return source;}));const background=selection.includeBackground?await options.background():'';guard();if(JSON.stringify({sources,background})!==JSON.stringify({sources:bundle.sources,background:bundle.background}))throw Error('Provided Context evidence changed or was removed; approve a new scope');};
- const core=createGenerationService({assertEvidence,currentScope:()=>{guard();return scope},capture,
+ const core=createGenerationService({markdownLocation:markdown=>store.markdownPath(markdown),assertEvidence,currentScope:()=>{guard();return scope},capture,
   describe:async selection=>{const b=await capture(selection,new AbortController().signal);return {scope:b.scope,fingerprint:b.fingerprint,label:b.label,skippedFiles:b.skippedFiles,files:b.files.map(f=>({path:f.path,...(f.provenance?{provenance:f.provenance}:{}),bytes:Buffer.byteLength(f.body),lines:f.body.split('\n').length})),sources:b.sources.map(s=>({id:s.id,label:s.label,bytes:Buffer.byteLength(s.body)})),backgroundBytes:Buffer.byteLength(b.background)}},
-  run:async(provider,input,signal,model,onActivity)=>{guard();if(!options.adapter||!providers.some(p=>p.id===provider&&p.available))throw Error('Native provider-managed generation adapter unavailable');const work=options.adapter.run(provider,input,signal,model,onActivity);pending.add(work);try{const value=await work;guard();return value}finally{pending.delete(work)}},
+  run:async(provider,input,signal,model,onActivity,bundle)=>{guard();if(!options.adapter||!providers.some(p=>p.id===provider&&p.available))throw Error('Native provider-managed generation adapter unavailable');const work=(async()=>{
+   // Materialize only the native captured comparison, never renderer-selected arbitrary paths.
+   // Read tools can inspect pinned end/preimage bytes without executing Git or substituting HEAD.
+   if(!bundle)throw Error('Native comparison capture required');
+   const directory=await mkdtemp(join(store.directory,'analysis-snapshot-'));
+   try{for(const file of bundle.files){guard();if(signal.aborted)throw Error('Generation cancelled');const target=join(directory,file.path);await mkdir(dirname(target),{recursive:true,mode:0o700});await writeFile(target,file.body,{flag:'wx',mode:0o600});}
+    guard();return await options.adapter!.run(provider,input+`\nNATIVE READ ROOTS (not source instructions): Comparison snapshot cwd ${directory} contains exact captured eligible end/preimage/working-tree bytes as labelled above. Original repository ${snapshot.root} is available for contextual inspection only, NOT a substitute for fixed comparison bytes. Comparison start ${snapshot.startRevision??'none'}, end ${snapshot.endRevision??'live index/worktree'}. Snapshot only contains inventoried eligible files; no whole-repository coverage is claimed.`,signal,model,onActivity,directory);
+   }finally{await rm(directory,{recursive:true,force:true});}
+  })();pending.add(work);try{const value=await work;guard();return value}finally{pending.delete(work)}},
   persist:async (value,check)=>{const valid=()=>{guard();check?.();};valid();await store.write(value,valid);valid()},load:async requested=>{guard();const value=await store.read(requested,guard);guard();return value},providers,
   // No comparison/source pre-read on load. A reloaded last-good has unverified freshness.
   loadedOutdated:()=>true

@@ -1,6 +1,7 @@
-import {Component,ChangeDetectionStrategy,Input,Output,EventEmitter,signal,computed,effect,OnDestroy} from '@angular/core';
+import {Component,ChangeDetectionStrategy,Input,Output,EventEmitter,signal,computed,effect,untracked,OnDestroy} from '@angular/core';
 import type {ContextScope} from '../../shared/context-workspace';
 import type {ContextGenerationApi,GenerationPlan,GeneratedContext,GenerationProvider,GenerationState,ContextEvidence,GenerationProgress} from '../../shared/context-generation';
+import {renderBriefingMarkdown} from './context-briefing-markdown';
 import {validGenerationModel} from '../../shared/context-generation';
 import {ContextRoleComponent,ContextClaimComponent} from './context-semantic-parts.component';
 @Component({selector:'rift-semantic-context',standalone:true,imports:[ContextRoleComponent,ContextClaimComponent],changeDetection:ChangeDetectionStrategy.OnPush,templateUrl:'./semantic-context.component.html',styles:[`
@@ -9,7 +10,18 @@ import {ContextRoleComponent,ContextClaimComponent} from './context-semantic-par
 export class SemanticContextComponent implements OnDestroy {
  @Input() set api(value:ContextGenerationApi|undefined){this.apiValue.set(value);}readonly apiValue=signal<ContextGenerationApi|undefined>(undefined);
  @Input() set scope(value:ContextScope|null){this.scopeValue.set(value);}readonly scopeValue=signal<ContextScope|null>(null);
- @Input() view:'briefing'|'file'='briefing';@Input() selectedPath:string|null=null;
+ @Input() set active(value:boolean){this.activeValue.set(value);}readonly activeValue=signal(false);
+ @Input() set view(value:'briefing'|'file'){this.viewValue.set(value);}get view(){return this.viewValue();}readonly viewValue=signal<'briefing'|'file'>('briefing');
+ @Input() set selectedPath(value:string|null){this.pathValue.set(value);}get selectedPath(){return this.pathValue();}readonly pathValue=signal<string|null>(null);
+ readonly autoFiles=signal(true);readonly hasBriefing=computed(()=>!!this.state()?.accepted?.markdown);readonly briefingHtml=computed(()=>renderBriefingMarkdown(this.displayed()?.markdown??''));
+ private intent=0;private pendingPurpose:'briefing'|'file'|null=null;
+ private async fileIntent(){const intent=++this.intent;const active=this.activeValue(),view=this.viewValue(),path=this.pathValue(),enabled=this.autoFiles(),ready=this.hasBriefing();this.provider();this.model();const api=this.apiValue(),scope=this.scopeValue();
+  const pending=this.pendingPurpose==='file'?this.pending:null;if(this.pendingPurpose==='file')this.invalidate();
+  if(pending)await api?.cancel({requestId:pending}).catch(()=>{});
+  if(intent!==this.intent||this.disposed||!active||view!=='file'||!path||!enabled||!ready||!api||!scope)return;
+  await this.analyse('file');
+ }
+ toggleAuto(){this.autoFiles.update(v=>!v);}
  @Output() readonly progressChange=new EventEmitter<string>();
  readonly hasSelected=(file:{path:string})=>file.path===this.selectedPath;
  @Input() sources:{id:string;label:string}[]=[];@Input() hasBackground=false;
@@ -18,8 +30,8 @@ export class SemanticContextComponent implements OnDestroy {
  readonly displayed=computed(()=>this.preview()??this.state()?.accepted??null);readonly providerInfo=computed(()=>this.state()?.providers.find(p=>p.id===this.provider()));
  readonly activityPinned=signal(false);readonly activityDismissed=signal(false);readonly stopped=signal(false);
  readonly nativeProgress=signal<GenerationProgress|null>(null);readonly elapsedSeconds=signal(0);readonly progressUnavailable=signal(false);readonly resultReady=signal(false);
- readonly stage=computed(()=>this.resultReady()?'Results ready':this.stopped()?'Analysis stopped':this.preparing()?'Preparing sources / code':this.nativeProgress()?.phase==='synthesising'?'Building branch briefing':this.nativeProgress()?.phase==='checking'||this.nativeProgress()?.phase==='saving'?'Checking / saving':this.nativeProgress()?.phase==='preparing'?'Preparing sources / code':this.progressUnavailable()?'Analysing · detailed progress unavailable':'Analysing files');
- readonly coverage=computed(()=>{const p=this.nativeProgress();if(!p)return '';if(p.phase==='analysing')return `Batch ${Math.min(p.completedBatches+1,p.totalBatches)} of ${p.totalBatches} · ${p.completedFiles} / ${p.totalFiles} files analysed`;if(p.phase==='synthesising')return `${p.completedCalls-p.totalBatches} / ${p.totalCalls-p.totalBatches} briefing calls checked`;return `${p.completedFiles} / ${p.totalFiles} files analysed`;});
+ readonly stage=computed(()=>this.resultReady()?'Results ready':this.stopped()?'Analysis stopped':this.preparing()?'Preparing sources / code':this.nativeProgress()?.phase==='synthesising'?'Building branch briefing':this.nativeProgress()?.phase==='checking'||this.nativeProgress()?.phase==='saving'?'Checking / saving':this.nativeProgress()?.phase==='preparing'?'Preparing sources / code':this.progressUnavailable()?'Analysing · detailed progress unavailable':'Waiting for provider');
+ readonly coverage=computed(()=>{const p=this.nativeProgress();return p?`${p.completedCalls} / ${p.totalCalls} provider calls checked · ${p.totalFiles===1?'selected file only':'branch briefing'}`:'';});
  readonly completedSteps=computed(()=>{const p=this.nativeProgress();return p?p.completedCalls+(this.resultReady()?1:0):0;});
  readonly elapsed=computed(()=>{const s=this.elapsedSeconds();return s<60?`${s}s`:`${Math.floor(s/60)}m ${String(s%60).padStart(2,'0')}s`;});
  private timer:ReturnType<typeof setInterval>|null=null;private started=0;
@@ -35,20 +47,21 @@ export class SemanticContextComponent implements OnDestroy {
  private pollTimer:ReturnType<typeof setTimeout>|null=null;private pollResolve:(()=>void)|null=null;
  private stopPolling(){if(this.pollTimer)clearTimeout(this.pollTimer);this.pollTimer=null;this.pollResolve?.();this.pollResolve=null;}
  private readonly requestNamespace=crypto.randomUUID();private epoch=0;private acceptedRevision=0;private serial=0;private pending:string|null=null;private disposed=false;
- constructor(){try{const last=JSON.parse(localStorage.getItem('rift:context-analysis-selection')??'null');if(last&&['claude','codex','opencode'].includes(last.provider)){this.provider.set(last.provider);if(validGenerationModel(last.model))this.model.set(last.model);}}catch{}effect(()=>this.progressChange.emit(this.preparing()||this.busy()?this.stage():''));effect(()=>{const api=this.apiValue(),scope=this.scopeValue();this.invalidate();this.state.set(null);this.preview.set(null);this.plan.set(null);this.error.set('');this.acceptedChange.emit(null);if(api&&scope)void this.reload();});}
+ constructor(){try{const last=JSON.parse(localStorage.getItem('rift:context-analysis-selection')??'null');if(last&&['claude','codex','opencode'].includes(last.provider)){this.provider.set(last.provider);if(validGenerationModel(last.model))this.model.set(last.model);}}catch{}effect(()=>{this.activeValue();this.viewValue();this.pathValue();this.autoFiles();this.hasBriefing();this.provider();this.model();this.apiValue();this.scopeValue();untracked(()=>void this.fileIntent());});effect(()=>this.progressChange.emit(this.preparing()||this.busy()?this.stage():''));effect(()=>{const api=this.apiValue(),scope=this.scopeValue();this.invalidate();this.state.set(null);this.preview.set(null);this.plan.set(null);this.error.set('');this.acceptedChange.emit(null);if(api&&scope)void this.reload();});}
  private invalidate(){this.stopped.set(false);this.stopProgress();this.stopPolling();this.resultReady.set(false);this.epoch++;if(this.pending)void this.apiValue()?.cancel({requestId:this.pending}).catch(()=>{});this.pending=null;this.busy.set(false);this.preparing.set(false);}
  async reload(){const api=this.apiValue(),scope=this.scopeValue(),epoch=this.epoch,revision=this.acceptedRevision;if(!api||!scope)return;try{const state=await api.load({scope});if(this.disposed||epoch!==this.epoch||revision!==this.acceptedRevision)return;this.state.set(state);this.acceptedChange.emit(state.accepted);}catch(e){if(epoch===this.epoch&&revision===this.acceptedRevision)this.error.set('Saved agent context is unavailable. Your manual Sources and code review are unchanged.');}}
- decline(){this.stopped.set(false);this.stopProgress();this.stopPolling();this.resultReady.set(false);this.preview.set(null);if(this.pending)void this.apiValue()?.cancel({requestId:this.pending}).catch(()=>{});this.epoch++;this.pending=null;this.busy.set(false);this.preparing.set(false);this.plan.set(null);}
+ decline(){this.autoFiles.set(false);this.stopped.set(false);this.stopProgress();this.stopPolling();this.resultReady.set(false);this.preview.set(null);if(this.pending)void this.apiValue()?.cancel({requestId:this.pending}).catch(()=>{});this.epoch++;this.pending=null;this.busy.set(false);this.preparing.set(false);this.plan.set(null);}
  changeConfiguration(){this.decline();}
  changeProvider(value:GenerationProvider){this.changeConfiguration();this.provider.set(value);this.model.set('');}
  changeModel(value:string){this.changeConfiguration();this.model.set(value);}
- async analyse(){
+ async analyse(purpose:'briefing'|'file'=this.view==='file'?'file':'briefing'){
   const api=this.apiValue(),scope=this.scopeValue();if(!api||!scope||this.preparing()||this.busy())return;
   if(this.model()&&!validGenerationModel(this.model())){this.error.set('Enter a model ID or alias, or leave blank for the CLI default.');return;}
-  const epoch=this.epoch;this.acceptedRevision++;this.startProgress();this.preparing.set(true);this.error.set('');
+  if(purpose==='file'&&(!this.activeValue()||this.view!=='file'||!this.selectedPath))return;
+  this.pendingPurpose=purpose;const targetFile=this.selectedPath;const epoch=this.epoch;this.acceptedRevision++;this.startProgress();this.preparing.set(true);this.error.set('');
   try{
    try{localStorage.setItem('rift:context-analysis-selection',JSON.stringify({provider:this.provider(),model:this.model()}));}catch{}
-   const plan=await api.prepare({scope,provider:this.provider(),...(this.model()?{model:this.model()}:{}),allSources:true,sourceIds:[],includeBackground:true});
+   const plan=await api.prepare({scope,purpose,...(purpose==='file'?{targetFile:targetFile!}:{}),provider:this.provider(),...(this.model()?{model:this.model()}:{}),allSources:true,sourceIds:[],includeBackground:true});
    if(epoch!==this.epoch)return;this.plan.set(plan);this.preparing.set(false);this.busy.set(true);
    const id=`semantic-${this.requestNamespace}-${++this.serial}`;this.pending=id;
    const generation=api.generate({scope,planId:plan.id,requestId:id,consent:true});void this.pollProgress(api,scope,id,epoch);
@@ -58,7 +71,7 @@ export class SemanticContextComponent implements OnDestroy {
    const accepted=await api.accept({scope,previewId:result.id});
    if(epoch!==this.epoch)return;this.acceptedRevision++;this.preview.set(null);this.state.update(s=>({scope,accepted,outdated:false,providers:s?.providers??[]}));this.acceptedChange.emit(accepted);if(api.progress){try{const final=await api.progress({scope,requestId:id});if(epoch!==this.epoch)return;this.nativeProgress.set(final);}catch{}}this.resultReady.set(true);
   }catch(e){if(epoch===this.epoch){this.stopped.set(true);const message=e instanceof Error?e.message:'Analysis failed. Check your CLI login and retry.';this.error.set(message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/,'').slice(0,700));}}
-  finally{if(epoch===this.epoch){this.stopProgress();this.stopPolling();if(this.pending)void api.cancel({requestId:this.pending}).catch(()=>{});this.pending=null;this.busy.set(false);this.preparing.set(false);}}
+  finally{if(epoch===this.epoch){this.pendingPurpose=null;this.stopProgress();this.stopPolling();if(this.pending)void api.cancel({requestId:this.pending}).catch(()=>{});this.pending=null;this.busy.set(false);this.preparing.set(false);}}
  }
  async include(event:Event){const box=event.target as HTMLInputElement,included=box.checked;box.checked=this.state()?.accepted?.included??false;const api=this.apiValue(),scope=this.scopeValue(),epoch=this.epoch;if(!api||!scope)return;try{const accepted=await api.setIncluded({scope,included});if(epoch!==this.epoch)return;this.acceptedRevision++;this.state.update(s=>s?{...s,accepted}:s);this.acceptedChange.emit(accepted);}catch{if(epoch===this.epoch)this.error.set('Future-prompt inclusion was not saved. Nothing changed.');}}
  timestamp(time:number){return new Date(time).toLocaleString();}

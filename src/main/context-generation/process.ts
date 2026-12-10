@@ -8,7 +8,7 @@ export const claudeRequiredFlags=['--safe-mode','--print','--permission-mode','-
 export const reviewedClaudeVersion='2.1.340';
 export const reviewedProviderVersions={claude:['2.1.339',reviewedClaudeVersion],codex:['0.175.0'],opencode:['2.5.0']} as const;
 export const providerBoundaries:GenerationState['providers']=(['claude','codex','opencode'] as const).map(id=>({id,available:true,reason:'Uses your existing CLI login for a new provider-managed read-only/plan session. Selected code and chosen fetched sources are sent to the provider and may incur account usage charges. CLI controls may permit additional repository reads/tools; this is not a strict bundle or OS sandbox. Trusted managed settings/hooks/plugins may still apply. CLI session/cache writes outside the checkout may occur. Approval requests fail; Rift never auto-approves writes or escalates.'}));
-export interface TextGenerationOptions {provider:GenerationProvider;model?:string;executable:string;scratch:string;root?:string;/** Legacy call compatibility only; never required or read. */apiKey?:string;timeoutMs?:number;onActivity?:(event:import('../../shared/context-generation').GenerationActivity)=>void}
+export interface TextGenerationOptions {provider:GenerationProvider;model?:string;executable:string;scratch:string;root?:string;/** Main-only marker for an owned non-Git captured comparison cwd. Never renderer configuration. */privateComparisonRoot?:true;/** Legacy call compatibility only; never required or read. */apiKey?:string;timeoutMs?:number;onActivity?:(event:import('../../shared/context-generation').GenerationActivity)=>void}
 
 /** CLI owns its ordinary authentication lookup; Rift never opens/copies credential caches. */
 export async function runTextGeneration(options:TextGenerationOptions,input:string,signal:AbortSignal):Promise<string>{
@@ -47,7 +47,7 @@ export async function runTextGeneration(options:TextGenerationOptions,input:stri
    const mcp=join(root,'mcp.json');await writeFile(mcp,'{"mcpServers":{}}',{mode:0o600});
    args=['--safe-mode','--print','--permission-mode','plan','--permission-prompts','none','--tools','Read,Glob,Grep','--disallowedTools','Bash,Edit,Write,NotebookEdit,Agent,Task,mcp__*,WebFetch,WebSearch','--strict-mcp-config','--mcp-config',mcp,'--settings','{"disableAllHooks":true}','--setting-sources','','--disable-slash-commands','--no-session-persistence','--max-turns','8','--output-format','json'];
   }else if(options.provider==='codex'){
-   args=['exec','--ephemeral','--ignore-user-config','--ignore-rules','--sandbox','read-only','-c','approval_policy="never"','--json','--color','never','-c','web_search="disabled"','-c','mcp_servers={}','-c','features.shell_tool=false','-c','features.apps=false','-c','features.plugins=false','-c','features.hooks=false','-c','features.codex_hooks=false','-'];
+   args=['exec',...(options.privateComparisonRoot?['--skip-git-repo-check']:[]),'--ephemeral','--ignore-user-config','--ignore-rules','--sandbox','read-only','-c','approval_policy="never"','--json','--color','never','-c','web_search="disabled"','-c','mcp_servers={}','-c','features.shell_tool=false','-c','features.apps=false','-c','features.plugins=false','-c','features.hooks=false','-c','features.codex_hooks=false','-'];
   }else{
    // V2.5 ordered permissions deny actions except reads; named policies disable ancillary integrations.
    // Do NOT deny integration.use '*': it also removes model providers and CLI-owned saved accounts.
