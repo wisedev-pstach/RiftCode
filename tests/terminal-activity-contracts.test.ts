@@ -42,6 +42,24 @@ test('Codex native trusted-hook contract: fresh/resume exact TOML, no notify ove
  }}finally{await rm(root,{recursive:true,force:true});}
 });
 
+test('Claude 2.1.337 real display callbacks report responding, not submission or tool permission as processing',async()=>{
+ const root=await mkdtemp(join(tmpdir(),'rift-claude-display-'));const launch=await prepared('claude',root,{version:'2.1.337'});
+ try{
+  assert.ok(launch.activity,'verified released Claude supports private observer');
+  callback(launch,'claude','SessionStart',{cwd:root,source:'startup'});
+  callback(launch,'claude','UserPromptSubmit',{cwd:root});
+  let tab=advanceTabActivity(emptyTabActivity(),{root,session:{id:binding.sessionId,cwd:root,provider:'claude',mode:'edit',status:'running',activity:launch.activity.poll()},visible:false});assert.equal(tab.status,'starting');
+  callback(launch,'claude','MessageDisplay',{cwd:root,turn_id:'turn-1',message_id:'message-1',index:0,final:false,delta:'DISCARD private response'});
+  const responding=launch.activity.poll();assert.equal(responding.status,'working');assert.equal(responding.reason,'response-stream-observed');
+  tab=advanceTabActivity(tab,{root,session:{id:binding.sessionId,cwd:root,provider:'claude',mode:'edit',status:'running',activity:responding},visible:false});assert.equal(tab.status,'working');assert.match(tab.label,/Responding/);
+  callback(launch,'claude','PermissionRequest',{cwd:root});assert.equal(launch.activity.poll().status,'waiting');
+  callback(launch,'claude','MessageDisplay',{cwd:root,turn_id:'turn-1',message_id:'message-1',index:1,final:true,delta:''});assert.equal(launch.activity.poll().status,'unknown','message final is not whole-turn completion');
+  callback(launch,'claude','Stop',{cwd:root});assert.equal(launch.activity.poll().status,'response-observed');
+  callback(launch,'claude','UserPromptSubmit',{cwd:root});assert.equal(launch.activity.poll().status,'unknown');
+  callback(launch,'claude','MessageDisplay',{cwd:root,turn_id:'turn-1',message_id:'old',index:2,final:false,delta:'late'});assert.equal(launch.activity.poll().status,'unknown');
+ }finally{launch.activity?.cleanup();await rm(root,{recursive:true,force:true});}
+});
+
 test('Claude no-turn-ID contract degrades to unknown on second submission; no late Stop can colour a new request',async()=>{
  const root=await mkdtemp(join(tmpdir(),'rift-claude-correlation-'));const launch=await prepared('claude',root);
  try{

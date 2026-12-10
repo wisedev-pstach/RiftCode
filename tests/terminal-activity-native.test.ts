@@ -29,11 +29,11 @@ test('Claude documented exec-form callback → real retained PTY poll → tab re
   const state=await service.start(root,'claude','edit',80,24);
   await until(()=>service.read(state.id,0).state?.activity?.status==='working');
   let tab=advanceTabActivity(emptyTabActivity(),{root,session:service.read(state.id,0).state,visible:false});
-  assert.equal(tab.status,'working');assert.match(tab.label,/Request submitted/);assert.doesNotMatch(tab.label,/authenticated|completed/);
+  assert.equal(tab.status,'starting');assert.match(tab.label,/Request submitted/);assert.doesNotMatch(tab.label,/authenticated|completed/);
   const before=service.read(state.id,0);assert.match(before.data,/READY PID=/);assert.doesNotMatch(before.data,/INPUT=/);
   service.input(state.id,'s');await until(()=>service.read(state.id,0).state?.activity?.status==='response-observed');
   const after=service.read(state.id,0);assert.equal(after.state?.id,state.id);assert.equal(after.state?.status,'running');
-  tab=advanceTabActivity(tab,{root,session:after.state,visible:false});assert.equal(tab.status,'waiting');assert.equal(tab.attention,true);assert.match(tab.label,/Response stop observed/);assert.doesNotMatch(tab.label,/completed/);
+  tab=advanceTabActivity(tab,{root,session:after.state,visible:false});assert.equal(tab.status,'response-observed');assert.equal(tab.attention,true);assert.match(tab.label,/Response received — check result/);assert.doesNotMatch(tab.label,/completed/);
   assert.equal((after.data.match(/INPUT=/g)||[]).length,1);assert.match(after.data,/INPUT=73/);assert.doesNotMatch(after.data,/INPUT=.*0d/);
   const files=execFileSync(process.execPath,['-e',`const f=require('node:fs');for(const n of f.readdirSync(process.argv[1]))if(n.endsWith('.json'))process.stdout.write(f.readFileSync(process.argv[1]+'/'+n));`,launch.directory],{encoding:'utf8'});assert.doesNotMatch(files,/SECRET PROMPT|SECRET OUTPUT|must-not-read/);
   service.input(state.id,'\x03');await until(()=>service.read(state.id,0).state?.activity?.status==='unknown');

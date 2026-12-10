@@ -20,6 +20,7 @@ import {ContextWorkspaceComponent} from "./context-workspace.component";
 import type {ContextGenerationApi,GeneratedContext,GenerationState} from '../../shared/context-generation';
 import type {ContextApi,ContextPanelMode,ContextScope} from "../../shared/context-workspace";
 import {TabActivityComponent} from './tab-activity.component';
+import {TerminalPeekComponent} from './terminal-peek.component';
 import {ReviewTerminalComponent} from './review-terminal.component';
 import type {ReviewContext} from '../../shared/review-request';
 import { AiTerminalComponent } from './ai-terminal.component';
@@ -546,7 +547,7 @@ function buildExplorerEntries(
 @Component({
   selector: "rift-root",
   standalone: true,
-  imports: [TabActivityComponent, GitWorkspaceComponent, ContextWorkspaceComponent, ReviewTerminalComponent, AiTerminalComponent, SearchableSelectComponent],
+  imports: [TerminalPeekComponent, TabActivityComponent, GitWorkspaceComponent, ContextWorkspaceComponent, ReviewTerminalComponent, AiTerminalComponent, SearchableSelectComponent],
   templateUrl: "./app.component.html",
   changeDetection: ChangeDetectionStrategy.OnPush
 })

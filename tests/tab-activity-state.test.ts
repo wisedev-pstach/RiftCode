@@ -24,6 +24,25 @@ test('structured events fence scope/session/sequence; new run clears completion,
  state=advanceTabActivity(state,{root:'/new',session,visible:false,activity:{...event,sequence:10,status:'completed'}});assert.equal(state.status,'idle');assert.equal(state.attention,false);
  assert.equal(advanceTabActivity(state,{root:'/new',session,error:'old failure',disconnected:true,starting:true,visible:false}).status,'idle');
 });
+test('response observation is distinct from approval and verified completion, unknown clears working',()=>{
+ const input={root:'/repo',session,visible:false};
+ const event={root:'/repo',sessionId:'one',runId:'run',sequence:1,status:'working' as const};
+ let state=advanceTabActivity(emptyTabActivity(),{...input,activity:event});
+ state=advanceTabActivity(state,{...input,activity:{...event,sequence:2,status:'response-observed'}});
+ assert.equal(state.status,'response-observed');assert.match(state.label,/Response received — check result/);assert.equal(state.attention,true);
+ state=advanceTabActivity(state,{...input});assert.equal(state.attention,true);
+ state=advanceTabActivity(state,{...input,visible:true});assert.equal(state.attention,false);
+ state=advanceTabActivity(state,{...input});assert.equal(state.attention,false);
+ state=advanceTabActivity(state,{...input,activity:{...event,sequence:3,status:'waiting',reason:'approval-request-observed'}});assert.equal(state.status,'waiting');assert.match(state.label,/Approval/);
+ state=advanceTabActivity(state,{...input,activity:{...event,sequence:4,status:'completed'}});assert.match(state.label,/Finished processing/);
+ state=advanceTabActivity(state,{...input,activity:{...event,sequence:5}});assert.equal(state.status,'working');
+ state=advanceTabActivity(state,{...input,activity:{...event,sequence:6,status:'unknown'}});assert.equal(state.status,'session-active');
+ state=advanceTabActivity(state,{...input,activity:{...event,sequence:6,status:'unknown'}});assert.equal(state.status,'session-active');
+});
+test('submission is not proof processing passed provider policy',()=>{
+ const state=advanceTabActivity(emptyTabActivity(),{root:'/repo',session,visible:false,activity:{root:'/repo',sessionId:'one',runId:'run',sequence:1,status:'working',reason:'request-submitted'}});
+ assert.equal(state.status,'starting');assert.match(state.label,/policy\/start pending/);
+});
 test('starting resets badges, missing session is stopped not success; live errors and nonzero exit remain errors',()=>{
  let state=advanceTabActivity(emptyTabActivity(),{root:'/repo',session:{...session,status:'exited',exitCode:0},visible:false});
  state=advanceTabActivity(state,{root:'/repo',session:null,starting:true,visible:false});assert.equal(state.status,'starting');assert.equal(state.attention,false);

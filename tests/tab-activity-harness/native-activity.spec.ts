@@ -18,12 +18,13 @@ for(const provider of ['claude','codex','opencode'] as const)test(`native callba
  function emit(event,extra={}){const h=config[event];if(!h||config.policyDenied)return;const r=cp.spawnSync(h.command,h.args,{input:JSON.stringify({cwd:process.cwd(),session_id:'11111111-1111-1111-1111-111111111111',hook_event_name:event,source:'startup',turn_id:'turn-'+turn,stop_hook_active:true,prompt:'DISCARD',...extra})});if(r.status!==0||r.stdout.length||r.stderr.length)process.exit(9);}
  process.stdin.setRawMode(true);process.stdin.on('data',d=>console.log('INPUT='+d.toString('hex')));
  process.on('SIGUSR1',()=>{emit('UserPromptSubmit');console.log('REQUEST='+turn);});
+ process.on('SIGURG',()=>{emit('MessageDisplay',{message_id:'display-'+turn,index:0,final:false,delta:'discarded fixture response'});console.log('DISPLAY='+turn);});
  process.on('SIGUSR2',()=>{emit('Stop');console.log('STOP='+turn);turn++;});
  process.on('SIGHUP',()=>process.exit(7));
  emit('SessionStart');console.log('READY PID='+process.pid);process.stdout.write('\\x1b[?2004h');`);
  const services=Object.fromEntries(['terminal','review'].map(slot=>[slot,new TerminalService(async()=>process.execPath,async()=>[],async(p,m,id,command,cwd,binding)=>{
   const callbacks=join(root,'callbacks-'+(++serial)+'.json');
-  const launch=await prepareActivityLaunch({provider:p,version:p==='claude'?'2.1.340':p==='codex'?'0.175.0':'2.5.0',command,args:[fixture,callbacks],root:cwd,binding,runtime:process.execPath});
+  const launch=await prepareActivityLaunch({provider:p,version:p==='claude'?'2.1.337':p==='codex'?'0.175.0':'2.5.0',command,args:[fixture,callbacks],root:cwd,binding,runtime:process.execPath});
   const hooks:any={};if(launch.activity){directories.push(launch.directory!);if(p==='claude'){const c=JSON.parse(readFileSync(launch.args.at(-1)!,'utf8'));for(const [e,v] of Object.entries(c.hooks))hooks[e]=(v as any)[0].hooks[0];}else for(const arg of launch.args.filter(a=>a.startsWith('hooks.'))){const c=parse(arg) as any;const e=Object.keys(c.hooks)[0];hooks[e]={command:'/bin/sh',args:['-c',c.hooks[e][0].hooks[0].command]};}}
   await writeFile(callbacks,JSON.stringify({...hooks,policyDenied}));return launch;
  })])) as Record<string,TerminalService>;
@@ -39,9 +40,10 @@ for(const provider of ['claude','codex','opencode'] as const)test(`native callba
  try{
   for(const [host,button] of [['rift-ai-terminal','Agent'],['rift-review-terminal','Open code review']] as const){
    await page.getByRole('button',{name:button,exact:true}).click();await expect(page.locator(host)).toBeAttached();
+   if(host==='rift-review-terminal')await page.locator(host).locator('summary').filter({hasText:'Session settings'}).click();
    await page.locator(host).getByRole('combobox',{name:host==='rift-ai-terminal'?'Agent provider':'Review provider',exact:true}).selectOption(provider);
    await page.locator(host).getByRole('button',{name:host==='rift-ai-terminal'?'Start session':'Start review session',exact:false}).click();
-   await expect(page.locator(host).locator('.terminal-status')).toContainText('running');
+   await expect.poll(()=>services[host==='rift-ai-terminal'?'terminal':'review'].read(null,0).state?.status).toBe('running');
   }
   await page.getByRole('button',{name:'Agent',exact:true}).click();
   const rail=page.locator('.review-mode-rail rift-tab-activity'),agent=page.locator('.conversation-rail rift-tab-activity');
@@ -50,16 +52,20 @@ for(const provider of ['claude','codex','opencode'] as const)test(`native callba
   const state=services.review.read(null,0).state!,pid=Number(/READY PID=(\d+)/.exec(services.review.read(null,0).data)![1]);
   const count=calls.length;process.kill(pid,'SIGUSR1');
   if(provider!=='opencode'){
-   await expect(rail).toHaveAttribute('data-status','working');await expect(agent).toHaveAttribute('data-status','session-active');
-   const trail=rail.locator('.activity-trail'),a=await trail.evaluate(el=>getComputedStyle(el).strokeDashoffset);await page.waitForTimeout(160);expect(await trail.evaluate(el=>getComputedStyle(el).strokeDashoffset)).not.toBe(a);
-   await page.screenshot({path:evidence+'/native-working-'+provider+'.png'});
-   process.kill(pid,'SIGUSR2');await expect(rail).toHaveAttribute('data-status','waiting');await expect(rail).toHaveAttribute('data-attention','true');await expect(rail.getByRole('status')).toContainText('Response stop observed');
+   await expect(rail).toHaveAttribute('data-status','starting');await expect(agent).toHaveAttribute('data-status','session-active');
+   const trail=rail.locator('.activity-trail');expect(await trail.evaluate(el=>getComputedStyle(el).animationName)).toBe('none');
+   await page.screenshot({path:evidence+'/native-policy-pending-'+provider+'.png'});
+   if(provider==='claude'){
+    process.kill(pid,'SIGURG');await expect(rail).toHaveAttribute('data-status','working');await expect(rail.getByRole('status')).toContainText('Responding — assistant text streaming');
+    const offsets=await trail.evaluate(async el=>{const animation=el.getAnimations()[0];if(!animation)return [0,0];animation.pause();animation.currentTime=0;await new Promise<void>(r=>requestAnimationFrame(()=>r()));const a=parseFloat(getComputedStyle(el).strokeDashoffset);animation.currentTime=700;await new Promise<void>(r=>requestAnimationFrame(()=>r()));return [a,parseFloat(getComputedStyle(el).strokeDashoffset)];});expect(Math.abs(offsets[1]-offsets[0])).toBeGreaterThan(20);await page.screenshot({path:evidence+'/native-display-claude-337.png'});
+   }
+   process.kill(pid,'SIGUSR2');await expect(rail).toHaveAttribute('data-status','response-observed');await expect(rail).toHaveAttribute('data-attention','true');await expect(rail.getByRole('status')).toContainText('Response received — check result');
    await expect(rail.getByRole('status')).not.toContainText('completed');
    await page.screenshot({path:evidence+'/native-response-'+provider+'.png'});
    await page.getByRole('button',{name:'Agent',exact:true}).click();await expect(rail).toHaveAttribute('data-attention','true');
    await page.getByRole('button',{name:'Open code review',exact:true}).click();await expect(rail).toHaveAttribute('data-attention','false');await page.getByRole('button',{name:'Agent',exact:true}).click();await expect(rail).toHaveAttribute('data-attention','false');
-   process.kill(pid,'SIGUSR1');await expect(rail).toHaveAttribute('data-status',provider==='codex'?'working':'session-active');
-   process.kill(pid,'SIGUSR2');await expect(rail).toHaveAttribute('data-status',provider==='codex'?'waiting':'session-active');
+   process.kill(pid,'SIGUSR1');await expect(rail).toHaveAttribute('data-status',provider==='codex'?'starting':'session-active');
+   process.kill(pid,'SIGUSR2');await expect(rail).toHaveAttribute('data-status',provider==='codex'?'response-observed':'session-active');
   }else{await expect.poll(()=>services.review.read(null,0).data).toContain('REQUEST=1');await expect(rail).toHaveAttribute('data-status','session-active');}
   expect(calls.length).toBe(count);expect(services.review.read(state.id,0).data).not.toContain('INPUT=');
   process.kill(pid,'SIGHUP');await expect(rail).toHaveAttribute('data-status','error');await expect(rail).toHaveAttribute('data-attention','true');await expect(agent).toHaveAttribute('data-status','session-active');expect(calls.length).toBe(count);
@@ -68,7 +74,7 @@ for(const provider of ['claude','codex','opencode'] as const)test(`native callba
   await page.getByRole('button',{name:'Open code review',exact:true}).click();
   await page.locator('rift-review-terminal').getByRole('button',{name:'Stop session',exact:true}).click();
   await page.locator('rift-review-terminal').getByRole('button',{name:'Start review session',exact:false}).click();
-  await expect(page.locator('rift-review-terminal .terminal-status')).toContainText('running');
+  await expect.poll(()=>services.review.read(null,0).state?.status).toBe('running');
   await expect.poll(()=>services.review.read(null,0).data).toContain('READY PID=');
   const fallback=services.review.read(null,0),fallbackPid=Number(/READY PID=(\d+)/.exec(fallback.data)![1]);
   expect(fallback.state!.id).not.toBe(state.id);const fallbackCount=calls.length;

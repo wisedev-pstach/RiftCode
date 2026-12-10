@@ -89,6 +89,15 @@ export class AiTerminalComponent implements AfterViewInit, OnDestroy {
     for(const link of sourceLinks(text.slice(-16384),this.paths(),this.root()))unique.set(`${link.path}:${link.line}:${link.column}`,link);
     this.reviewReferences.set([...unique.values()].slice(-8));
   }
+  /** Bounded public rendered-buffer snapshot only; never reads native output or sends input. */
+  previewTail():string {
+    const state=this.state();
+    if(!state||state.cwd!==this.root())return 'No session';
+    const buffer=this.terminal?.buffer.active;if(!buffer)return 'Visible terminal output unavailable';
+    const end=Math.min(buffer.length,buffer.baseY+buffer.cursorY+1),lines:string[]=[];
+    for(let y=Math.max(0,end-12);y<end;y++)lines.push((buffer.getLine(y)?.translateToString(true)??'').slice(0,240));
+    return lines.join('\n').trim()||'No visible terminal output yet';
+  }
   readonly available=!!window.rift?.terminalStart;
   private terminal?: Terminal; private fit=new FitAddon(); private observer?: ResizeObserver; private fitFrame?:number;
   private timer?: ReturnType<typeof setTimeout>; private cursor=0; private destroyed=false; private generation=0;

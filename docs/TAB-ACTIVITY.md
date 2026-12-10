@@ -4,17 +4,19 @@ A thin travelling outline indicates a supported activity observation. Attention 
 
 ## What the status means
 
-- **Starting session:** launch is pending.
+- **Starting session / open / unknown:** static outline; an open process never causes animation.
 - **Session active — turn activity unavailable:** the CLI process is alive, but no reliable turn observation is available. This is not a claim the model is working.
-- **Request submitted — policy/start pending:** a supported provider hook observed a request. Provider approval/policy may still prevent execution.
-- **Approval request / response stop observed:** check the tab. A stop hook can be blocked by another hook and does not prove a job is complete.
+- **Request submitted — policy/start pending:** static; a supported provider hook observed a request, but provider approval/policy may still prevent execution.
+- **Response received — check result:** static green check from a response-stop observation, distinct from amber approval waiting. A blockable stop hook does not prove task success. Unread attention clears only when its own tab is opened; the check remains visible.
 - **Session ended / Failed / Session stopped:** actual process-lifecycle state, not model acceptance criteria.
+
+Hover or focus the Agent/Review rail button for a mini preview of that retained terminal's visible output (at most 12 lines × 240 characters), with Pin, Close and Escape. It opens no additional PTY, sends no input and creates no native polling. No session is labelled explicitly. Context analysis has its own separate activity timeline; it is not this terminal preview.
 
 No completion is inferred from output silence, terminal text or bracketed-paste readiness. The current integration does **not** implement universal per-turn Done detection or verify that a requested job's tests passed.
 
 ## Supported observation contracts
 
-- **Claude Code 2.1.340, POSIX native executable:** launch-scoped additive hooks support the first request's observations. Later ambiguous submissions fall back to unknown because these hooks lack a documented turn ID.
+- **Claude Code 2.1.337 / 2.1.340, POSIX native executable:** launch-scoped additive hooks support the first request's observations. The exact released 2.1.337 `MessageDisplay` contract additionally reports assistant-text streaming: non-final segments animate with **Responding — assistant text streaming**; a final display segment stops animation without claiming the whole turn finished. This does not observe model thinking or tool execution. Later ambiguous submissions fall back to unknown. Other releases are not silently assumed compatible.
 - **Codex 0.175.0, POSIX native executable:** turn-ID-correlated repeated observations, subject to provider hook trust and managed policy. Existing notification settings are not overwritten. Blockable Stop remains an observation, not final completion.
 - **OpenCode, Windows, other releases, unavailable/untrusted runtime, or disabled/untrusted hooks:** ordinary lifecycle/unknown fallback. The CLI remains usable; Rift does not change permission policy or bypass provider trust to obtain a status.
 

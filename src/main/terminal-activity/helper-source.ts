@@ -12,6 +12,10 @@ function emit(raw){
   const sid=raw.session_id,event=raw.hook_event_name;
   if(typeof sid!=='string'||!/^[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}$/.test(sid)||!binding.events.includes(event))return;
   const entry={event,session:sid};
+  if(event==='MessageDisplay'){
+   if(typeof raw.turn_id!=='string'||!/^[a-zA-Z0-9_-]{1,128}$/.test(raw.turn_id)||typeof raw.message_id!=='string'||!/^[a-zA-Z0-9_-]{1,128}$/.test(raw.message_id)||!Number.isSafeInteger(raw.index)||raw.index<0||raw.index>1000000||typeof raw.final!=='boolean')return;
+   entry.displayTurn=raw.turn_id;entry.displayId=raw.message_id;entry.displayIndex=raw.index;entry.displayFinal=raw.final;
+  }
   if(binding.provider==='codex'&&event!=='SessionStart'){
    if(typeof raw.turn_id!=='string'||!/^[a-zA-Z0-9_-]{1,128}$/.test(raw.turn_id))return;
    entry.turn=raw.turn_id;

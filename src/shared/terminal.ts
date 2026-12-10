@@ -3,7 +3,7 @@ export type TerminalMode = 'review' | 'edit';
 export interface TerminalActivitySnapshot {
   revision:number; runId:string;
   status:'unknown'|'working'|'waiting'|'response-observed'|'cancelled'|'error';
-  reason:'observer-unavailable'|'request-submitted'|'approval-request-observed'|'provider-idle-observed'|'response-stop-observed'|'response-failure-observed'|'interrupted';
+  reason:'observer-unavailable'|'request-submitted'|'approval-request-observed'|'provider-idle-observed'|'response-stream-observed'|'response-stop-observed'|'response-failure-observed'|'interrupted';
 }
 export interface TerminalState {
   /** Informational native observations only; never permission or job-verification authority. */

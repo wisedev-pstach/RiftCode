@@ -44,13 +44,14 @@ function runtimePath(explicit?:string){
 /** Version equality is deliberate: only publicly verified contracts are enabled. No provider process here. */
 export async function prepareActivityLaunch(options:Options):Promise<PreparedTerminalLaunch>{
  const {provider,version,command,args,root,binding,resumeSessionId}=options;
- if((options.platform??process.platform)==='win32'||/\.(cmd|bat)$/i.test(command)||provider==='opencode'||!(provider==='claude'?version==='2.1.340':version==='0.175.0'))return {args};
+ if((options.platform??process.platform)==='win32'||/\.(cmd|bat)$/i.test(command)||provider==='opencode'||!(provider==='claude'?['2.1.337','2.1.340'].includes(version):version==='0.175.0'))return {args};
  const runtime=runtimePath(options.runtime);if(!runtime)return {args};
  let directory:string|undefined;
  try{
   directory=mkdtempSync(join(realpathSync(tmpdir()),'rift-activity-')); // mkdtemp is exclusive, mode 0700.
   const helper=join(directory,'observer.cjs'),bindingFile=join(directory,'binding.json'),settings=join(directory,'settings.json');
-  const events=provider==='claude'?claudeEvents:codexEvents;
+  // MessageDisplay exec-form contract verified in the exact official 2.1.337 native artifact.
+  const events=provider==='claude'?[...claudeEvents,...(version==='2.1.337'?['MessageDisplay']:[])]:codexEvents;
   const secret=randomBytes(32).toString('hex');
   writeFileSync(helper,helperSource,{flag:'wx',mode:0o600});
   writeFileSync(bindingFile,JSON.stringify({provider,root,id:binding.sessionId,generation:binding.generation,secret,events}),{flag:'wx',mode:0o600});
@@ -77,7 +78,7 @@ export async function prepareActivityLaunch(options:Options):Promise<PreparedTer
 
 class MailboxObserver implements ActivityObserver {
  private retired=false;private sequence=0;private revision=0;private conversation='';private turn='';private run=0;private ambiguous=false;
- private seenTurns=new Set<string>();private snapshot:TerminalActivitySnapshot={revision:0,runId:'',status:'unknown',reason:'observer-unavailable'};
+ private seenTurns=new Set<string>();private displayTurn='';private displayIndexes=new Map<string,number>();private snapshot:TerminalActivitySnapshot={revision:0,runId:'',status:'unknown',reason:'observer-unavailable'};
  constructor(private directory:string,private secret:string,private root:string,private binding:ActivityBinding,private provider:TerminalProvider,private resumed?:string){}
  private transition(status:TerminalActivitySnapshot['status'],reason:TerminalActivitySnapshot['reason']){
   this.snapshot={revision:++this.revision,runId:String(this.run),status,reason};
@@ -100,7 +101,7 @@ class MailboxObserver implements ActivityObserver {
   }catch{this.unavailable();}
   return {...this.snapshot};
  }
- private consume(e:{event:string;session:string;turn?:string;source?:string;notification?:string}){
+ private consume(e:{event:string;session:string;turn?:string;source?:string;notification?:string;displayTurn?:string;displayId?:string;displayIndex?:number;displayFinal?:boolean}){
   if(e.event==='SessionStart'){
    // Never guess the visible conversation from a working event. A private launch SessionStart owns it.
    if(this.resumed&&e.session!==this.resumed)return;
@@ -122,6 +123,18 @@ class MailboxObserver implements ActivityObserver {
   if(!this.turn||(this.provider==='codex'&&e.turn!==this.turn))return;
   if(this.snapshot.status==='cancelled'||this.snapshot.status==='error')return;
   switch(e.event){
+   case 'MessageDisplay':{
+    if(this.snapshot.status==='response-observed')return;
+    if(!e.displayTurn||!e.displayId||!Number.isSafeInteger(e.displayIndex)||typeof e.displayFinal!=='boolean')return;
+    if(this.displayTurn&&this.displayTurn!==e.displayTurn){this.unavailable();return;}
+    this.displayTurn=e.displayTurn;
+    const previous=this.displayIndexes.get(e.displayId)??-1;
+    if((e.displayIndex as number)<=previous)return;
+    if(e.displayIndex!==previous+1||this.displayIndexes.size>=256){this.unavailable();return;}
+    this.displayIndexes.set(e.displayId,e.displayIndex!);
+    // A completed display segment is not the end of the turn, nor proof a tool is executing.
+    this.transition(e.displayFinal?'unknown':'working',e.displayFinal?'observer-unavailable':'response-stream-observed');break;
+   }
    case 'PermissionRequest':this.transition('waiting','approval-request-observed');break;
    case 'Notification':this.transition('waiting',e.notification==='permission_prompt'?'approval-request-observed':'provider-idle-observed');break;
    case 'Stop':this.transition('response-observed','response-stop-observed');break;
