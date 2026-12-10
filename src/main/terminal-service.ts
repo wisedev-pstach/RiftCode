@@ -110,6 +110,7 @@ export class TerminalService {
       this.process = child;
       this.activity=activity;pending=undefined;
       this.state = {id: sessionId, provider, mode, cwd, status: 'running', ...(process.platform==='win32'?{windowsPty:terminalWindowsPty(process.platform,release())}:{})};
+      if(!Array.isArray(prepared))this.state.activity=activity?.poll()??prepared.activitySnapshot;
       this.output = ''; this.offset = 0;this.pasteReady=false;this.controlTail='';this.checkpoints.clear();
       const id = this.state.id;
       const briefs=new ReviewBriefStore(cwd);this.reviewBriefs=briefs;

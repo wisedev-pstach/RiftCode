@@ -38,7 +38,7 @@ test('future Claude denied/unknown hook policy with no callbacks stays static un
  try{
   assert.ok(launch.activity);
   for(let n=0;n<3;n++){
-   const activity=launch.activity.poll();assert.equal(activity.status,'unknown');assert.equal(activity.reason,'observer-unavailable');
+   const activity=launch.activity.poll();assert.equal(activity.status,'unknown');assert.equal(activity.reason,'waiting-hook');
    const tab=advanceTabActivity(emptyTabActivity(),{root:base.root,session:{id:base.binding.sessionId,cwd:base.root,provider:'claude',mode:'edit',status:'running',activity},visible:false});assert.equal(tab.status,'session-active');
   }
  }finally{launch.activity?.cleanup();}

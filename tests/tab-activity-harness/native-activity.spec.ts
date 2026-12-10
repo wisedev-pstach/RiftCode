@@ -11,6 +11,9 @@ import {parse} from 'smol-toml';
 import {createHash} from 'node:crypto';
 const evidence=process.env.RIFT_TAB_ACTIVITY_EVIDENCE_DIR??'test-results/tab-activity';
 const claudeVersion=process.env.RIFT_ACTIVITY_CLAUDE_VERSION??'2.1.337';
+// Run the test runner itself with real Electron in Node mode: no arbitrary
+// Electron executable is supplied to the production runtime selector.
+const electronRuntime=process.env.RIFT_ACTIVITY_ELECTRON_RUNTIME==='1';
 for(const provider of ['claude','codex','opencode'] as const)test(`native callback polling actual App ${provider}`,async({page})=>{
  const root=await mkdtemp(join(tmpdir(),'rift-activity-browser-')),fixture=join(root,'consumer.cjs');
  let serial=0,policyDenied=false;const directories:string[]=[];const calls:{kind:string;data?:string}[]=[];const errors:string[]=[];
@@ -25,9 +28,11 @@ for(const provider of ['claude','codex','opencode'] as const)test(`native callba
  process.on('SIGUSR2',()=>{emit('Stop');console.log('STOP='+turn);turn++;});
  process.on('SIGHUP',()=>process.exit(7));
  emit('SessionStart');console.log('READY PID='+process.pid);process.stdout.write('\\x1b[?2004h');`);
- const services=Object.fromEntries(['terminal','review'].map(slot=>[slot,new TerminalService(async()=>process.execPath,async()=>[],async(p,m,id,command,cwd,binding)=>{
+ const services=Object.fromEntries(['terminal','review'].map(slot=>[slot,new TerminalService(async()=>electronRuntime?'/usr/bin/env':process.execPath,async()=>[],async(p,m,id,command,cwd,binding)=>{
   const callbacks=join(root,'callbacks-'+(++serial)+'.json');
-  const launch=await prepareActivityLaunch({help:claudeActivityHelp,provider:p,version:p==='claude'?claudeVersion:p==='codex'?'0.175.0':'2.5.0',command,args:[fixture,callbacks],root:cwd,binding,runtime:process.execPath});
+  const args=electronRuntime?[...(process.env.LD_LIBRARY_PATH?['LD_LIBRARY_PATH='+process.env.LD_LIBRARY_PATH]:[]),'ELECTRON_RUN_AS_NODE=1',process.execPath,fixture,callbacks]:[fixture,callbacks];
+  const launch=await prepareActivityLaunch({help:claudeActivityHelp,provider:p,version:p==='claude'?claudeVersion:p==='codex'?'0.175.0':'2.5.0',command,args,root:cwd,binding,...(electronRuntime?{}:{runtime:process.execPath})});
+  if(electronRuntime&&p==='claude'){const settings=JSON.parse(readFileSync(launch.args.at(-1)!,'utf8'));expect(settings.hooks.SessionStart[0].hooks[0].command).toBe('/usr/bin/env');expect(settings.hooks.SessionStart[0].hooks[0].args).toContain(process.execPath);}
   const hooks:any={};if(launch.activity){directories.push(launch.directory!);if(p==='claude'){const c=JSON.parse(readFileSync(launch.args.at(-1)!,'utf8'));for(const [e,v] of Object.entries(c.hooks))hooks[e]=(v as any)[0].hooks[0];}else for(const arg of launch.args.filter(a=>a.startsWith('hooks.'))){const c=parse(arg) as any;const e=Object.keys(c.hooks)[0];hooks[e]={command:'/bin/sh',args:['-c',c.hooks[e][0].hooks[0].command]};}}
   await writeFile(callbacks,JSON.stringify({...hooks,policyDenied}));return launch;
  })])) as Record<string,TerminalService>;
@@ -52,6 +57,7 @@ for(const provider of ['claude','codex','opencode'] as const)test(`native callba
   const rail=page.locator('.review-mode-rail rift-tab-activity'),agent=page.locator('.conversation-rail rift-tab-activity');
   await expect(rail).toHaveAttribute('data-status','session-active');
   await expect.poll(()=>services.review.read(null,0).data).toContain('READY PID=');
+  if(provider!=='opencode')await expect(rail.getByRole('status')).toContainText('Provider callback received');
   const state=services.review.read(null,0).state!,pid=Number(/READY PID=(\d+)/.exec(services.review.read(null,0).data)![1]);
   const retained=await page.evaluate(()=>{const w=window as any;w.activityRetainedHosts=[document.querySelector('rift-ai-terminal'),document.querySelector('rift-review-terminal')];w.activityRetainedXterms=Array.from(document.querySelectorAll('.xterm'));return w.activityRetainedXterms.length;});expect(retained).toBe(2);
   const count=calls.length;process.kill(pid,'SIGUSR1');
@@ -75,6 +81,7 @@ for(const provider of ['claude','codex','opencode'] as const)test(`native callba
    await expect(rail).toHaveAttribute('data-status','response-observed');expect(services.review.read(null,0).state!.id).toBe(state.id);
    expect(await page.evaluate(()=>{const w=window as any;return w.activityRetainedHosts.every((el:Element,i:number)=>el===document.querySelector(i?'rift-review-terminal':'rift-ai-terminal'))&&w.activityRetainedXterms.every((el:Element,i:number)=>el===document.querySelectorAll('.xterm')[i]);})).toBe(true);
    process.kill(pid,'SIGUSR1');await expect(rail).toHaveAttribute('data-status',provider==='codex'?'starting':'session-active');
+   if(provider==='claude')await expect(rail.getByRole('status')).toContainText('Activity correlation lost');
    process.kill(pid,'SIGUSR2');await expect(rail).toHaveAttribute('data-status',provider==='codex'?'response-observed':'session-active');
   }else{await expect.poll(()=>services.review.read(null,0).data).toContain('REQUEST=1');await expect(rail).toHaveAttribute('data-status','session-active');}
   expect(calls.length).toBe(count);expect(services.review.read(state.id,0).data).not.toContain('INPUT=');
@@ -92,6 +99,7 @@ for(const provider of ['claude','codex','opencode'] as const)test(`native callba
   process.kill(fallbackPid,'SIGUSR1');await expect.poll(()=>services.review.read(null,0).data).toContain('REQUEST=1');
   process.kill(fallbackPid,'SIGUSR2');await expect.poll(()=>services.review.read(null,0).data).toContain('STOP=1');
   await expect(rail).toHaveAttribute('data-status','session-active');await expect(rail).toHaveAttribute('data-attention','false');
+  if(provider!=='opencode')await expect(rail.getByRole('status')).toContainText('Waiting for provider hook');
   expect(services.review.read(null,0).data).not.toContain('INPUT=');expect(calls.length).toBe(fallbackCount);
   // A native root replacement is not a renderer event injection. Retired callbacks cannot paint it.
   services.review.reset();await page.evaluate(()=>{const w=window as any;w.contextRepository={...w.contextRepository,root:'/different-root'};w.ng.getComponent(document.querySelector('rift-root')).repository.set(w.contextRepository);});

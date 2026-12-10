@@ -31,7 +31,7 @@ test('mailbox signed provenance rejects wrong nonce/root/slot/MAC and replay, wh
 });
 test('start missing/trust denied remains unknown; approval/idle are observations not success; StopFailure remains error',async()=>{
  const a=await setup();try{
-  a.emit('UserPromptSubmit');a.emit('Stop');assert.equal(a.launch.activity!.poll().status,'unknown');
+  a.emit('UserPromptSubmit');a.emit('Stop');const missing=a.launch.activity!.poll();assert.equal(missing.status,'unknown');assert.equal(missing.reason,'callback-received');
   a.emit('SessionStart');a.emit('UserPromptSubmit');assert.equal(a.launch.activity!.poll().status,'working');
   a.emit('PermissionRequest');assert.equal(a.launch.activity!.poll().status,'waiting');
   a.emit('Notification',{notification_type:'idle_prompt'});assert.equal(a.launch.activity!.poll().reason,'provider-idle-observed');
