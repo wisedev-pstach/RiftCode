@@ -203,17 +203,13 @@ test('subtle header analysis progress covers preparation and generation without 
  const terminals=await fixture(page,'ready');try{
   await page.getByRole('button',{name:'Project context',exact:true}).click();
   const panel=page.locator('rift-context-workspace'),semantic=panel.locator('rift-semantic-context');
-  await expect(semantic.getByRole('button',{name:'Refresh agent context',exact:true})).toBeVisible();
+  await expect(semantic.getByRole('button',{name:'Analyse',exact:true})).toBeVisible();
   await page.evaluate(()=>{const w=window as any,s=w.ng.getComponent(document.querySelector('rift-semantic-context'));w.semanticCalls=[];s.apiValue.set({...s.apiValue(),prepare:async()=>{w.semanticCalls.push('prepare');return new Promise(resolve=>w.prepareAnalysis=resolve);},generate:async()=>{w.semanticCalls.push('generate');return new Promise((resolve,reject)=>w.rejectAnalysis=reject);}});});
-  await semantic.getByRole('button',{name:'Refresh agent context',exact:true}).click();
-  await semantic.getByRole('button',{name:'Review exact scope',exact:true}).click();
+  await semantic.getByRole('button',{name:'Analyse',exact:true}).click();
   const status=panel.getByRole('status',{name:'Context analysis progress',exact:true});
   await expect(status).toHaveText('Preparing scope');
-  await expect(semantic.getByRole('button',{name:'Review exact scope',exact:true})).toBeDisabled();
+  await expect(semantic.getByRole('button',{name:'Analyse',exact:true})).toHaveCount(0);
   await page.evaluate(()=>{const w=window as any;w.prepareAnalysis({id:'synthetic-plan',label:'SYNTHETIC exact scope',provider:'claude',files:[],sources:[],backgroundBytes:0});});
-  await expect(status).toHaveCount(0);
-  const generate=semantic.getByRole('button',{name:'Generate preview',exact:true});await expect(generate).toBeDisabled();
-  await semantic.getByRole('checkbox',{name:'Approve code and all provided context sharing',exact:true}).check();await generate.click();
   await expect(status).toHaveText('Analysing context');
   expect(await status.evaluate(el=>{const b=el.getBoundingClientRect(),h=el.parentElement!.getBoundingClientRect();return b.top>=h.top&&b.bottom<=h.bottom&&b.right<=innerWidth;})).toBe(true);
   await page.screenshot({path:resolve(process.env.RIFT_HYDRATION_EVIDENCE_DIR??'test-results/hydration','analysis-progress-dark.png')});

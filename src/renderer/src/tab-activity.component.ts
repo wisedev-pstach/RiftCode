@@ -10,8 +10,8 @@ import {advanceTabActivity,emptyTabActivity,type TabActivityEvent} from './tab-a
  rect{x:1.5px;y:1.5px;width:calc(100% - 3px);height:calc(100% - 3px);stroke:var(--activity);stroke-width:1.5px;vector-effect:non-scaling-stroke}
  .activity-base{opacity:.3;stroke:var(--activity-base)}
  .activity-trail{stroke-dasharray:16 84;stroke-linecap:round;filter:drop-shadow(0 0 1px var(--activity));animation:none}
- :host([data-status="starting"]) .activity-trail,:host([data-status="working"]) .activity-trail{animation:tab-outline-orbit 2.8s linear infinite}
- :host([data-status="session-active"]) .activity-trail{stroke-dasharray:1 5;opacity:.55;filter:none}
+ /* Liveness gets the same gentle orbit, not a claim of observed turn progress. */
+ :host([data-status="starting"]) .activity-trail,:host([data-status="working"]) .activity-trail,:host([data-status="session-active"]) .activity-trail{animation:tab-outline-orbit 2.8s linear infinite}
  :host([data-status="completed"]),:host([data-status="ended"]){--activity:#75cba8;--activity-base:#75cba8}
  :host([data-status="waiting"]),:host([data-status="error"]),:host([data-status="cancelled"]),:host([data-status="stopped"]){--activity:#dfb36b;--activity-base:#dfb36b}
  :host([data-status="completed"]) .activity-trail,:host([data-status="ended"]) .activity-trail{stroke-dasharray:none;opacity:.8;filter:none}

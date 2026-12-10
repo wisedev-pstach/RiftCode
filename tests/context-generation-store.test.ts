@@ -23,3 +23,12 @@ test('private acceptance survives token rotation only for stable comparison; sta
  await fs.writeFile(join(data,'context-generation',entries[0]),'{"malicious":true}');await assert.rejects(store.read(scope,()=>{}),/Invalid/);
  await assert.rejects(GenerationStore.open(root,root,['x'],()=>{}),/outside/);await fs.rm(base,{recursive:true});
 });
+test('saved cited flows round-trip, legacy files remain readable and excessive steps fail',async()=>{
+ const base=await fs.mkdtemp('/opt/data/cache/scratch/generation-flows-');try{
+ const root=join(base,'repo'),data=join(base,'data');await fs.mkdir(root);await fs.mkdir(data);const store=await GenerationStore.open(data,root,['flows'],()=>{});
+ const step={text:'Return the transformed value.',evidence:[{path:'src/a.ts',line:1}],uncertainty:null};const file={path:'src/a.ts',role:'Model',what:step,purpose:step,placement:step,watchFor:step};
+ const legacy={...accepted,content:{purpose:step,priorities:[],files:[file]}};await store.write(legacy,()=>{});assert.equal((await store.read(scope,()=>{}))?.content.files[0].flows,undefined);
+ const current={...legacy,content:{...legacy.content,files:[{...file,flows:[step]}]}};await store.write(current,()=>{});assert.deepEqual((await store.read(scope,()=>{}))?.content.files[0].flows,[step]);
+ await assert.rejects(store.write({...current,content:{...current.content,files:[{...file,flows:Array(9).fill(step)}]}},()=>{}),/flows/);
+ }finally{await fs.rm(base,{recursive:true,force:true});}
+});

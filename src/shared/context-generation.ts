@@ -7,7 +7,7 @@ export const contextRoles=['Contract','Test','Service','UI / API','Model','Data'
 export type ContextRole=typeof contextRoles[number];
 export interface ContextEvidence {path?:string;line?:number;sourceId?:string}
 export interface ContextClaim {text:string;evidence:ContextEvidence[];uncertainty:string|null}
-export interface SemanticFile {path:string;role:ContextRole;what:ContextClaim;purpose:ContextClaim;placement:ContextClaim;watchFor:ContextClaim}
+export interface SemanticFile {path:string;role:ContextRole;what:ContextClaim;purpose:ContextClaim;placement:ContextClaim;watchFor:ContextClaim;/** Agent-authored, cited steps; absent on older saved context. */flows?:ContextClaim[]}
 export interface SemanticContext {purpose:ContextClaim;priorities:ContextClaim[];files:SemanticFile[]}
 export interface GenerationInventory {skippedFiles?:{path:string;reason:string}[];scope:ContextScope;fingerprint:string;label:string;files:{path:string;lines:number;bytes:number;provenance?:{revision:string|null;side:"preimage"|"end"|"working-tree"}}[];sources:{id:string;label:string;bytes:number}[];backgroundBytes:number}
 export interface GenerationSelection {scope:ContextScope;provider:GenerationProvider;model?:string;allSources?:true;sourceIds:string[];includeBackground:boolean}

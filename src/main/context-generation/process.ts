@@ -1,9 +1,10 @@
-import {mkdtemp,writeFile,rm} from 'node:fs/promises';
+import {mkdtemp,writeFile,rm,realpath,stat} from 'node:fs/promises';
 import {join,isAbsolute} from 'node:path';
 import type {GenerationProvider,GenerationState} from '../../shared/context-generation';
 import {providerCommand} from './provider-command';
 import {validGenerationModel} from '../../shared/context-generation';
-/** Exact documentation/source-reviewed releases. A version probe is not executable attestation. */
+/** Official CLI reference and settings schema: docs/AGENT-CONTEXT.md. Rechecked on explicit analysis only. */
+export const claudeRequiredFlags=['--safe-mode','--print','--permission-mode','--permission-prompts','--tools','--disallowedTools','--strict-mcp-config','--mcp-config','--settings','--setting-sources','--disable-slash-commands','--no-session-persistence','--output-format','--model'] as const;
 export const reviewedClaudeVersion='2.1.340';
 export const reviewedProviderVersions={claude:['2.1.339',reviewedClaudeVersion],codex:['0.175.0'],opencode:['2.5.0']} as const;
 export const providerBoundaries:GenerationState['providers']=(['claude','codex','opencode'] as const).map(id=>({id,available:true,reason:'Uses your existing CLI login for a new provider-managed read-only/plan session. Selected code and chosen fetched sources are sent to the provider and may incur account usage charges. CLI controls may permit additional repository reads/tools; this is not a strict bundle or OS sandbox. Trusted managed settings/hooks/plugins may still apply. CLI session/cache writes outside the checkout may occur. Approval requests fail; Rift never auto-approves writes or escalates.'}));
@@ -23,9 +24,22 @@ export async function runTextGeneration(options:TextGenerationOptions,input:stri
   const env:NodeJS.ProcessEnv={};
   for(const name of ['PATH','HOME','USERPROFILE','USER','LOGNAME','SHELL','LANG','LC_ALL','SystemRoot','WINDIR','PATHEXT','APPDATA','LOCALAPPDATA','TEMP','TMP','TMPDIR','XDG_CONFIG_HOME','XDG_DATA_HOME','XDG_CACHE_HOME','XDG_STATE_HOME','HTTPS_PROXY','HTTP_PROXY','ALL_PROXY','NO_PROXY','https_proxy','http_proxy','no_proxy','SSL_CERT_FILE','NODE_EXTRA_CA_CERTS','CODEX_HOME','CLAUDE_CONFIG_DIR','ANTHROPIC_BASE_URL','OPENAI_BASE_URL'])if(process.env[name]!==undefined)env[name]=process.env[name];
   const timeoutMs=Math.min(options.timeoutMs??120000,120000),deadline=Date.now()+timeoutMs;
-  const version=await providerCommand(options.executable,['--version'],{cwd,env,input:'',timeoutMs:Math.min(timeoutMs,5000),outputLimit:4096},signal);
-  const expected=options.provider==='claude'?reviewedProviderVersions.claude.map(v=>`${v} (Claude Code)`):options.provider==='codex'?reviewedProviderVersions.codex.map(v=>`codex-cli ${v}`):[...reviewedProviderVersions.opencode];
-  if(!expected.includes(version.trim()))throw Error(`Unsupported ${options.provider==='claude'?'Claude':options.provider} CLI version; reviewed release ${reviewedProviderVersions[options.provider].join(' or ')} is required. Nothing was sent to a model.`);
+  // Pin the native-selected target across no-input probes and the generation spawn.
+  const executable=await realpath(options.executable).catch(()=>{throw Error('Could not start context generator; check the native CLI executable');});
+  const identity=async()=>{const s=await stat(executable);return [s.dev,s.ino,s.size,s.mtimeMs,s.ctimeMs].join(':');};
+  const original=await identity();
+  const unchanged=async()=>{if(await realpath(options.executable)!==executable||await identity()!==original)throw Error('Context CLI executable changed; retry analysis. Nothing was sent.');};
+  const version=await providerCommand(executable,['--version'],{cwd,env,input:'',timeoutMs:Math.min(timeoutMs,5000),outputLimit:4096},signal);await unchanged();
+  if(options.provider==='claude'){
+   const detected=version.trim();
+   if(!/^\d+\.\d+\.\d+ \(Claude Code\)$/.test(detected))throw Error('Unsupported Claude CLI version identity. Nothing was sent to a model.');
+   const help=await providerCommand(executable,['--help'],{cwd,env,input:'',timeoutMs:Math.min(5000,Math.max(1,deadline-Date.now())),outputLimit:64000},signal);await unchanged();
+   const missing=claudeRequiredFlags.filter(flag=>!new RegExp(`(?:^|[\\s,])${flag}(?=[\\s,=<]|$)`,'m').test(help));
+   if(missing.length)throw Error(`Claude ${detected}: required analysis capabilities missing: ${missing.join(', ')}. Check this CLI installation's help and permissions; no code was sent.`);
+  }else{
+   const expected=options.provider==='codex'?reviewedProviderVersions.codex.map(v=>`codex-cli ${v}`):[...reviewedProviderVersions.opencode];
+   if(!expected.includes(version.trim()))throw Error(`Unsupported ${options.provider} CLI version; reviewed release ${reviewedProviderVersions[options.provider].join(' or ')} is required. Nothing was sent to a model.`);
+  }
   const remaining=deadline-Date.now();if(remaining<=0)throw Error('Generation timed out');
   let args:string[];
   if(options.provider==='claude'){
@@ -42,7 +56,8 @@ export async function runTextGeneration(options:TextGenerationOptions,input:stri
    args=['run','--standalone','--agent','plan','--format','json'];
   }
   if(options.model)args.splice(options.provider==='claude'?0:1,0,'--model',options.model);
-  const stdout=await providerCommand(options.executable,args,{cwd,env,input,timeoutMs:remaining,outputLimit:180000},signal);
+  await unchanged();
+  const stdout=await providerCommand(executable,args,{cwd,env,input,timeoutMs:remaining,outputLimit:180000},signal);
   return decodeProviderOutput(options.provider,stdout);
  }finally{await rm(root,{recursive:true,force:true});}
 }

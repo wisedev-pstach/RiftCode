@@ -16,7 +16,7 @@ export async function providerCommand(command:string,args:string[],options:{cwd:
   child.stdin!.on('error',()=>{});
   child.once('error',()=>finish(Error('Could not start context generator; check the native CLI executable')));
   // exit, unlike close, cannot be held hostage by inherited descendant pipes.
-  child.once('exit',code=>{if(code!==0)finish(Error('Context generator failed; last accepted context unchanged'));else void owned.close().then(()=>finish());});
+  child.once('exit',code=>{if(code!==0)finish(Error(/not logged in|authentication|login required|please log in|invalid api key|unauthorized/i.test(diagnostic)?'CLI sign-in is required. Open this provider in a terminal, sign in, then retry Analyse. Rift does not read your credentials.':'Context generator failed. Check this provider CLI installation and account access, then retry Analyse; last saved context is unchanged'));else void owned.close().then(()=>finish());});
   child.stdin!.end(options.input);
  });}finally{await owned.close();}
 }
