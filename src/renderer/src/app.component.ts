@@ -2369,6 +2369,19 @@ export class AppComponent implements OnInit, OnDestroy {
     this.generatedState={scope:accepted.scope,accepted,outdated:this.generatedState?.outdated??true,providers:this.generatedState?.providers??[]};
     this.generatedHydration.set({key:this.contextRepositoryKey(),status:'ready'});
   }
+  async retryGeneratedContext():Promise<void> {
+    if(!this.nativeGenerationApi || this.generatedHydration().status!=='error')return;
+    const epoch=++this.generatedEpoch,key=this.contextRepositoryKey();
+    this.generatedLoad=null;this.generatedState=null;this.generatedContext.set(null);this.generatedScope=null;
+    this.generatedHydration.set({key,status:'pending'});
+    try {
+      const scope=await this.discoverGeneratedScope(epoch,key);
+      if(epoch!==this.generatedEpoch||key!==this.contextRepositoryKey())return;
+      await this.loadGeneratedContext(scope);
+    } catch {
+      if(epoch===this.generatedEpoch&&key===this.contextRepositoryKey())this.generatedHydration.set({key,status:'error'});
+    }
+  }
   continueWithoutGeneratedContext():void {
     // Explicit recovery ends the lifetime of every pending discovery/load/write reply.
     this.generatedEpoch++;this.generatedLoad=null;this.generatedState=null;this.generatedContext.set(null);

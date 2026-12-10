@@ -76,6 +76,26 @@
        </div>
       <div class="app-actions">
 
+        @if (!generatedContextReady() || !remoteContextReady()) {
+          <div class="context-readiness" role="status" aria-label="Saved agent context readiness" aria-live="polite">
+            <button class="context-status-button" popovertarget="context-readiness-details" aria-label="Context status" [title]="generatedHydration().status === 'error' ? 'Saved context needs attention' : !generatedContextReady() ? 'Loading saved context' : 'Fetched context needs attention'">
+              @if (!generatedContextReady() && generatedHydration().status !== 'error') { <span class="context-progress-mark" aria-hidden="true"></span><span class="visually-hidden">Loading saved context</span> }
+              @else { <span class="context-warning-mark" aria-hidden="true">!</span><span>Check context</span> }
+            </button>
+            <div id="context-readiness-details" class="context-readiness-details" popover>
+              @if (!generatedContextReady()) {
+                <strong>{{ generatedHydration().status === 'error' ? 'Saved context could not be loaded' : 'Loading saved context' }}</strong>
+                <p>Context-bearing requests stay paused so saved context is not omitted. Nothing sent.</p>
+                @if (generatedHydration().status === 'error') { <button (click)="retryGeneratedContext()">Retry saved context</button> }
+                <button (click)="continueWithoutGeneratedContext()">Continue without saved agent context</button>
+              }
+              @if (!remoteContextReady()) {
+                <p>Saved fetched sources are not ready. Requests remain paused until you resolve their inclusion.</p>
+                <button (click)="openContextWorkspace()">Resolve fetched context</button>
+              }
+            </div>
+          </div>
+        }
         <button class="project-context-button" (click)="openContextWorkspace()" title="Project context and knowledge" aria-label="Project context"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h6l2 2h10v12H3Z"/></svg><span>Context</span>@if (contextItemCount()) { <small>{{ contextItemCount() }}</small> }</button>
       </div>
     </header>
@@ -257,8 +277,6 @@
         ></button>
       </aside>
 
-      @if(!generatedContextReady()){<div role="status" aria-label="Saved agent context readiness" style="position:absolute;z-index:9;top:120px;left:290px;right:70px;padding:12px;background:var(--ws-surface);color:var(--ws-text);border:1px solid var(--ws-line)">@if(generatedHydration().status==='error'){Saved agent context is unavailable.}@else{Loading saved agent context…} Context-bearing submissions are paused. Nothing sent. <button (click)="continueWithoutGeneratedContext()">Continue without saved agent context</button></div>}
-      @if(!remoteContextReady() && terminalOpen() && reviewWorkbenchOpen() && !contextPanelOpen()){<div role="status" aria-label="Fetched context readiness" style="position:absolute;z-index:8;top:80px;left:290px;right:70px;padding:12px;background:var(--ws-surface);color:var(--ws-text);border:1px solid var(--ws-line)">Saved fetched sources are not ready. Review requests are paused to avoid omitting previously included content. <button (click)="openContextWorkspace()">Resolve fetched context</button></div>}
       <rift-ai-terminal (switchDock)="prepareTerminalReview()" [docked]="terminalDocked()" (dock)="dockTerminal()" (closeDock)="closeTerminalDock()" #aiTerminal [attr.inert]="contextPanelOpen() && contextPanelMode()==='full' ? '' : null" [class.context-obscured]="contextPanelOpen() && contextPanelMode()==='full'" [hidden]="!terminalOpen() || reviewWorkbenchOpen()" [root]="repository()!.root" [paths]="terminalSourcePaths()" [dark]="darkTheme()" [noteCount]="notes().length" [selectedNoteCount]="selectedNotes().length" [hasSelection]="selectedLineCount() > 0" (review)="prepareTerminalReview()" (notes)="reviewSidebarOpen.set(!reviewSidebarOpen())" (back)="showDiff()" (copyNotes)="copyNotes()" (insertNotes)="insertTerminalNotes()" (insertSelection)="insertTerminalSelection()" (navigate)="navigateTerminalSource($event)" (checkpointReset)="resetPromptReview()" (checkpointReview)="openPromptReview($event)" (readyChange)="terminalReady.set($event)" />
       @if(reviewVisited()) {<rift-review-terminal #reviewTerminal [prepareReviewContext]="prepareTerminalReviewContext" [attr.inert]="!remoteContextReady() || (contextPanelOpen() && contextPanelMode()==='full') ? '' : null" [class.context-obscured]="contextPanelOpen() && contextPanelMode()==='full'" [hidden]="!terminalOpen() || !reviewWorkbenchOpen()" [reviewContext]="terminalReviewContext()" [root]="repository()!.root" [paths]="terminalSourcePaths()" [dark]="darkTheme()" [noteCount]="notes().length" [selectedNoteCount]="selectedNotes().length" [hasSelection]="selectedLineCount() > 0" (notes)="reviewSidebarOpen.set(!reviewSidebarOpen())" (back)="showDiff()" (copyNotes)="copyNotes()" (insertNotes)="insertTerminalNotes()" (insertSelection)="insertTerminalSelection()" (navigate)="navigateTerminalSource($event, 'review')" />}
       @if (agentDockVisible()) {
