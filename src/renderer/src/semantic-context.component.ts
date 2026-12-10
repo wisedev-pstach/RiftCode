@@ -14,11 +14,22 @@ export class SemanticContextComponent implements OnDestroy {
  @Input() set view(value:'briefing'|'file'){this.viewValue.set(value);}get view(){return this.viewValue();}readonly viewValue=signal<'briefing'|'file'>('briefing');
  @Input() set selectedPath(value:string|null){this.pathValue.set(value);}get selectedPath(){return this.pathValue();}readonly pathValue=signal<string|null>(null);
  readonly autoFiles=signal(true);readonly hasBriefing=computed(()=>!!this.state()?.accepted?.markdown);readonly briefingHtml=computed(()=>renderBriefingMarkdown(this.displayed()?.markdown??''));
+ readonly settingsOpen=signal(false);readonly checkingCache=signal(false);readonly cacheStale=signal(false);
  private intent=0;private pendingPurpose:'briefing'|'file'|null=null;
- private async fileIntent(){const intent=++this.intent;const active=this.activeValue(),view=this.viewValue(),path=this.pathValue(),enabled=this.autoFiles(),ready=this.hasBriefing();this.provider();this.model();const api=this.apiValue(),scope=this.scopeValue();
+ private async fileIntent(){const intent=++this.intent;this.checkingCache.set(false);this.cacheStale.set(false);const active=this.activeValue(),view=this.viewValue(),path=this.pathValue(),enabled=this.autoFiles(),ready=this.hasBriefing();this.provider();this.model();const api=this.apiValue(),scope=this.scopeValue();
   const pending=this.pendingPurpose==='file'?this.pending:null;if(this.pendingPurpose==='file')this.invalidate();
   if(pending)await api?.cancel({requestId:pending}).catch(()=>{});
   if(intent!==this.intent||this.disposed||!active||view!=='file'||!path||!enabled||!ready||!api||!scope)return;
+  const cached=this.state()?.accepted;
+  if(cached?.content.files.some(f=>f.path===path)&&cached.provider===this.provider()&&(cached.selection.model??'')===this.model()&&cached.scope.repositoryToken===scope.repositoryToken&&cached.scope.comparisonToken===scope.comparisonToken){
+   this.checkingCache.set(true);this.cacheStale.set(false);
+   try{const plan=await api.prepare({scope,purpose:'file',targetFile:path,provider:this.provider(),...(this.model()?{model:this.model()}:{}),allSources:true,sourceIds:[],includeBackground:true});
+    if(intent!==this.intent||this.disposed)return;
+    const stale=plan.fingerprint!==cached.fingerprint;this.cacheStale.set(stale);this.state.update(s=>s?.accepted?.id===cached.id?{...s,outdated:stale}:s);
+   }catch{if(intent===this.intent&&!this.disposed)this.cacheStale.set(true);}
+   finally{if(intent===this.intent&&!this.disposed)this.checkingCache.set(false);}
+   return;
+  }
   await this.analyse('file');
  }
  toggleAuto(){this.autoFiles.update(v=>!v);}
@@ -58,7 +69,7 @@ export class SemanticContextComponent implements OnDestroy {
   const api=this.apiValue(),scope=this.scopeValue();if(!api||!scope||this.preparing()||this.busy())return;
   if(this.model()&&!validGenerationModel(this.model())){this.error.set('Enter a model ID or alias, or leave blank for the CLI default.');return;}
   if(purpose==='file'&&(!this.activeValue()||this.view!=='file'||!this.selectedPath))return;
-  this.pendingPurpose=purpose;const targetFile=this.selectedPath;const epoch=this.epoch;this.acceptedRevision++;this.startProgress();this.preparing.set(true);this.error.set('');
+  ++this.intent;this.checkingCache.set(false);this.cacheStale.set(false);this.pendingPurpose=purpose;const targetFile=this.selectedPath;const epoch=this.epoch;this.acceptedRevision++;this.startProgress();this.preparing.set(true);this.error.set('');
   try{
    try{localStorage.setItem('rift:context-analysis-selection',JSON.stringify({provider:this.provider(),model:this.model()}));}catch{}
    const plan=await api.prepare({scope,purpose,...(purpose==='file'?{targetFile:targetFile!}:{}),provider:this.provider(),...(this.model()?{model:this.model()}:{}),allSources:true,sourceIds:[],includeBackground:true});
@@ -69,7 +80,7 @@ export class SemanticContextComponent implements OnDestroy {
    if(epoch!==this.epoch)return;this.nativeProgress.update(p=>p?{...p,phase:'checking'}:p);
    // Analyse authorizes local persistence, never future prompt inclusion.
    const accepted=await api.accept({scope,previewId:result.id});
-   if(epoch!==this.epoch)return;this.acceptedRevision++;this.preview.set(null);this.state.update(s=>({scope,accepted,outdated:false,providers:s?.providers??[]}));this.acceptedChange.emit(accepted);if(api.progress){try{const final=await api.progress({scope,requestId:id});if(epoch!==this.epoch)return;this.nativeProgress.set(final);}catch{}}this.resultReady.set(true);
+   if(epoch!==this.epoch)return;this.acceptedRevision++;this.preview.set(null);this.state.update(s=>({scope,accepted,outdated:false,providers:s?.providers??[]}));this.acceptedChange.emit(accepted);if(api.progress){try{const final=await api.progress({scope,requestId:id});if(epoch!==this.epoch)return;this.nativeProgress.set(final);}catch{}}this.settingsOpen.set(false);this.resultReady.set(true);
   }catch(e){if(epoch===this.epoch){this.stopped.set(true);const message=e instanceof Error?e.message:'Analysis failed. Check your CLI login and retry.';this.error.set(message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/,'').slice(0,700));}}
   finally{if(epoch===this.epoch){this.pendingPurpose=null;this.stopProgress();this.stopPolling();if(this.pending)void api.cancel({requestId:this.pending}).catch(()=>{});this.pending=null;this.busy.set(false);this.preparing.set(false);}}
  }

@@ -8,7 +8,7 @@ export const claudeRequiredFlags=['--safe-mode','--print','--permission-mode','-
 export const reviewedClaudeVersion='2.1.340';
 export const reviewedProviderVersions={claude:['2.1.339',reviewedClaudeVersion],codex:['0.175.0'],opencode:['2.5.0']} as const;
 export const providerBoundaries:GenerationState['providers']=(['claude','codex','opencode'] as const).map(id=>({id,available:true,reason:'Uses your existing CLI login for a new provider-managed read-only/plan session. Selected code and chosen fetched sources are sent to the provider and may incur account usage charges. CLI controls may permit additional repository reads/tools; this is not a strict bundle or OS sandbox. Trusted managed settings/hooks/plugins may still apply. CLI session/cache writes outside the checkout may occur. Approval requests fail; Rift never auto-approves writes or escalates.'}));
-export interface TextGenerationOptions {provider:GenerationProvider;model?:string;executable:string;scratch:string;root?:string;/** Main-only marker for an owned non-Git captured comparison cwd. Never renderer configuration. */privateComparisonRoot?:true;/** Legacy call compatibility only; never required or read. */apiKey?:string;timeoutMs?:number;onActivity?:(event:import('../../shared/context-generation').GenerationActivity)=>void}
+export interface TextGenerationOptions {/** Main-owned closed output contract, not renderer input. */jsonSchema?:Record<string,unknown>;provider:GenerationProvider;model?:string;executable:string;scratch:string;root?:string;/** Main-only marker for an owned non-Git captured comparison cwd. Never renderer configuration. */privateComparisonRoot?:true;/** Legacy call compatibility only; never required or read. */apiKey?:string;timeoutMs?:number;onActivity?:(event:import('../../shared/context-generation').GenerationActivity)=>void}
 
 /** CLI owns its ordinary authentication lookup; Rift never opens/copies credential caches. */
 export async function runTextGeneration(options:TextGenerationOptions,input:string,signal:AbortSignal):Promise<string>{
@@ -35,7 +35,7 @@ export async function runTextGeneration(options:TextGenerationOptions,input:stri
    const detected=version.trim();
    if(!/^\d+\.\d+\.\d+ \(Claude Code\)$/.test(detected))throw Error('Unsupported Claude CLI version identity. Nothing was sent to a model.');
    const help=await providerCommand(executable,['--help'],{cwd,env,input:'',timeoutMs:5000,phase:'CLI capability check',outputLimit:64000},signal);await unchanged();
-   const missing=claudeRequiredFlags.filter(flag=>!new RegExp(`(?:^|[\\s,])${flag}(?=[\\s,=<]|$)`,'m').test(help));
+   const missing=[...claudeRequiredFlags,...(options.jsonSchema?['--json-schema']:[])].filter(flag=>!new RegExp(`(?:^|[\\s,])${flag}(?=[\\s,=<]|$)`,'m').test(help));
    if(missing.length)throw Error(`Claude ${detected}: required analysis capabilities missing: ${missing.join(', ')}. Check this CLI installation's help and permissions; no code was sent.`);
   }else{
    const expected=options.provider==='codex'?reviewedProviderVersions.codex.map(v=>`codex-cli ${v}`):[...reviewedProviderVersions.opencode];
@@ -56,19 +56,20 @@ export async function runTextGeneration(options:TextGenerationOptions,input:stri
    env.OPENCODE_CONFIG_CONTENT=JSON.stringify({permissions:[{action:'*',resource:'*',effect:'deny'},...['read','glob','grep','list'].map(action=>({action,resource:'*',effect:'allow'})),{action:'edit',resource:'*',effect:'deny'}],policies:['mcp.use','skill.use','plugin.use','integration.connect','websearch.use'].map(action=>({action,resource:'*',effect:'deny'})),snapshots:false,warming:false});
    args=['run','--standalone','--agent','plan','--format','json'];
   }
+  if(options.provider==='claude'&&options.jsonSchema)args.push('--json-schema',JSON.stringify(options.jsonSchema));
   if(options.model)args.splice(options.provider==='claude'?0:1,0,'--model',options.model);
   await unchanged();
   options.onActivity?.('sending');
   const stdout=await providerCommand(executable,args,{cwd,env,input,timeoutMs,phase:'provider response',onStarted:()=>options.onActivity?.('waiting'),outputLimit:180000},signal);
   options.onActivity?.('validating');
-  return decodeProviderOutput(options.provider,stdout);
+  return decodeProviderOutput(options.provider,stdout,!!options.jsonSchema);
  }finally{await rm(root,{recursive:true,force:true});}
 }
 
-function decodeProviderOutput(provider:GenerationProvider,stdout:string):string{
+function decodeProviderOutput(provider:GenerationProvider,stdout:string,structured=false):string{
  if(provider==='claude'){
   const r=JSON.parse(stdout);if(r?.permission_denials?.length)throw Error('Context generation requires approval; action needed in the provider CLI. Nothing was accepted.');
-  if(r?.type!=='result'||r.subtype!=='success'||r.is_error===true||typeof r.result!=='string')throw Error('Invalid generator result');return r.result;
+  if(r?.type!=='result'||r.subtype!=='success'||r.is_error===true||!structured&&typeof r.result!=='string')throw Error('Invalid generator result');if(structured){if(!r.structured_output||typeof r.structured_output!=='object'||Array.isArray(r.structured_output))throw Error('Claude did not return the requested structured file explanation. Retry this file; last saved context is unchanged.');return JSON.stringify(r.structured_output);}return r.result;
  }
  const events=stdout.trim().split(/\r?\n/).map(line=>JSON.parse(line));
  if(events.some(e=>e.type==='error'||e.type==='turn.failed'||e.type==='permission.asked'||e.error||e.item?.type==='error'||e.part?.error||e.part?.state?.status==='error'))throw Error('Context generator failed or requires approval; action needed in the provider CLI. Nothing was accepted.');
