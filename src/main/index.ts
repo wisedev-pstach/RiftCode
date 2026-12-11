@@ -1,4 +1,4 @@
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, net, shell } from "electron";
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, net, safeStorage, shell } from "electron";
 import { execFile, spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, statSync, watch, type FSWatcher } from "node:fs";
@@ -7,18 +7,41 @@ import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { promisify } from "node:util";
 import { delimiter, dirname, join, resolve, sep } from "node:path";
-import { listRepositoryFiles, loadFilePatch, loadRepository, readRepositoryViewFile, safeRepositoryFile, searchRepository } from "./git";
+import { listRepositoryFiles, loadFilePatch, loadRepository, readRepositoryViewFile, safeRepositoryFile, searchRepository, withoutIgnoredPaths } from "./git";
 import type { IpcMainInvokeEvent } from "electron";
 import type { AgentConversationHistory, AgentConversationMessage, AgentId, AgentMode, AgentOption, AgentRunResult, AgentSession, AgentStreamEvent, AgentToolEvent, GitHubAuthStatus, GitHubIssueResult, RepositorySnapshot, UpdateStatus } from "../shared/contracts";
 import versionManifest from "../../version.json";
 import { TerminalWorkspace } from './terminal-workspace';
 import { terminalLaunch, terminalEnvironment } from './terminal-service';
+import {ReviewChatService} from './review-chat/service';
+import {prepareActivityLaunch} from './terminal-activity';
 import type { TerminalProvider } from '../shared/terminal';
 import { assertTerminalProvider, providerArgs, openCodeInteractiveArgs } from '../shared/terminal';
 import { listTerminalSessions, listOpenCodeSessions } from './terminal-sessions';
 import { previewUserData } from './preview';
+import { installLogging, logInfo } from './logging';
+import { createModificationFilter, type ModificationFilter } from './repository-watch';
+import { ContextManager, type ContextBinding } from './context-manager';
+import { createContextService } from './context/service';
+import { registerContextWorkspaceIpc } from './context-ipc';
+import { RemoteContextManager } from './remote-context/manager';
+import { createRemoteContextService, remoteDriverIsCurrent } from './remote-context/service';
+import { createRemoteDriver } from './remote-context/driver';
+import { registerRemoteContextIpc } from './remote-context/ipc';
+import {registerGitWorkspaceIpc} from './git-workspace/ipc';
+import {createDevOpsService} from './devops/service';
+import {runGit} from './git-workspace/process';
+import {createGitWorkspaceService, type GitBinding} from './git-workspace/service';
+import type {GitWorkspaceApi} from '../shared/git-workspace';
+import {GenerationManager} from './context-generation/manager';
+import {createNativeGenerationService} from './context-generation/native';
+import {parseSavedGenerationContext,manualGenerationSources} from './context-generation/manual-evidence';
+import {createProviderManagedAdapter} from './context-generation/provider-adapter';
+import {registerGenerationHandlers} from './context-generation/bridge';
+import type { ContextProvider, RemoteConnection } from '../shared/remote-context';
 const previewDirectory = previewUserData(process.argv, app.getPath('appData'));
 if (previewDirectory) { mkdirSync(previewDirectory, {recursive:true}); app.setPath('userData',previewDirectory); app.setName('Rift Preview'); }
+installLogging(join(app.getPath('userData'), 'logs'));
 async function resolveTerminalCommand(provider:TerminalProvider):Promise<string|null> {
   await shellPathReady;
   try {
@@ -40,12 +63,23 @@ async function providerSessions(root:string,provider:TerminalProvider):Promise<A
     return terminalMetadataCommand(command,['session','list','--format','json'],root);
   });
 }
-const terminals = new TerminalWorkspace(resolveTerminalCommand,providerSessions,async(provider,mode,id,command,root)=>{
-  if(provider!=='opencode')return providerArgs(provider,mode,id);
-  return openCodeInteractiveArgs(mode,id,await terminalMetadataCommand(command,['--help'],root));
+const terminals = new TerminalWorkspace(resolveTerminalCommand,providerSessions,async(provider,mode,id,command,root,binding)=>{
+  if(provider==='opencode')return openCodeInteractiveArgs(mode,id,await terminalMetadataCommand(command,['--help'],root));
+  const args=providerArgs(provider,mode,id);
+  // Optional observation only at explicit Start; never probe accounts/models, edit user config or auto-trust hooks.
+  if(/\.(cmd|bat)$/i.test(command))return args;
+  try{
+    // Claude advertises additive settings input in bounded --help; do not gate updates
+    // on a version. Help is not a hook-schema validator: callbacks remain best-effort.
+    const text=await terminalMetadataCommand(command,[provider==='claude'?'--help':'--version'],root);
+    const version=provider==='claude'?'':text.match(/(?:^|\s)(\d+\.\d+\.\d+)(?:\s|$)/)?.[1]??'';
+    return await prepareActivityLaunch({provider,version,help:provider==='claude'?text:undefined,command,args,root,binding,resumeSessionId:id});
+  }catch{return args;}
 });
 
 const terminal=terminals.terminal;
+const reviewChat=new ReviewChatService({resolveCommand:resolveTerminalCommand,sessions:providerSessions,environment:()=>({...terminalEnvironment(),NO_COLOR:'1'}),help:(command,root)=>terminalMetadataCommand(command,['--help'],root)});
+const resetSessions=()=>{terminals.reset();reviewChat.reset();};
 
 function agentSessionTitle(prompt: string): string {
   const line = prompt.split(/\r?\n/).map((part) => part.trim()).find((part) => part && !part.startsWith("#"));
@@ -66,12 +100,143 @@ let snapshot: RepositorySnapshot | null = null;
 let watcher: FSWatcher | null = null;
 let watchedRoot: string | null = null;
 let refreshTimer: NodeJS.Timeout | null = null;
-const changedRepositoryPaths = new Set<string>();
+/** Watcher paths waiting to be reported; true when the entry was created, deleted or replaced. */
+const changedRepositoryPaths = new Map<string, boolean>();
 let activeComparisonId = "auto";
 let activeTargetBranch = "auto";
 let repositoryLoadQueue = Promise.resolve();
 let repositoryGeneration = 0;
 let currentRepositoryPath: string | null = null;
+let contextManager: ContextManager | null = null;
+let contextGenerationManager: GenerationManager | null = null;
+let contextRemoteManager: RemoteContextManager | null = null;
+let contextRootPending: number | null = null;
+let contextComparisonGeneration = 0;
+let contextSnapshotGeneration = 0;
+let contextRendererGeneration = 0;
+let contextFrame: unknown = null;
+let contextFrameGeneration = 0;
+let contextQuitting = false;
+let contextQuitReady = false;
+let contextQuitPending: Promise<void> | null = null;
+let contextRefreshQueued: {key: string; load: Promise<RepositorySnapshot>} | null = null;
+/** Set when the watcher reports a working-tree, index or HEAD change; consumed by the next reload. */
+let contextTreeDirty = true;
+/** Separates real edits from Windows last-access notifications; see repository-watch.ts. */
+let contextWatchFilter: ModificationFilter | null = null;
+
+function contextEpoch(): string {
+  const frame = mainWindow?.webContents.mainFrame;
+  if (frame !== contextFrame) { contextFrame = frame; contextFrameGeneration++; }
+  return JSON.stringify([repositoryGeneration, contextComparisonGeneration, contextRendererGeneration, contextFrameGeneration,
+    currentRepositoryPath, activeComparisonId, activeTargetBranch, snapshot?.root,
+    snapshot?.comparisonId, snapshot?.targetBranch, snapshot?.startRevision,
+    snapshot?.endRevision, snapshot?.updatedAt, contextSnapshotGeneration, contextQuitting]);
+}
+
+function contextBinding(): ContextBinding | null {
+  if (contextQuitting || contextRootPending !== null || !mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()
+    || !snapshot || snapshot.root !== currentRepositoryPath
+    || snapshot.comparisonId !== activeComparisonId || (snapshot.targetBranch ?? 'auto') !== activeTargetBranch) return null;
+  const epoch = contextEpoch();
+  return {key: JSON.stringify([snapshot.root, repositoryGeneration, contextRendererGeneration, contextFrameGeneration]), epoch, snapshot};
+}
+
+function getContextManager(): ContextManager {
+  contextManager ??= new ContextManager({userData: app.getPath('userData'), getBinding: contextBinding,
+    create: createContextService, chooseReference: chooseContextReference});
+  return contextManager;
+}
+
+function getRemoteContextManager(): RemoteContextManager {
+  contextRemoteManager ??= new RemoteContextManager({userData: app.getPath('userData'), getBinding: contextBinding,
+    create: async options => {
+      const driver = await createRemoteDriver({userData: options.userData, isCurrent: () => remoteDriverIsCurrent(options.isCurrent!),
+        chooseConfigFile: chooseRemoteConfig, confirmStart: confirmRemoteStart, openAuthorization: openRemoteAuthorization,
+        secretBox: {available: () => {try {return safeStorage.isEncryptionAvailable() && (process.platform !== 'linux' || ['gnome_libsecret','kwallet','kwallet5','kwallet6'].includes(safeStorage.getSelectedStorageBackend()));} catch {return false;}}, encrypt: value => safeStorage.encryptString(value), decrypt: value => safeStorage.decryptString(value)}});
+      options.ownCleanup(() => driver.dispose());
+      return createRemoteContextService({...options, driver});
+    }});
+  return contextRemoteManager;
+}
+
+async function chooseRemoteConfig(provider: ContextProvider): Promise<string | null> {
+  if (!remoteDriverIsCurrent(() => true)) throw new Error('Context workspace changed before native action.');
+  const window = mainWindow;
+  if (!window || !contextBinding()) throw new Error('Context workspace is unavailable.');
+  const frame = window.webContents.mainFrame, epoch = contextEpoch();
+  const result = await dialog.showOpenDialog(window, {title: `Import ${provider} MCP configuration (no startup)`, properties: ['openFile']});
+  if (window !== mainWindow || window.isDestroyed() || window.webContents.isDestroyed() || frame !== window.webContents.mainFrame
+    || contextEpoch() !== epoch || !contextBinding() || !remoteDriverIsCurrent(() => true)) throw new Error('Context workspace changed during selection.');
+  return result.canceled ? null : result.filePaths[0] ?? null;
+}
+
+async function confirmRemoteStart(connection: RemoteConnection): Promise<boolean> {
+  if (!remoteDriverIsCurrent(() => true)) throw new Error('Context workspace changed before native action.');
+  const window = mainWindow;
+  if (!window || !contextBinding()) throw new Error('Context workspace is unavailable.');
+  const frame = window.webContents.mainFrame, epoch = contextEpoch();
+  // Only main-owned driver disclosure is accepted here, never renderer config,
+  // command lines or environment values. Display the destination origin only.
+  let destination = '';
+  try {const url = new URL(connection.endpointOrigin ?? ''); if (url.protocol === 'https:') destination = `Destination: ${url.origin}\n`;} catch {}
+  // Render only closed, main-owned disclosures. Never echo arbitrary diagnostics,
+  // configuration values or a future provider's error text into this consent.
+  const disclosures = ['Browser authorization; session-only tokens because secure storage is unavailable.',
+    'Browser authorization; Rift stores tokens encrypted in main.', 'Uses existing Azure CLI login; no automatic az login.'];
+  const disclosure = disclosures.includes(connection.detail) ? connection.detail : '';
+  const authorizing = disclosure.startsWith('Browser authorization;');
+  const action = authorizing ? 'Authorize' : 'Connect';
+  const warning = connection.transport === 'stdio'
+    ? 'This starts the selected MCP program with your OS permissions. It may contact your account. Fetch uses validated read operations; the program itself must be trusted. Existing Agent and Review terminals are not used.'
+    : 'This may contact the selected service. Retrieved content stays local until you explicitly include it in a prompt.';
+  const result = await dialog.showMessageBox(window, {type: 'question', title: `${action} Context connection?`,
+    message: `${action} ${connection.label}?`, detail: `${destination}${disclosure}\n${warning}`,
+    buttons: [action, 'Cancel'], defaultId: 1, cancelId: 1, noLink: true});
+  if (window !== mainWindow || window.isDestroyed() || window.webContents.isDestroyed() || frame !== window.webContents.mainFrame
+    || contextEpoch() !== epoch || !contextBinding() || !remoteDriverIsCurrent(() => true)) throw new Error('Context workspace changed during confirmation.');
+  return result.response === 0;
+}
+
+async function openRemoteAuthorization(value: string): Promise<void> {
+  if (!remoteDriverIsCurrent(() => true)) throw new Error('Context workspace changed before native action.');
+  const window = mainWindow;
+  if (!window || !contextBinding()) throw new Error('Context workspace is unavailable.');
+  const frame = window.webContents.mainFrame, epoch = contextEpoch();
+  const url = new URL(value);
+  if (url.protocol !== 'https:' || url.username || url.password || value.length > 8192 || /[\x00-\x20\x7f]/.test(value)) throw new Error('Invalid authorization URL.');
+  if (window !== mainWindow || window.isDestroyed() || window.webContents.isDestroyed() || frame !== window.webContents.mainFrame
+    || contextEpoch() !== epoch || !contextBinding() || !remoteDriverIsCurrent(() => true)) throw new Error('Context workspace changed during authorization.');
+  await shell.openExternal(value);
+  if (window !== mainWindow || contextEpoch() !== epoch || !contextBinding() || !remoteDriverIsCurrent(() => true)) throw new Error('Context workspace changed during authorization.');
+}
+
+/** A file Rift itself just wrote for Context (an Azure DevOps PR description): granted once, briefly, instead of the picker. */
+let pendingDevOpsReference: {path: string; expires: number} | null = null;
+async function chooseContextReference(kind: 'file' | 'directory'): Promise<string | null> {
+  const window = mainWindow;
+  if (!contextBinding() || !window) throw new Error('Context workspace is unavailable.');
+  if (kind === 'file' && pendingDevOpsReference) {
+    const pending = pendingDevOpsReference; pendingDevOpsReference = null;
+    if (pending.expires > Date.now()) return pending.path;
+  }
+  const frame = window.webContents.mainFrame, epoch = contextEpoch();
+  const result = await dialog.showOpenDialog(window, {title: 'Add Context reference',
+    properties: kind === 'file' ? ['openFile'] : ['openDirectory']});
+  if (window !== mainWindow || window.isDestroyed() || window.webContents.isDestroyed()
+    || frame !== window.webContents.mainFrame || contextEpoch() !== epoch || !contextBinding()) {
+    throw new Error('Context workspace changed during selection.');
+  }
+  return result.canceled ? null : result.filePaths[0] ?? null;
+}
+
+function invalidateContextRenderer(): void {
+  contextRendererGeneration++;
+  // Cleanup must run even though the old service's isCurrent guard is already false.
+  void Promise.allSettled([contextGenerationManager?.invalidate(), contextManager?.invalidate(), contextRemoteManager?.invalidate()]).then(results => {
+    for (const result of results) if (result.status === 'rejected') console.error('Context cleanup failed:', result.reason);
+  });
+}
 let activeAgentProcess: ChildProcess | null = null;
 let agentStopReason: "cancelled" | "interrupted" | null = null;
 let activePatchController: AbortController | null = null;
@@ -785,16 +950,35 @@ function watchRepository(root: string): void {
   watcher?.close();
   changedRepositoryPaths.clear();
   watchedRoot = root;
+  const filter = contextWatchFilter = createModificationFilter(root);
 
-  const onChange = (_event: string, filename: string | Buffer | null): void => {
+  const onChange = (event: string, filename: string | Buffer | null): void => {
     const relative = filename?.toString().replaceAll("\\", "/") ?? "";
     if (/(^|[\\/])(node_modules|out|app-out|dist|release|\.git[\\/]objects)([\\/]|$)/.test(relative)) return;
-    if (relative) changedRepositoryPaths.add(relative);
+    // Git lock files, the bare .git directory event and FETCH_HEAD carry no repository state of their
+    // own: a fetch that moves a branch also rewrites refs, which is still reported.
+    if (/^\.git$|(^|\/)\.git\/(.*\.lock|gc\.pid|FETCH_HEAD)$/.test(relative)) return;
+    // An event without a name cannot be inspected, so it always counts (kept under the empty path).
+    changedRepositoryPaths.set(relative, (changedRepositoryPaths.get(relative) ?? false) || event === "rename" || !relative);
     if (refreshTimer) clearTimeout(refreshTimer);
     refreshTimer = setTimeout(() => {
-      const paths = [...changedRepositoryPaths];
+      const events = new Map(changedRepositoryPaths);
       changedRepositoryPaths.clear();
-      mainWindow?.webContents.send("repository:changed", paths);
+      void (async () => {
+        // Windows also reports files that were only read; keep what was really modified.
+        const modified = await filter.modified(events);
+        const unnamed = modified.includes("");
+        const paths = modified.filter(Boolean);
+        if (!unnamed && paths.length === 0) return;
+        // Build output and other ignored files change constantly (an IDE touching obj/) and cannot
+        // alter the comparison; a batch made only of those is not a repository change.
+        const relevant = await withoutIgnoredPaths(root, paths);
+        if (watchedRoot !== root || (!unnamed && relevant.length === 0)) return;
+        // Other Git metadata (refs, config, logs, worktrees) matters only if it changes the reloaded snapshot.
+        if (unnamed || relevant.some((path) => !path.startsWith(".git/") || path === ".git/index" || path === ".git/HEAD")) contextTreeDirty = true;
+        logInfo(`repository changed on disk: ${relevant.length} path(s) ${JSON.stringify(relevant.slice(0, 5))}`);
+        mainWindow?.webContents.send("repository:changed", relevant);
+      })();
     }, 180);
   };
 
@@ -805,11 +989,36 @@ function watchRepository(root: string): void {
   }
 }
 
-function queueRepositoryLoad(path: string, comparisonId: string, targetBranch: string, generation: number): Promise<RepositorySnapshot> {
-  const load = repositoryLoadQueue.then(() => loadRepository(path, comparisonId, targetBranch));
+/** Equal in everything a comparison shows; only the load timestamp may differ. */
+function sameSnapshotContent(left: RepositorySnapshot, right: RepositorySnapshot): boolean {
+  return JSON.stringify({...left, updatedAt: 0}) === JSON.stringify({...right, updatedAt: 0});
+}
+
+/**
+ * keepUnchanged (watcher-driven refreshes only): when nothing in the working tree was reported
+ * changed and the reload is identical, the published snapshot stays. Git activity that cannot
+ * affect this comparison (another branch's ref, a different worktree, config) then no longer
+ * cancels a running analysis or invalidates Context.
+ */
+function queueRepositoryLoad(path: string, comparisonId: string, targetBranch: string, generation: number, isCurrent: () => boolean = () => true, onStart?: () => void, keepUnchanged = false): Promise<RepositorySnapshot> {
+  let treeChanged = true;
+  const load = repositoryLoadQueue.then(() => {
+    // Read and clear when the reload starts: a change reported while it runs belongs to the next one.
+    treeChanged = contextTreeDirty; contextTreeDirty = false;
+    contextWatchFilter?.loadStarted();
+    onStart?.(); return loadRepository(path, comparisonId, targetBranch);
+  });
   repositoryLoadQueue = load.then(() => undefined, () => undefined);
-  return load.then((loaded) => {
-    if (repositoryGeneration === generation) {
+  return load.then(async (loaded) => {
+    if (repositoryGeneration === generation && isCurrent()) {
+      if (keepUnchanged && !treeChanged && snapshot && sameSnapshotContent(snapshot, loaded)) {
+        logInfo("repository reload found no change; current snapshot kept");
+        return snapshot;
+      }
+      const generationSnapshot = ++contextSnapshotGeneration;
+      logInfo(`repository snapshot reloading (comparison ${comparisonId}, target ${targetBranch})`);
+      await contextGenerationManager?.invalidate();
+      if (repositoryGeneration !== generation || contextSnapshotGeneration !== generationSnapshot || !isCurrent()) return loaded;
       snapshot = loaded;
       currentRepositoryPath = loaded.root;
       if (activeComparisonId === comparisonId) activeComparisonId = loaded.comparisonId;
@@ -827,15 +1036,20 @@ function repositoryFilePath(path: unknown): string {
 }
 
 async function openRepository(path: string): Promise<RepositorySnapshot> {
-  terminals.reset();terminal.checkpoints.clear();
+  resetSessions();terminal.checkpoints.clear();
   const previousPath = currentRepositoryPath;
   const previousComparisonId = activeComparisonId;
   const previousTargetBranch = activeTargetBranch;
   const generation = ++repositoryGeneration;
+  contextRootPending = generation;
   currentRepositoryPath = path;
   activeComparisonId = "auto";
   activeTargetBranch = "auto";
   try {
+    // Repository opening remains usable on cleanup failure; Context stays fail-closed
+    // in its manager until a subsequent action successfully retries disposal.
+    const cleanup = await Promise.allSettled([contextGenerationManager?.invalidate(), contextManager?.invalidate(), contextRemoteManager?.invalidate()]);
+    for (const result of cleanup) if (result.status === 'rejected') console.error('Context cleanup failed:', result.reason);
     const loaded = await queueRepositoryLoad(path, activeComparisonId, activeTargetBranch, generation);
     if (repositoryGeneration === generation) {
       if (refreshTimer) clearTimeout(refreshTimer);
@@ -850,10 +1064,124 @@ async function openRepository(path: string): Promise<RepositorySnapshot> {
       activeTargetBranch = previousTargetBranch;
     }
     throw error;
+  } finally {
+    if (contextRootPending === generation) contextRootPending = null;
   }
 }
 
+async function savedGenerationContext(s: RepositorySnapshot, check:()=>void) {
+  check();const window=mainWindow;if(!window)throw new Error('Context window unavailable');
+  const key=`rift:review-session:${s.root}:${s.branch}:${s.comparisonId}:${s.targetBranch ?? 'none'}`;
+  const previous=`rift:review-session:${s.root}:${s.branch}:${s.comparisonId}`;
+  // Project authoring fields only: never transport saved terminal conversations or credentials.
+  const raw:unknown=await window.webContents.executeJavaScript(`(() => {const raw=localStorage.getItem(${JSON.stringify(key)}) ?? localStorage.getItem(${JSON.stringify(previous)});if(raw===null)return '';if(raw.length>4000000)throw Error('Saved Context exceeds limit');const value=JSON.parse(raw);return JSON.stringify({version:value.version,workspaceContext:value.workspaceContext});})()`);
+  check();if(window!==mainWindow)throw new Error('Context window changed');return parseSavedGenerationContext(raw);
+}
+
+function getGenerationManager(): GenerationManager {
+  contextGenerationManager ??= new GenerationManager({getBinding: contextBinding, create: async binding => {
+    const check = () => { if (contextBinding()?.epoch !== binding.epoch) throw new Error('Context generation lifetime changed'); };
+    return createNativeGenerationService({userData: app.getPath('userData'), binding, getBinding: contextBinding,
+      adapter: await createProviderManagedAdapter({root: binding.snapshot.root, scratch: app.getPath('userData'), resolve: resolveCommand, remoteDocs: true}),
+      local: () => getContextManager().current(),
+      sources: async () => {
+        check(); const remote = await getRemoteContextManager().current(); check();
+        const result = await remote.load({requestId: 'generation-cache-' + randomUUID()}); check();
+        if (!result.ok) throw new Error('Cached Context evidence unavailable');
+        if(result.value.sources.some(s=>s.partial||!s.body.trim()))throw new Error('Provided retrieved evidence is partial or empty. Refresh or remove it in Sources before analysis.');
+        const manual=await savedGenerationContext(binding.snapshot,check);check();
+        const local=await getContextManager().current();check();const found=await local.discover({requestId:'generation-evidence-'+randomUUID()});check();if(!found.ok)throw new Error(found.message);
+        if(!local.generationEvidence)throw new Error('Native local evidence reader unavailable');const attached=await local.generationEvidence({scope:found.scope,requestId:'generation-evidence-'+randomUUID()});check();if(!attached.ok)throw new Error(attached.message);
+        const missing=manual.resources.filter(r=>!attached.value.resources.some(a=>a.path===r.path&&a.kind===r.kind));
+        if(missing.length)throw new Error('Provided local evidence is unread/ungranted: '+missing.map(r=>r.label??r.path).join(', ')+'. Use Sources → native file/folder picker to grant supported text, or remove it before analysis.');
+        return [...result.value.sources.map(source=>({id:source.id,label:'Retrieved cached content · '+source.title+' · fetched '+source.fetchedAt,body:source.body})),...manualGenerationSources(manual),...attached.value.sources];
+      },
+      background: async () => (await savedGenerationContext(binding.snapshot,check)).details
+      // CLI-owned login lookup only. Explicit plan/consent remains required before any model call.
+      // Generation never resumes, stops, or writes to an existing Agent Review PTY.
+    });
+  }});
+  return contextGenerationManager;
+}
+
+function registerGenerationIpc(): void {
+  registerGenerationHandlers({handle: (channel, handler) => ipcMain.handle(channel, handler),
+    authorize: raw => {
+      const event = raw as IpcMainInvokeEvent; assertTrustedSender(event); const epoch = contextEpoch();
+      const check = () => { assertTrustedSender(event); if (!mainWindow || mainWindow.isDestroyed() || event.sender.isDestroyed() || !contextBinding() || contextEpoch() !== epoch) throw new Error('Context generation lifetime changed'); };
+      check(); return check;
+    }, progressService: () => contextGenerationManager?.existing() ?? Promise.reject(Error('Generation progress unavailable')), service: () => getGenerationManager().current()});
+}
+
+function registerRemoteIpc(): void {
+  registerRemoteContextIpc(ipcMain, () => getRemoteContextManager().current(), event => {
+    assertTrustedSender(event as IpcMainInvokeEvent);
+    const sender = event as IpcMainInvokeEvent;
+    if (!mainWindow || mainWindow.isDestroyed() || sender.sender.isDestroyed()) throw new Error('Unauthorized IPC sender.');
+  }, contextEpoch);
+}
+
+let gitWorkspaceService: ReturnType<typeof createGitWorkspaceService> | null = null;
+let gitTerminalStarts=0,gitAgentStarts=0;
+function assertGitWorkspaceIdle():void {
+  if(gitWorkspaceService?.isMutating())throw Error('A Git operation is running. Wait for it to finish before starting Agent or Review.');
+}
+function gitWorkspaceBinding(): GitBinding | null {
+  const current=contextBinding();if(!current)return null;
+  // Resolved comparison/target strings are publication output (auto may resolve
+  // during checkout), not intent. Explicit changes increment comparison generation;
+  // root/frame generations still fence A→B→A and renderer replacement.
+  return {key:current.key,root:current.snapshot.root,epoch:JSON.stringify([repositoryGeneration,contextComparisonGeneration,contextRendererGeneration,contextFrameGeneration,currentRepositoryPath,contextQuitting])};
+}
+function gitWorkspaceBusyReason(): string | null {
+  // Retained/running sessions are not Git locks. Explicit Git actions keep their
+  // own mutex and fresh HEAD/index/worktree checks without controlling any PTY.
+  if(gitTerminalStarts||gitAgentStarts)return 'Agent or Review is starting. Wait for startup to finish.';
+  return null;
+}
+function getGitWorkspaceService(): GitWorkspaceApi {
+  gitWorkspaceService ??= createGitWorkspaceService({getBinding:gitWorkspaceBinding,busyReason:gitWorkspaceBusyReason,
+    onChanged:async binding=>{
+      // Never publish an obsolete operation into a replacement workspace.
+      if(gitWorkspaceBinding()?.epoch!==binding.epoch||gitWorkspaceBinding()?.key!==binding.key)return;
+      contextSnapshotGeneration++;
+      logInfo("git workspace reported a change; Context services invalidated");
+      await Promise.all([contextManager?.invalidate(),contextRemoteManager?.invalidate()]);
+      if(gitWorkspaceBinding()?.epoch!==binding.epoch)return;
+      // queueRepositoryLoad owns generation invalidation and snapshot publication.
+      // The successful mutation receipt owns the explicit renderer refresh; sending
+      // repository:changed as well would race a second App refresh against it.
+      await queueRepositoryLoad(binding.root,activeComparisonId,activeTargetBranch,repositoryGeneration,
+        ()=>gitWorkspaceBinding()?.epoch===binding.epoch&&gitWorkspaceBinding()?.key===binding.key);
+    }});
+  return gitWorkspaceService;
+}
+function registerGitIpc(): void {
+  // Azure DevOps pull request mode. Reads use the user's az login; writes (push) happen only after consent in the renderer.
+  const devops=createDevOpsService({root:()=>currentRepositoryPath,git:(root,args,timeout,env)=>runGit(root,args,undefined,timeout,env),dataDir:join(app.getPath('userData'),'devops-context')});
+  const isId=(input:unknown):input is {id:number}=>!!input&&typeof input==='object'&&Number.isInteger((input as {id:unknown}).id)&&(input as {id:number}).id>0;
+  ipcMain.handle('devops:status',event=>{assertTrustedSender(event);return devops.status();});
+  ipcMain.handle('devops:login',event=>{assertTrustedSender(event);return devops.login();});
+  ipcMain.handle('devops:pull-requests',event=>{assertTrustedSender(event);return devops.pullRequests();});
+  ipcMain.handle('devops:checkout',(event,input)=>{assertTrustedSender(event);if(!isId(input))throw new Error('Invalid pull request');return devops.checkout({id:input.id});});
+  ipcMain.handle('devops:threads',(event,input)=>{assertTrustedSender(event);if(!isId(input))throw new Error('Invalid pull request');return devops.threads({id:input.id});});
+  ipcMain.handle('devops:context-file',async(event,input)=>{assertTrustedSender(event);if(!isId(input))throw new Error('Invalid pull request');const result=await devops.contextFile({id:input.id});if(result.ok)pendingDevOpsReference={path:result.value.path,expires:Date.now()+30_000};return result;});
+  ipcMain.handle('devops:push',(event,input)=>{assertTrustedSender(event);if(!isId(input)||!Array.isArray((input as {items?:unknown}).items))throw new Error('Invalid push');
+    const items=((input as unknown as {items:unknown[]}).items).filter((item):item is import('../shared/devops').DevOpsPushItem=>!!item&&typeof item==='object'&&typeof (item as {content?:unknown}).content==='string'&&typeof (item as {key?:unknown}).key==='string'&&((item as {kind?:unknown}).kind==='thread'||((item as {kind?:unknown}).kind==='reply'&&Number.isInteger((item as {threadId?:unknown}).threadId))));
+    return devops.push({id:input.id,items});});
+  registerGitWorkspaceIpc(ipcMain,async()=>getGitWorkspaceService(),raw=>{
+    const event=raw as IpcMainInvokeEvent;assertTrustedSender(event);const binding=gitWorkspaceBinding();
+    const check=()=>{assertTrustedSender(event);if(!mainWindow||mainWindow.isDestroyed()||event.sender.isDestroyed()||!binding||gitWorkspaceBinding()?.epoch!==binding.epoch||gitWorkspaceBinding()?.key!==binding.key)throw Error('Git scope changed; operation may have completed.');};
+    check();return check;
+  });
+}
+
 function registerIpc(): void {
+  registerContextWorkspaceIpc(ipcMain, () => getContextManager().current(), event => {
+    assertTrustedSender(event as IpcMainInvokeEvent);
+    const sender = event as IpcMainInvokeEvent;
+    if (!mainWindow || mainWindow.isDestroyed() || sender.sender.isDestroyed()) throw new Error('Unauthorized IPC sender.');
+  }, contextEpoch);
   ipcMain.handle('terminal:sessions', async (event, provider) => {
     assertTrustedSender(event);
     if (!snapshot || snapshot.root !== currentRepositoryPath) throw new Error('Open a repository first.');
@@ -862,10 +1190,11 @@ function registerIpc(): void {
     if (generation!==repositoryGeneration || snapshot?.root!==root || currentRepositoryPath!==root) throw new Error('Repository changed.');
     return sessions;
   });
-  ipcMain.handle('terminal:start', (event, provider, mode, cols, rows, resumeSessionId, slot) => {
-    assertTrustedSender(event);
+  ipcMain.handle('terminal:start', async (event, provider, mode, cols, rows, resumeSessionId, slot) => {
+    assertTrustedSender(event);assertGitWorkspaceIdle();
     if (!snapshot || snapshot.root !== currentRepositoryPath) throw new Error('Open a repository first.');
-    return terminals.slot(slot).start(snapshot.root, provider, mode, cols, rows, resumeSessionId);
+    gitTerminalStarts++;
+    try{return await terminals.slot(slot).start(snapshot.root, provider, mode, cols, rows, resumeSessionId);}finally{gitTerminalStarts--;}
   });
   ipcMain.handle('terminal:read', (event, id, cursor, slot) => {
     assertTrustedSender(event);
@@ -893,6 +1222,18 @@ function registerIpc(): void {
     };
     assertCurrent();return terminals.review.submitReview(id,text,assertCurrent);
   });
+  ipcMain.handle('review-chat:send',async(event,input)=>{
+    assertTrustedSender(event);
+    if(!snapshot||snapshot.root!==currentRepositoryPath)throw new Error('Open a repository first.');
+    if(!input||typeof input!=='object')throw new Error('Invalid message.');
+    const {provider,text,title,resume}=input as Record<string,unknown>;
+    if(typeof text!=='string'||(title!==undefined&&(typeof title!=='string'||title.length>200))||(resume!==undefined&&typeof resume!=='string'))throw new Error('Invalid message.');
+    assertTerminalProvider(provider);
+    return reviewChat.send(snapshot.root,{provider,text,...(title?{title}:{}),...(resume!==undefined?{resume}:{})});
+  });
+  ipcMain.handle('review-chat:read',(event,revision)=>{assertTrustedSender(event);return reviewChat.read(Number(revision));});
+  ipcMain.handle('review-chat:stop',event=>{assertTrustedSender(event);reviewChat.stop();});
+  ipcMain.handle('review-chat:reset',event=>{assertTrustedSender(event);reviewChat.reset();});
   ipcMain.handle('terminal:stop', async (event,slot) => {
     assertTrustedSender(event);terminals.slot(slot).reset();
     if(slot==='review')return {checkpointError:null};
@@ -996,7 +1337,17 @@ function registerIpc(): void {
 
   ipcMain.handle("repository:refresh", async () => {
     if (!currentRepositoryPath) throw new Error("No repository is open.");
-    return queueRepositoryLoad(currentRepositoryPath, activeComparisonId, activeTargetBranch, repositoryGeneration);
+    // Every published reload invalidates Context work in flight, and a reload is slow right after a
+    // checkout. A refresh that is still waiting in the queue already covers any later request, so
+    // those share it; only a refresh asked for after a reload has started needs another one.
+    const key = JSON.stringify([currentRepositoryPath, activeComparisonId, activeTargetBranch, repositoryGeneration]);
+    if (contextRefreshQueued?.key === key) return contextRefreshQueued.load;
+    logInfo("repository refresh requested");
+    const queued: {key: string; load: Promise<RepositorySnapshot>} = {key, load: queueRepositoryLoad(currentRepositoryPath, activeComparisonId, activeTargetBranch, repositoryGeneration,
+      undefined, () => { if (contextRefreshQueued === queued) contextRefreshQueued = null; }, true)};
+    contextRefreshQueued = queued;
+    void queued.load.catch(() => { if (contextRefreshQueued === queued) contextRefreshQueued = null; });
+    return queued.load;
   });
 
   ipcMain.handle("repository:compare", async (_event, comparisonId: string) => {
@@ -1005,8 +1356,11 @@ function registerIpc(): void {
       throw new Error(`Unknown comparison: ${comparisonId}`);
     }
     const previousComparisonId = activeComparisonId;
+    contextComparisonGeneration++;
+    logInfo(`comparison selected: ${comparisonId}`);
     activeComparisonId = comparisonId;
     try {
+      await contextGenerationManager?.invalidate();
       return await queueRepositoryLoad(currentRepositoryPath, comparisonId, activeTargetBranch, repositoryGeneration);
     } catch (error) {
       activeComparisonId = previousComparisonId;
@@ -1022,9 +1376,12 @@ function registerIpc(): void {
     const previousComparisonId = activeComparisonId;
     const previousTargetBranch = activeTargetBranch;
     const generation = repositoryGeneration;
+    contextComparisonGeneration++;
+    logInfo(`target branch selected: ${targetBranch}`);
     activeComparisonId = "current-branch";
     activeTargetBranch = targetBranch;
     try {
+      await contextGenerationManager?.invalidate();
       return await queueRepositoryLoad(currentRepositoryPath, activeComparisonId, targetBranch, generation);
     } catch (error) {
       if (
@@ -1100,8 +1457,8 @@ function registerIpc(): void {
     return getAgentSession(id as AgentId, sessionId);
   });
 
-  ipcMain.handle("agent:run", (event, runId: unknown, id: unknown, model: unknown, mode: unknown, prompt: unknown, resourcePaths: unknown, sessionId: unknown) => {
-    assertTrustedSender(event);
+  ipcMain.handle("agent:run", async (event, runId: unknown, id: unknown, model: unknown, mode: unknown, prompt: unknown, resourcePaths: unknown, sessionId: unknown) => {
+    assertTrustedSender(event);assertGitWorkspaceIdle();
     if (typeof runId !== "string" || !runId || runId.length > 100) throw new Error("Invalid agent run identifier.");
     if (typeof id !== "string" || !Object.hasOwn(AGENTS, id)) throw new Error(`Unsupported agent: ${String(id)}`);
     if (model !== null && (typeof model !== "string" || model.length > 200)) throw new Error("Invalid agent model.");
@@ -1116,7 +1473,8 @@ function registerIpc(): void {
     if (sessionId !== undefined && (typeof sessionId !== "string" || !/^[a-zA-Z0-9_-]{8,100}$/.test(sessionId))) {
       throw new Error("Invalid agent session identifier.");
     }
-    return runAgent(runId, id as AgentId, model as string | null, mode, prompt, availableResourcePaths, sessionId as string | undefined);
+    gitAgentStarts++;
+    try{return await runAgent(runId, id as AgentId, model as string | null, mode, prompt, availableResourcePaths, sessionId as string | undefined);}finally{gitAgentStarts--;}
   });
 
   ipcMain.handle("agent:interrupt", (event) => {
@@ -1204,10 +1562,10 @@ function createWindow(): void {
       sandbox: true
     }
   });
-  mainWindow.webContents.on('render-process-gone', () => terminals.reset());
-  mainWindow.webContents.on('destroyed', () => terminals.reset());
-  mainWindow.webContents.on('did-start-navigation', (_event, _url, _inPlace, isMainFrame) => { if (isMainFrame) terminals.reset(); });
-  mainWindow.on('closed', () => terminals.reset());
+  mainWindow.webContents.on('render-process-gone', () => { resetSessions(); invalidateContextRenderer(); });
+  mainWindow.webContents.on('destroyed', () => { resetSessions(); invalidateContextRenderer(); });
+  mainWindow.webContents.on('did-start-navigation', (_event, _url, _inPlace, isMainFrame) => { if (isMainFrame) { resetSessions(); invalidateContextRenderer(); } });
+  mainWindow.on('closed', () => { resetSessions(); invalidateContextRenderer(); });
   mainWindow.setMenuBarVisibility(false);
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   mainWindow.webContents.on("will-navigate", (event) => event.preventDefault());
@@ -1243,7 +1601,10 @@ if (!hasLock) {
     Menu.setApplicationMenu(process.platform === "darwin"
       ? Menu.buildFromTemplate([{ role: "appMenu" }, { role: "editMenu" }, { role: "windowMenu" }])
       : null);
+    registerGenerationIpc();
     registerIpc();
+    registerRemoteIpc();
+    registerGitIpc();
     createWindow();
 
     app.on("activate", () => {
@@ -1256,8 +1617,28 @@ app.on("window-all-closed", () => {
   if (process.platform !== "darwin") app.quit();
 });
 
-app.on("before-quit", () => {
+function beforeContextQuit(event: {preventDefault(): void}): void {
+  if (contextQuitReady) return;
+  event.preventDefault();
+  if (contextQuitPending) return;
+  contextQuitting = true;
   terminals.reset();
-  watcher?.close();
-  if (attachmentDirectory) void rm(attachmentDirectory, { recursive: true, force: true });
-});
+  contextQuitPending = (async () => {
+    try {
+      const cleanup = await Promise.allSettled([contextGenerationManager?.invalidate(), contextManager?.invalidate(), contextRemoteManager?.invalidate()]);
+      const failed = cleanup.find(result => result.status === 'rejected');
+      if (failed?.status === 'rejected') throw failed.reason;
+      // A failed asynchronous quit leaves the existing watcher/attachments usable.
+      watcher?.close();
+      if (attachmentDirectory) void rm(attachmentDirectory, { recursive: true, force: true });
+      contextQuitReady = true;
+      app.quit();
+    } catch (error) {
+      contextQuitting = false;
+      console.error('Context shutdown failed; quit again to retry:', error);
+    } finally {
+      contextQuitPending = null;
+    }
+  })();
+}
+app.on("before-quit", beforeContextQuit);

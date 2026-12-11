@@ -144,6 +144,12 @@ export interface GitHubIssueResult {
 
 export interface PromptSummary {number:number;id:string;viewId:string;label:string;live:boolean;files:ChangedFile[];additions:number;deletions:number;}
 export interface RiftApi {
+  /** Optional for compatibility with earlier bridges and isolated renderer fixtures. */
+  context?: import('./context-workspace').ContextApi;
+  remoteContext?: import('./remote-context').RemoteContextApi;
+  contextGeneration?: import('./context-generation').ContextGenerationApi;
+  gitWorkspace?: import('./git-workspace').GitWorkspaceApi;
+  devops?: import('./devops').DevOpsApi;
   terminalSendTracked(id:string,text:string):Promise<void>;
   promptSummaries():Promise<PromptSummary[]>;
   promptPatch(id:string,path:string,viewId:string):Promise<FilePatch>;
@@ -154,6 +160,10 @@ export interface RiftApi {
   terminalInput(id: string, data: string, paste: boolean,slot?:'terminal'|'review'): Promise<void>;
   terminalResize(id: string, cols: number, rows: number,slot?:'terminal'|'review'): Promise<void>;
   terminalSubmitReview(id:string,text:string):Promise<void>;
+  reviewChatSend(input:import('./review-chat').ReviewChatSend):Promise<void>;
+  reviewChatRead(revision:number):Promise<import('./review-chat').ReviewChatState|null>;
+  reviewChatStop():Promise<void>;
+  reviewChatReset():Promise<void>;
   terminalStop(slot?:'terminal'|'review'): Promise<void | {checkpointError:string|null}>;
   platform: "darwin" | "linux" | "win32";
   setTheme(theme: "dark" | "light"): Promise<void>;

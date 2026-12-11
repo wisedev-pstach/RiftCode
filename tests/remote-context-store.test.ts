@@ -1,0 +1,23 @@
+import {scratch} from './scratch';
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import * as fs from 'node:fs/promises';
+import fsDefault from 'node:fs/promises';import {syncBuiltinESMExports} from 'node:module';
+import {writeFileSync,renameSync} from 'node:fs';
+import {join} from 'node:path';
+import {RemoteStore,remoteCacheKey} from '../src/main/remote-context/store';
+import {hash} from '../src/main/context/io';
+const snapshot=(body:string)=>({id:'fixture-source',connectionId:'fixture-connection',family:'confluence' as const,url:'https://fixture.test/wiki/pages/1',title:'Fixture',body,version:'1',fetchedAt:1,lastAttemptAt:1,lastError:null,included:true,partial:false,contentHash:hash(body)});
+async function fixture(){const dir=await fs.mkdtemp(scratch('remote-store-'));await fs.mkdir(join(dir,'repo'));await fs.mkdir(join(dir,'data'));const store=await RemoteStore.create(join(dir,'data'),join(dir,'repo'));return {dir,store,key:remoteCacheKey(join(dir,'repo'),[]),cleanup:()=>fs.rm(dir,{recursive:true,force:true})}}
+test('stale atomic publication restores existing snapshot and leaves no temporary artifacts',async()=>{const f=await fixture();try{const old=snapshot('Private original last-good content');await f.store.write(f.key,[old],()=>{});const target=join(f.store.directory,f.key+'.json');const previous=await fs.readFile(target,'utf8');let calls=0;await assert.rejects(f.store.write(f.key,[snapshot('Different rejected replacement body')],()=>{if(++calls===5)throw Error('stale')}),/stale/);assert.equal(await fs.readFile(target,'utf8'),previous);assert.deepEqual(await f.store.read(f.key),[old]);assert.deepEqual(await fs.readdir(f.store.directory),[f.key+'.json'])}finally{await f.cleanup()}});
+test('preexisting public cache directories are rejected rather than weakening private storage',async()=>{const f=await fixture();try{await fs.chmod(f.store.directory,0o755);await assert.rejects(RemoteStore.create(join(f.dir,'data'),join(f.dir,'repo')),/private|Unsafe/)}finally{await f.cleanup()}});
+test('exclusive temporary-file collision never deletes the preexisting artifact',async()=>{const f=await fixture();const original=fsDefault.open;let collision='';try{
+ (fsDefault as any).open=async(file:any,...args:any[])=>{if(String(file).endsWith('.tmp')){collision=String(file);await fs.writeFile(file,'preexisting artifact',{flag:'wx',mode:0o600})}return (original as any)(file,...args)};syncBuiltinESMExports();await assert.rejects(f.store.write(f.key,[],()=>{}),/EEXIST/);assert.equal(await fs.readFile(collision,'utf8'),'preexisting artifact');
+ }finally{fsDefault.open=original;syncBuiltinESMExports();await f.cleanup()}});
+test('rollback temporary collision preserves both current publication and preexisting undo artifact',async()=>{const f=await fixture();const original=fsDefault.writeFile;let collision='';try{
+ await f.store.write(f.key,[],()=>{});(fsDefault as any).writeFile=async(file:any,...args:any[])=>{if(String(file).endsWith('.tmp')){collision=String(file);await original(file,'preexisting undo artifact',{flag:'wx',mode:0o600})}return (original as any)(file,...args)};syncBuiltinESMExports();let calls=0;await assert.rejects(f.store.write(f.key,[],()=>{if(++calls===5)throw Error('stale')}));assert.equal(await fs.readFile(collision,'utf8'),'preexisting undo artifact');assert.equal(await fs.readFile(join(f.store.directory,f.key+'.json'),'utf8'),'[]');
+ }finally{fsDefault.writeFile=original;syncBuiltinESMExports();await f.cleanup()}});
+test('completed rename never cleans up a newly recreated old temporary pathname',async()=>{const f=await fixture();const original=fsDefault.rename;const recreated:string[]=[];try{
+ await f.store.write(f.key,[],()=>{});(fsDefault as any).rename=async(from:any,to:any)=>{await original(from,to);writeFileSync(from,'new artifact',{flag:'wx',mode:0o600});recreated.push(String(from))};syncBuiltinESMExports();let calls=0;await assert.rejects(f.store.write(f.key,[],()=>{if(++calls===5)throw Error('stale')}),/stale/);assert.equal(recreated.length,2);for(const file of recreated)assert.equal(await fs.readFile(file,'utf8'),'new artifact');
+ }finally{fsDefault.rename=original;syncBuiltinESMExports();await f.cleanup()}});
+test('rollback never deletes another writers identical replacement artifact',async()=>{const f=await fixture();try{const target=join(f.store.directory,f.key+'.json');let calls=0;await assert.rejects(f.store.write(f.key,[],()=>{if(++calls===5){const other=join(f.store.directory,'other');writeFileSync(other,'[]',{mode:0o600});renameSync(other,target);throw Error('stale')}}),/stale/);assert.equal(await fs.readFile(target,'utf8'),'[]');assert.deepEqual(await fs.readdir(f.store.directory),[f.key+'.json'])}finally{await f.cleanup()}});

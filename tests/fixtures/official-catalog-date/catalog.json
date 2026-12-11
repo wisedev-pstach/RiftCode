@@ -1,0 +1,181 @@
+[
+  {
+    "name": "wit_work_item",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "get",
+            "get_batch",
+            "list_comments",
+            "my",
+            "list_revisions",
+            "list_for_iteration",
+            "list_for_artifact",
+            "get_type"
+          ],
+          "description": "The action to perform. Options: get (get a single work item by ID), get_batch (get multiple work items by IDs), list_comments (list comments on a work item), my (get work items relevant to the authenticated user), list_revisions (list revisions of a work item), list_for_iteration (list work items for a team iteration), list_for_artifact (find work items linked to artifact URIs), get_type (get metadata for a work item type)."
+        },
+        "project": {
+          "description": "The name or ID of the Azure DevOps project. Optional for get; when omitted, the work item is retrieved at organization scope. For other actions, a project selection prompt will be shown if omitted.",
+          "type": "string"
+        },
+        "id": {
+          "description": "Work item ID. Required for: get.",
+          "type": "number",
+          "minimum": 1
+        },
+        "ids": {
+          "description": "Work item IDs. Required for: get_batch.",
+          "type": "array",
+          "items": {
+            "type": "number",
+            "minimum": 1
+          }
+        },
+        "artifactUris": {
+          "description": "Complete VSTFS artifact URIs to find linked work items for. Required for: list_for_artifact.",
+          "minItems": 1,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "workItemId": {
+          "description": "Work item ID. Required for: list_comments, list_revisions.",
+          "type": "number",
+          "minimum": 1
+        },
+        "fields": {
+          "description": "Field names to include in the response. Used for: get, get_batch, list_for_artifact. For get, cannot be combined with expand.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "asOf": {
+          "description": "Retrieve the work item as of a specific date. Used for: get.",
+          "type": "string",
+          "format": "date-time"
+        },
+        "expand": {
+          "description": "Expand options (None, Fields, Relations, Links, All). Used for: get, list_revisions. For get, cannot be combined with fields.",
+          "type": "string",
+          "enum": [
+            "None",
+            "Relations",
+            "Fields",
+            "Links",
+            "All"
+          ]
+        },
+        "top": {
+          "description": "Maximum number of results to return. Used for: list_comments, my, list_revisions. Defaults vary by action.",
+          "type": "number"
+        },
+        "continuationToken": {
+          "description": "Token for continuing paged results. Used for: list_comments.",
+          "type": "string"
+        },
+        "includeCompleted": {
+          "default": false,
+          "description": "Include completed work items. Used for: my. Defaults to false.",
+          "type": "boolean"
+        },
+        "type": {
+          "description": "Type of work items to retrieve. Used for: my. Defaults to 'assignedtome'.",
+          "type": "string",
+          "enum": [
+            "assignedtome",
+            "myactivity"
+          ]
+        },
+        "skip": {
+          "description": "Number of results to skip for pagination. Used for: list_revisions.",
+          "type": "number"
+        },
+        "team": {
+          "description": "Team name or ID. Used for: list_for_iteration.",
+          "type": "string"
+        },
+        "iterationId": {
+          "description": "Iteration ID. Required for: list_for_iteration.",
+          "type": "string"
+        },
+        "workItemType": {
+          "description": "Work item type name. Required for: get_type.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "action"
+      ]
+    }
+  },
+  {
+    "name": "wiki",
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "list_wikis",
+            "get_wiki",
+            "list_pages",
+            "get_page",
+            "get_page_content"
+          ],
+          "description": "The action to perform. Options: list_wikis (list all wikis in an organization or project), get_wiki (get details of a specific wiki), list_pages (list pages in a wiki), get_page (get wiki page metadata without content), get_page_content (retrieve wiki page content)."
+        },
+        "wikiIdentifier": {
+          "description": "The unique identifier of the wiki. Required for get_wiki, list_pages, get_page, and get_page_content (unless url is provided).",
+          "type": "string"
+        },
+        "project": {
+          "description": "The project name or ID. Required for list_pages and get_page. Optional for list_wikis, get_wiki, and get_page_content.",
+          "type": "string"
+        },
+        "path": {
+          "description": "The path of the wiki page (e.g., '/Home' or '/Documentation/Setup'). Required for get_page. Optional for get_page_content.",
+          "type": "string"
+        },
+        "url": {
+          "description": "The full URL of the wiki page. Used for get_page_content. If provided, wikiIdentifier, project, and path are ignored. Supported patterns: https://dev.azure.com/{org}/{project}/_wiki/wikis/{wikiIdentifier}?pagePath=%2FMy%20Page and https://dev.azure.com/{org}/{project}/_wiki/wikis/{wikiIdentifier}/{pageId}/Page-Title",
+          "type": "string"
+        },
+        "top": {
+          "default": 20,
+          "description": "Maximum number of pages to return for list_pages (up to 100; defaults to 20).",
+          "type": "number"
+        },
+        "continuationToken": {
+          "description": "Token for pagination to retrieve the next set of pages. Used for list_pages.",
+          "type": "string"
+        },
+        "pageViewsForDays": {
+          "description": "Number of days to retrieve page views for. Used for list_pages. If not specified, page views are not included.",
+          "type": "number"
+        },
+        "recursionLevel": {
+          "description": "Recursion level for subpages. Used for get_page. 'None' returns only the specified page. 'OneLevel' includes direct children. 'Full' includes all descendants.",
+          "type": "string",
+          "enum": [
+            "None",
+            "OneLevel",
+            "OneLevelPlusNestedEmptyFolders",
+            "Full"
+          ]
+        }
+      },
+      "required": [
+        "action"
+      ]
+    }
+  }
+]

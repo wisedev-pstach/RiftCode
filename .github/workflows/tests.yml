@@ -1,0 +1,52 @@
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    # This job name is the required status check in the branch protection for main.
+    name: Unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      # The terminal activity observer only runs a Node binary whose whole path is owned by root or
+      # the current user and is not group/world-writable. The hosted tool cache is group-writable,
+      # so the suites that exercise the observer need a copy in a location that passes that check.
+      - name: Provide a Node binary in a trusted location
+        run: |
+          dir="$HOME/.rift-node"
+          mkdir -p "$dir"
+          cp "$(node -p 'process.execPath')" "$dir/node"
+          chmod go-w "$HOME"
+          chmod 755 "$dir" "$dir/node"
+          namei -l "$dir/node"
+          echo "$dir" >> "$GITHUB_PATH"
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      # Test files run in parallel with a per-test timeout, so one hung test cannot stall the job.
+      - name: Unit tests
+        run: npm run test:ci
+        env:
+          TMPDIR: ${{ runner.temp }}

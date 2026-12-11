@@ -12,9 +12,14 @@ export class AiTerminalComponent implements AfterViewInit, OnDestroy {
   readonly reviewWorkbench:boolean=false;
   readonly slot:'terminal'|'review'='terminal';
   @Input() reviewContext:ReviewContext|null=null;
+  @Input() prepareReviewContext:(()=>ReviewContext)|undefined;
   private dockedValue=false;
   @Input() set docked(value:boolean){this.dockedValue=value&&!this.reviewWorkbench;if(this.terminal)this.scheduleFit();}
   get docked():boolean{return this.dockedValue;}
+  /** Review in Azure DevOps mode: collect the reviewer's PR comment proposals. */
+  @Output() readonly prProposals=new EventEmitter<string>();
+  /** Recent terminal text with soft-wrapped rows joined (newest 2000 rows). */
+  transcript():string{const buffer=this.terminal?.buffer.active;if(!buffer)return '';const lines:string[]=[];for(let y=Math.max(0,buffer.length-2000);y<buffer.length;y++){const line=buffer.getLine(y);if(!line)continue;const text=line.translateToString(true);if(line.isWrapped&&lines.length)lines[lines.length-1]+=text;else lines.push(text);}return lines.join('\n');}
   @Output() readonly dock=new EventEmitter<void>();
   @Output() readonly closeDock=new EventEmitter<void>();
   @Output() readonly switchDock=new EventEmitter<void>();
@@ -24,7 +29,7 @@ export class AiTerminalComponent implements AfterViewInit, OnDestroy {
     const id=this.state()?.id,generation=this.generation;
     if(!this.reviewWorkbench||!id||!this.ready()||this.reviewSending())return;
     let text:string;
-    try{text=buildTerminalReview(this.reviewContext!,this.reviewScope(),this.instructions(),this.reviewTone());if(!text.trim())return;}catch(e){this.error.set(message(e));return;}
+    try{text=buildTerminalReview(this.prepareReviewContext?this.prepareReviewContext():this.reviewContext!,this.reviewScope(),this.instructions(),this.reviewTone());if(!text.trim())return;}catch(e){this.error.set(message(e));return;}
     this.reviewSending.set(true);this.error.set('');this.briefCollapsed.set(true);
     try{await window.rift.terminalSubmitReview(id,text);if(this.destroyed||generation!==this.generation||id!==this.state()?.id)return;this.reviewRuns.update(n=>n+1);this.lastReview.set(text);this.terminal?.focus();}
     catch(e){if(!this.destroyed&&generation===this.generation&&id===this.state()?.id){this.briefCollapsed.set(false);this.error.set(message(e));}}

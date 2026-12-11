@@ -2,7 +2,7 @@
 
 > A visual, AI-native workspace for understanding, reviewing, and refining code changes.
 
-[![Version](https://img.shields.io/badge/version-0.8.3-c8ff63?style=flat-square&labelColor=171b21)](./version.json)
+[![Version](https://img.shields.io/badge/version-0.9.0-c8ff63?style=flat-square&labelColor=171b21)](./version.json)
 [![Platforms](https://img.shields.io/badge/platform-Windows%20%7C%20macOS-8ea0b2?style=flat-square&labelColor=171b21)](#getting-started)
 [![License](https://img.shields.io/badge/license-MIT-8ea0b2?style=flat-square&labelColor=171b21)](./LICENSE)
 
@@ -69,7 +69,10 @@ Large diffs arrive quickly. Generated changes often look plausible while hiding 
 Rift brings the review surface and the AI conversation together:
 
 - **See the complete change** in a focused, syntax-highlighted diff instead of reviewing code through chat fragments.
-- **Navigate by structure** with a changed-files tree or the full repository explorer.
+- **Navigate by structure** with the flat Changes list or the full repository Explorer.
+- **Keep context beside code** with a compact dock or expanded workspace: optional sources, explicit Confluence/DevOps retrieval, and agent-written explanations with citations. [Context guide](docs/AGENT-CONTEXT.md).
+- **Use Git without leaving the workspace:** checkout, selected-file commits, history, fetch, upstream push and fast-forward merge in a compact [Git modal](docs/GIT-CONTROLS.md).
+- **See session activity** on the Agent/Review tabs with [subtle outlines and honest status cues](docs/TAB-ACTIVITY.md).
 - **Build review state** by marking files or entire folders reviewed and keeping notes attached to exact lines.
 - **Ask with real context** by sending selected lines, files, review notes, and project references to a coding agent.
 - **Stay in control** by inspecting the agent's tool activity and editing the working tree directly when a fix is needed.
@@ -80,7 +83,7 @@ Rift does not try to replace engineering judgment. It gives that judgment a work
 
 | Review | Understand | Act |
 | --- | --- | --- |
-| Compare the working tree, branches, and commits | Browse changed files as a tree or open the full repository | Edit changed files directly from the diff |
+| Compare the working tree, branches, and commits | Browse the flat Changes list or open the full repository Explorer | Edit changed files directly from the diff |
 | Switch between unified and side-by-side diffs | Search file names and repository contents | Insert selected code into Claude, OpenCode or Codex |
 | Expand to full-file context | Attach project details, links, files, images, and directories | Resume provider sessions for the current repository |
 | Mark files and folders reviewed | Add notes anchored to precise changed lines | Prepare comparison context with Review changes |
@@ -91,7 +94,7 @@ Additional details include light and dark themes, per-repository review sessions
 
 1. Open a repository with `rift .`.
 2. Choose the working tree, a branch comparison, or a commit.
-3. Walk the changed-file tree and inspect each diff in context.
+3. Walk the flat Changes list or repository Explorer and inspect each diff in context.
 4. Mark files or complete folders reviewed as you go.
 5. Select suspicious lines to add a note or ask an AI coding agent.
 6. Apply or make fixes, refresh the comparison, and review what changed again.

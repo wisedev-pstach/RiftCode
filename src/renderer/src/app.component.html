@@ -58,6 +58,7 @@
            }
         </div>
       <div class="comparison-picker">
+        <rift-git-workspace [bridge]="gitWorkspaceApi" [contextKey]="gitWorkspaceKey()" (refreshed)="refreshAfterGit()" [agentReady]="terminalReady()" (insertRequest)="insertGitRequest($event)" (openAgent)="openTerminal()"/>
         <button class="repository-switcher" (click)="chooseRepository()" [title]="repository()!.root">
           {{ repository()!.name }}
         </button>
@@ -71,15 +72,57 @@
          <rift-searchable-select id="comparison" label="Select comparison" searchLabel="Search comparisons"
            [options]="comparisonChoices()" [value]="repository()!.comparisonId" [disabled]="comparisonChanging()"
            (valueChange)="selectComparison($event)" />
-
+         <rift-devops-menu class="integrations" [api]="devopsApi" [activePr]="activeDevopsPr()" [busy]="devopsBusy()" (openPr)="openPullRequest($event)" (exit)="leaveDevOpsMode()" (refresh)="refreshDevOpsComments()" />
        </div>
+       @if (devopsOpening(); as opening) {
+         <div class="devops-opening" role="alertdialog" aria-modal="true" aria-busy="true" [attr.aria-label]="'Opening pull request ' + opening.pr.id">
+           <div class="devops-opening-card">
+             <div class="devops-opening-head">
+               <span class="devops-opening-icon" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M14.5 3.9v7.9l-3.3 2.7-5.1-1.9v1.9L3.2 10.8l8.4.7V2.3zM11.7 4.3 6.9 1.5v1.9L2.4 4.8 1.5 6v2.7l1.9.8V5.9z"/></svg></span>
+               <div><small>Entering DevOps mode</small><strong>PR {{ opening.pr.id }} · {{ opening.pr.title }}</strong><span>{{ opening.pr.source }} → {{ opening.pr.target }}</span></div>
+             </div>
+             <div class="devops-opening-bar" aria-hidden="true"><i></i></div>
+             <ol class="devops-opening-steps" aria-live="polite">
+               @for (label of devopsOpenSteps; track label; let index = $index) {
+                 <li [class.done]="index < opening.step" [class.active]="index === opening.step" [attr.aria-current]="index === opening.step ? 'step' : null">
+                   @if (index < opening.step) { <span class="devops-opening-mark" aria-hidden="true">✓</span> }
+                   @else if (index === opening.step) { <span class="devops-spinner" aria-hidden="true"></span> }
+                   @else { <span class="devops-opening-mark" aria-hidden="true">·</span> }
+                   {{ label }}
+                 </li>
+               }
+             </ol>
+           </div>
+         </div>
+       }
+       @if (devopsNotice()) { <div class="devops-notice" role="status"><span>{{ devopsNotice() }}</span><button (click)="devopsNotice.set(null)" aria-label="Dismiss">×</button></div> }
       <div class="app-actions">
 
-        <button class="project-context-button" (click)="openContextDialog()" title="Project context and knowledge" aria-label="Project context"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h6l2 2h10v12H3Z"/></svg><span>Context</span>@if (contextItemCount()) { <small>{{ contextItemCount() }}</small> }</button>
+        @if (!generatedContextReady() || !remoteContextReady()) {
+          <div class="context-readiness" role="status" aria-label="Saved agent context readiness" aria-live="polite">
+            <button class="context-status-button" popovertarget="context-readiness-details" aria-label="Context status" [title]="generatedHydration().status === 'error' ? 'Saved context needs attention' : !generatedContextReady() ? 'Loading saved context' : 'Fetched context needs attention'">
+              @if (!generatedContextReady() && generatedHydration().status !== 'error') { <span class="context-progress-mark" aria-hidden="true"></span><span class="visually-hidden">Loading saved context</span> }
+              @else { <span class="context-warning-mark" aria-hidden="true">!</span><span>Check context</span> }
+            </button>
+            <div id="context-readiness-details" class="context-readiness-details" popover>
+              @if (!generatedContextReady()) {
+                <strong>{{ generatedHydration().status === 'error' ? 'Saved context could not be loaded' : 'Loading saved context' }}</strong>
+                <p>Context-bearing requests stay paused so saved context is not omitted. Nothing sent.</p>
+                @if (generatedHydration().status === 'error') { <button (click)="retryGeneratedContext()">Retry saved context</button> }
+                <button (click)="continueWithoutGeneratedContext()">Continue without saved agent context</button>
+              }
+              @if (!remoteContextReady()) {
+                <p>Saved fetched sources are not ready. Requests remain paused until you resolve their inclusion.</p>
+                <button (click)="openContextWorkspace()">Resolve fetched context</button>
+              }
+            </div>
+          </div>
+        }
+        <button class="project-context-button" (click)="openContextSources()" title="Add Confluence, Jira or DevOps links, notes and files for analysis" aria-label="Context sources"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h6l2 2h10v12H3Z"/></svg><span>Context sources</span>@if (contextItemCount()) { <small>{{ contextItemCount() }}</small> }</button>
       </div>
     </header>
 
-    <section #workspace class="workspace" [style.--dock-height]="effectiveDockHeight() + 'px'" [class.terminal-docked]="agentDockVisible()" [class.review-open]="reviewSidebarOpen()" [class.resizing-changes]="changesPanelResizing()" [style.--changes-width]="effectiveChangesPanelWidth() + 'px'">
+    <section #workspace class="workspace" [class.context-open]="contextPanelOpen()" [class.context-full]="contextPanelOpen() && contextPanelMode()==='full'" [style.--context-width]="contextPanelWidth()+'px'" [style.--dock-height]="effectiveDockHeight() + 'px'" [class.terminal-docked]="agentDockVisible()" [class.review-open]="reviewSidebarOpen()" [class.resizing-changes]="changesPanelResizing()" [style.--changes-width]="effectiveChangesPanelWidth() + 'px'">
       <aside class="changes-panel">
         <div class="panel-title">
           <span class="sidebar-view-toggle" aria-label="Sidebar view">
@@ -99,7 +142,7 @@
                 (click)="toggleAllChanges($event)"
                 title="Select the complete comparison"
               >All</button>
-              <span class="count" [title]="reviewedFileCount() + ' files reviewed'">{{ reviewedFileCount() }}/{{ comparisonFiles().length }}</span>
+              <span class="count" [title]="kindScopedReviewedCount() + ' of ' + kindScopedFiles().length + ' files reviewed' + (kindScopedFiles().length < comparisonFiles().length ? ' (kind filter on)' : '')">{{ kindScopedReviewedCount() }}/{{ kindScopedFiles().length }}</span>
             } @else {
               <button
                 class="explorer-scope-button"
@@ -108,14 +151,15 @@
                 (click)="toggleExplorerShowAll()"
                 [title]="explorerShowAll() ? 'Show changed files only' : 'Show full solution'"
               >Full</button>
-              <span class="count" [title]="explorerFilter() ? explorerVisibleFileCount() + ' of ' + explorerFileCount() + ' files match the filter' : explorerFileCount() + (explorerShowAll() ? ' solution files' : ' changed files')">{{ explorerFilter() ? explorerVisibleFileCount() + "/" + explorerFileCount() : explorerFileCount() }}</span>
+              <span class="count" [title]="explorerNarrowed() ? explorerVisibleFileCount() + ' of ' + explorerFileCount() + ' files match the filters' : explorerFileCount() + (explorerShowAll() ? ' solution files' : ' changed files')">{{ explorerNarrowed() ? explorerVisibleFileCount() + "/" + explorerFileCount() : explorerFileCount() }}</span>
             }
           </span>
         </div>
         @if (sidebarView() === "changes") {
-          <div class="file-filter">
-            <input type="text" maxlength="1000" aria-label="Exclude files by wildcard" placeholder="Exclude: *Test*, *.snap" [value]="fileFilter()" (input)="updateFileFilter($event)">
-            @if (fileFilter()) { <button (click)="clearFileFilter()" title="Clear file filters" aria-label="Clear file filters">×</button> }
+          <div class="file-filter" [class.with-kinds]="kindCounts().length">
+            <span class="filter-field"><input type="text" maxlength="1000" aria-label="Exclude files by wildcard" placeholder="Exclude: *Test*, *.snap" [value]="fileFilter()" (input)="updateFileFilter($event)">
+            @if (fileFilter()) { <button (click)="clearFileFilter()" title="Clear file filters" aria-label="Clear file filters">×</button> }</span>
+            <ng-container *ngTemplateOutlet="kindFilterTpl"></ng-container>
           </div>
           <div class="file-list">
             @for (file of filteredFiles(); track file.path) {
@@ -141,9 +185,10 @@
         } @else {
           <div class="explorer-toolbar">
             <div class="file-filter explorer-filter">
-              <input type="text" maxlength="1000" aria-label="Filter files by name" placeholder="Filter: *.spec.ts" [value]="explorerFilter()" (input)="updateExplorerFilter($event)" (keydown)="handleExplorerFilterKeydown($event)">
-              @if (explorerFilter()) { <button (click)="clearExplorerFilter()" title="Clear filter" aria-label="Clear filter">×</button> }
+              <span class="filter-field"><input type="text" maxlength="1000" aria-label="Filter files by name" placeholder="Filter: *.spec.ts" [value]="explorerFilter()" (input)="updateExplorerFilter($event)" (keydown)="handleExplorerFilterKeydown($event)">
+              @if (explorerFilter()) { <button (click)="clearExplorerFilter()" title="Clear filter" aria-label="Clear filter">×</button> }</span>
             </div>
+            <ng-container *ngTemplateOutlet="kindFilterTpl"></ng-container>
             <button
               class="explorer-tool-button"
               [disabled]="explorerFilter() || explorerFolderPaths().length === 0"
@@ -256,13 +301,13 @@
         ></button>
       </aside>
 
-      <rift-ai-terminal (switchDock)="prepareTerminalReview()" [docked]="terminalDocked()" (dock)="dockTerminal()" (closeDock)="closeTerminalDock()" #aiTerminal [hidden]="!terminalOpen() || reviewWorkbenchOpen()" [root]="repository()!.root" [paths]="terminalSourcePaths()" [dark]="darkTheme()" [noteCount]="notes().length" [selectedNoteCount]="selectedNotes().length" [hasSelection]="selectedLineCount() > 0" (review)="prepareTerminalReview()" (notes)="reviewSidebarOpen.set(!reviewSidebarOpen())" (back)="showDiff()" (copyNotes)="copyNotes()" (insertNotes)="insertTerminalNotes()" (insertSelection)="insertTerminalSelection()" (navigate)="navigateTerminalSource($event)" (checkpointReset)="resetPromptReview()" (checkpointReview)="openPromptReview($event)" (readyChange)="terminalReady.set($event)" />
-      @if(reviewVisited()) {<rift-review-terminal #reviewTerminal [hidden]="!terminalOpen() || !reviewWorkbenchOpen()" [reviewContext]="terminalReviewContext()" [root]="repository()!.root" [paths]="terminalSourcePaths()" [dark]="darkTheme()" [noteCount]="notes().length" [selectedNoteCount]="selectedNotes().length" [hasSelection]="selectedLineCount() > 0" (notes)="reviewSidebarOpen.set(!reviewSidebarOpen())" (back)="showDiff()" (copyNotes)="copyNotes()" (insertNotes)="insertTerminalNotes()" (insertSelection)="insertTerminalSelection()" (navigate)="navigateTerminalSource($event, 'review')" />}
+      <rift-ai-terminal (switchDock)="prepareTerminalReview()" [docked]="terminalDocked()" (dock)="dockTerminal()" (closeDock)="closeTerminalDock()" #aiTerminal [attr.inert]="contextPanelOpen() && contextPanelMode()==='full' ? '' : null" [class.context-obscured]="contextPanelOpen() && contextPanelMode()==='full'" [hidden]="!terminalOpen() || reviewWorkbenchOpen()" [root]="repository()!.root" [paths]="terminalSourcePaths()" [dark]="darkTheme()" [noteCount]="notes().length" [selectedNoteCount]="selectedNotes().length" [hasSelection]="selectedLineCount() > 0" (review)="prepareTerminalReview()" (notes)="reviewSidebarOpen.set(!reviewSidebarOpen())" (back)="showDiff()" (copyNotes)="copyNotes()" (insertNotes)="insertTerminalNotes()" (insertSelection)="insertTerminalSelection()" (navigate)="navigateTerminalSource($event)" (checkpointReset)="resetPromptReview()" (checkpointReview)="openPromptReview($event)" (readyChange)="terminalReady.set($event)" />
+      @if(reviewVisited()) {<rift-review-chat #reviewTerminal [prepareReviewContext]="prepareTerminalReviewContext" [attr.inert]="!remoteContextReady() || (contextPanelOpen() && contextPanelMode()==='full') ? '' : null" [class.context-obscured]="contextPanelOpen() && contextPanelMode()==='full'" [hidden]="!terminalOpen() || !reviewWorkbenchOpen()" [reviewContext]="terminalReviewContext()" [root]="repository()!.root" [paths]="terminalSourcePaths()" [noteCount]="notes().length" [selectedNoteCount]="selectedNotes().length" [hasSelection]="selectedLineCount() > 0" (prProposals)="openProposals($event)" (notes)="reviewSidebarOpen.set(!reviewSidebarOpen())" (back)="showDiff()" (copyNotes)="copyNotes()" (insertNotes)="insertTerminalNotes()" (insertSelection)="insertTerminalSelection()" (navigate)="navigateTerminalSource($event, 'review')" />}
       @if (agentDockVisible()) {
         <button class="dock-resizer" role="separator" aria-label="Resize bottom terminal" aria-orientation="horizontal" [attr.aria-valuenow]="effectiveDockHeight()" [attr.aria-valuemin]="dockMinimum()" [attr.aria-valuemax]="dockMaximum()" aria-valuetext="Bottom terminal height in pixels" (pointerdown)="beginDockResize($event)" (pointermove)="moveDockResize($event)" (pointerup)="endDockResize()" (pointercancel)="endDockResize()" (lostpointercapture)="endDockResize()" (keydown)="resizeDockWithKeyboard($event)"></button>
       }
       @if (!terminalOpen() || agentDockVisible()) {
-      <section class="diff-panel">
+      <section class="diff-panel" [attr.inert]="contextPanelOpen() && contextPanelMode()==='full' ? '' : null" [class.context-obscured]="contextPanelOpen() && contextPanelMode()==='full'">
         @if (promptReview(); as prompt) { <div class="prompt-comparison" role="status" aria-label="Prompt comparison"><span>Changes since prompt {{ prompt.number }}: {{ prompt.label }} · {{ prompt.live ? 'captured live view' : 'frozen' }} · {{ prompt.files.length }} {{ prompt.files.length === 1 ? 'file' : 'files' }} · +{{ prompt.additions }} −{{ prompt.deletions }}</span><button (click)="leavePromptReview()">Repository comparison</button></div> }
         <div class="diff-toolbar">
           <div>
@@ -298,7 +343,7 @@
             </div>
           </div>
         </div>
-        @if(sourceTarget(); as target) {<div class="source-reference" role="status"><button (click)="sourceOrigin()==='review' ? prepareTerminalReview() : openTerminal()">{{ sourceOrigin()==='review' ? 'From Review' : 'From Agent' }}</button><span>{{ target.path }}:{{ target.line }}:{{ target.column }}</span><button (click)="sourceTarget.set(null);sourceOrigin.set(null)" aria-label="Dismiss source reference">×</button></div>}
+        @if(sourceTarget(); as target) {<div class="source-reference" role="status"><button (click)="sourceOrigin()==='context' ? openContextWorkspace() : sourceOrigin()==='review' ? prepareTerminalReview() : openTerminal()">{{ sourceOrigin()==='context' ? 'From Context' : sourceOrigin()==='review' ? 'From Review' : 'From Agent' }}</button><span>{{ target.path }}:{{ target.line }}:{{ target.column }}</span><button (click)="sourceTarget.set(null);sourceOrigin.set(null)" aria-label="Dismiss source reference">×</button></div>}
         <div class="diff-viewport">
         <div #diffScroll class="diff-scroll" role="listbox" aria-multiselectable="true" aria-label="Changed lines">
           @if (repositoryFileLoading()) {
@@ -346,7 +391,7 @@
                 @if (rowAnnotations().get($index); as annotations) {
                   <span class="diff-annotations">
                     @for (note of annotations.notes; track note.id) {
-                      <button class="diff-annotation note-annotation" (pointerdown)="$event.stopPropagation()" (click)="openInlineNote(note)" [title]="note.content" [attr.aria-label]="'Open note: ' + note.content"><span class="note-icon">N</span>Note</button>
+                      <button class="diff-annotation note-annotation" (pointerdown)="$event.stopPropagation()" (click)="openInlineNote(note)" [title]="(note.devops?.threadId != null ? note.devops!.author + ': ' : '') + note.content" [attr.aria-label]="'Open comment: ' + note.content" [class.devops-annotation]="note.devops?.threadId != null"><ng-container *ngTemplateOutlet="commentGlyph; context: {$implicit: note}"></ng-container>Comment</button>
                     }
                     @for (conversation of annotations.conversations; track conversation.id) {
                       <button class="diff-annotation chat-annotation" (pointerdown)="$event.stopPropagation()" (click)="openConversation(conversation.id)" [title]="conversation.question" [attr.aria-label]="'Open explanation: ' + conversation.question"><span class="ai-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 1c0 6.1-4.9 11-11 11 6.1 0 11 4.9 11 11 0-6.1 4.9-11 11-11-6.1 0-11-4.9-11-11Z"/><circle cx="19" cy="5" r="2"/></svg></span>Explain</button>
@@ -397,7 +442,7 @@
                         }
                         @if (pair.right?.index !== left.index && rowAnnotations().get(left.index); as annotations) {
                           <span class="diff-annotations">
-                            @for (note of annotations.notes; track note.id) { <button class="diff-annotation note-annotation" (pointerdown)="$event.stopPropagation()" (click)="openInlineNote(note)" [title]="note.content"><span class="note-icon">N</span>Note</button> }
+                            @for (note of annotations.notes; track note.id) { <button class="diff-annotation note-annotation" (pointerdown)="$event.stopPropagation()" (click)="openInlineNote(note)" [title]="(note.devops?.threadId != null ? note.devops!.author + ': ' : '') + note.content" [class.devops-annotation]="note.devops?.threadId != null"><ng-container *ngTemplateOutlet="commentGlyph; context: {$implicit: note}"></ng-container>Comment</button> }
                             @for (conversation of annotations.conversations; track conversation.id) { <button class="diff-annotation chat-annotation" (pointerdown)="$event.stopPropagation()" (click)="openConversation(conversation.id)" [title]="conversation.question"><span class="ai-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 1c0 6.1-4.9 11-11 11 6.1 0 11 4.9 11 11 0-6.1 4.9-11 11-11-6.1 0-11-4.9-11-11Z"/><circle cx="19" cy="5" r="2"/></svg></span>Explain</button> }
                           </span>
                         }
@@ -435,7 +480,7 @@
                         }
                         @if (rowAnnotations().get(right.index); as annotations) {
                           <span class="diff-annotations">
-                            @for (note of annotations.notes; track note.id) { <button class="diff-annotation note-annotation" (pointerdown)="$event.stopPropagation()" (click)="openInlineNote(note)" [title]="note.content"><span class="note-icon">N</span>Note</button> }
+                            @for (note of annotations.notes; track note.id) { <button class="diff-annotation note-annotation" (pointerdown)="$event.stopPropagation()" (click)="openInlineNote(note)" [title]="(note.devops?.threadId != null ? note.devops!.author + ': ' : '') + note.content" [class.devops-annotation]="note.devops?.threadId != null"><ng-container *ngTemplateOutlet="commentGlyph; context: {$implicit: note}"></ng-container>Comment</button> }
                             @for (conversation of annotations.conversations; track conversation.id) { <button class="diff-annotation chat-annotation" (pointerdown)="$event.stopPropagation()" (click)="openConversation(conversation.id)" [title]="conversation.question"><span class="ai-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 1c0 6.1-4.9 11-11 11 6.1 0 11 4.9 11 11 0-6.1 4.9-11 11-11-6.1 0-11-4.9-11-11Z"/><circle cx="19" cy="5" r="2"/></svg></span>Explain</button> }
                           </span>
                         }
@@ -473,21 +518,24 @@
       </section>
       }
 
+      <button class="context-resizer" [hidden]="!contextPanelOpen() || contextPanelMode()==='full'" role="separator" aria-label="Resize context" aria-orientation="vertical" aria-valuemin="280" aria-valuemax="560" [attr.aria-valuenow]="contextPanelWidth()" (pointerdown)="beginContextResize($event)" (keydown)="resizeContext($event)"></button>
+      @if(contextApi || remoteContextApi){<rift-context-workspace [sourcesRequest]="contextSourcesRequest()" [generationApi]="contextGenerationApi" [remoteApi]="remoteContextApi" (remoteStateChange)="acceptRemoteContext($event)" [hidden]="!contextPanelOpen()" [api]="contextApi" [active]="contextPanelOpen()" [mode]="contextPanelMode()" [repositoryContextKey]="contextRepositoryKey()" [repositoryUpdatedAt]="repository()?.updatedAt ?? 0" [selectedPath]="selectedPath()" [reviewedPaths]="reviewedFiles()" [manualContext]="workspaceContext()" [detailsDraft]="contextDetailsDraft()" [linksDraft]="contextLinksDraft()" [resourcesDraft]="contextResourcesDraft()" [saveMessage]="reviewMessage()" (close)="closeContextWorkspace()" (modeChange)="contextPanelMode.set($event)" (navigate)="navigateContextSource($event)" (legacyEditor)="openLegacyContextEditor()" (detailsChange)="contextDetailsDraft.set($event)" (linksChange)="contextLinksDraft.set($event)" (removeResource)="removeContextResource($event)" (appendResource)="appendContextResource($event)" (pasteImage)="pasteContextImage()" (pasteResources)="pasteContextResources($event)" (save)="saveWorkspaceContext()" (cancelEdit)="resetContextDraft()" (resetDraft)="resetContextDraft()" />}
       <aside class="review-panel">
         <nav class="review-rails" aria-label="Workspace tools">
-          <button class="review-rail" [class.active]="reviewSidebarOpen()" [attr.aria-expanded]="reviewSidebarOpen()" (click)="reviewSidebarOpen.set(!reviewSidebarOpen())" title="Review notes" aria-label="Open review notes"><span class="note-icon" aria-hidden="true">N</span><small>Notes</small>@if (notes().length) { <b>{{ notes().length }}</b> }</button>
-          <button class="review-rail conversation-rail" [class.active]="terminalOpen() && !reviewWorkbenchOpen()" (click)="openTerminal()" title="New or resume a Claude Code, OpenCode or Codex session" aria-label="Agent"><span aria-hidden="true">&gt;_</span><small>Agent</small></button>
-          <button class="review-rail review-mode-rail" [class.active]="terminalOpen() && reviewWorkbenchOpen()" (click)="prepareTerminalReview()" title="Review comparison, current file or selected notes" aria-label="Open code review"><span class="review-mark" aria-hidden="true">R</span><small>Review</small></button>
+          @if(contextApi){<button class="review-rail context-rail" [class.active]="contextPanelOpen()" [attr.aria-expanded]="contextPanelOpen()" (click)="contextPanelOpen()?closeContextWorkspace():openContextWorkspace()" title="Context workspace" aria-label="Open context workspace"><span aria-hidden="true">C</span><small>Context</small></button>}
+          <button class="review-rail" [class.active]="reviewSidebarOpen() && !contextPanelOpen()" [attr.aria-expanded]="reviewSidebarOpen() && !contextPanelOpen()" (click)="toggleContextNotes()" [title]="devopsMode() ? 'Comments · PR ' + activeDevopsPr()!.id : 'Comments'" aria-label="Open comments" [class.devops-rail]="devopsMode()">@if (devopsMode()) { <span class="note-icon devops-icon" aria-hidden="true"><ng-container *ngTemplateOutlet="devopsGlyph"></ng-container></span> } @else { <span class="note-icon" aria-hidden="true"><ng-container *ngTemplateOutlet="bubbleGlyph"></ng-container></span> }<small>Comments</small>@if (notes().length) { <b>{{ notes().length }}</b> }</button>
+          <button class="review-rail conversation-rail" [class.active]="terminalOpen() && !reviewWorkbenchOpen()" (click)="openTerminal()" [title]="agentActivity.label" [attr.aria-description]="agentActivity.label" aria-label="Agent"><span aria-hidden="true">&gt;_</span><small>Agent</small><rift-tab-activity #agentActivity [root]="repository()!.root" [session]="aiTerminal?.state() ?? null" [starting]="aiTerminal?.starting() ?? false" [error]="aiTerminal?.error() ?? ''" [disconnected]="aiTerminal?.disconnected() ?? false" [visible]="terminalOpen() && !reviewWorkbenchOpen() && !(contextPanelOpen() && contextPanelMode()==='full')"/></button>
+          <button class="review-rail review-mode-rail" [class.active]="terminalOpen() && reviewWorkbenchOpen()" (click)="prepareTerminalReview()" [title]="reviewActivity.label" [attr.aria-description]="reviewActivity.label" aria-label="Open code review"><span class="review-mark" aria-hidden="true">R</span><small>Review</small><rift-tab-activity #reviewActivity [root]="repository()!.root" [session]="reviewTerminal?.activitySession() ?? null" [starting]="reviewTerminal?.starting() ?? false" [error]="reviewTerminal?.error() ?? ''" [disconnected]="reviewTerminal?.disconnected() ?? false" [visible]="terminalOpen() && reviewWorkbenchOpen() && !(contextPanelOpen() && contextPanelMode()==='full')"/></button>
         </nav>
         <div class="notes-drawer" [hidden]="!reviewSidebarOpen()">
         @if (reviewSidebarOpen()) {
           <div class="panel-title review-header">
-            <span>Review notes</span>
+            <span>{{ devopsMode() ? "Comments · PR " + activeDevopsPr()!.id : "Comments" }}</span>
             <button (click)="reviewSidebarOpen.set(false)" title="Collapse sidebar" aria-label="Collapse sidebar">×</button>
           </div>
           <div class="review-content">
             <div class="notes-heading">
-              <span>{{ notes().length }} {{ notes().length === 1 ? "note" : "notes" }}</span>
+              <span>{{ notes().length }} {{ notes().length === 1 ? "comment" : "comments" }}@if (devopsDraftCount()) { · <b class="draft-count">{{ devopsDraftCount() }} not pushed</b> }</span>
               <span class="notes-heading-actions">
                 @if (reviewMessage()) { <small>{{ reviewMessage() }}</small> }
                 @if (notes().length > 0) {
@@ -501,30 +549,50 @@
 
             <div class="notes-list">
               @for (note of notes(); track note.id) {
-                <article id="review-note-{{ note.id }}" class="review-note" [class.selected]="isNoteSelected(note.id)" [class.done]="note.done" [class.linked-active]="activeLinkedNoteId() === note.id" (dblclick)="navigateToNote(note)">
-                  <label class="note-select" title="Include note when sending to agent" (dblclick)="$event.stopPropagation()">
+                <article id="review-note-{{ note.id }}" class="review-note" [class.selected]="isNoteSelected(note.id)" [class.done]="note.done" [class.linked-active]="activeLinkedNoteId() === note.id" [class.remote-note]="noteIsRemote(note)" [class.draft-note]="noteIsDraft(note)" (dblclick)="navigateToNote(note)">
+                  <label class="note-select" title="Include when sending to the agent or review" (dblclick)="$event.stopPropagation()">
                     <input type="checkbox" [checked]="isNoteSelected(note.id)" (change)="toggleNoteSelection(note.id)">
-                    <span class="visually-hidden">Select note</span>
+                    <span class="visually-hidden">Select comment</span>
                   </label>
                   <button class="note-location" (click)="navigateToNote(note)">
-                    <strong>{{ shortName(note.filePath) }}</strong>
-                    <span>Lines {{ note.startLine }}{{ note.endLine !== note.startLine ? "-" + note.endLine : "" }}</span>
+                    <strong>{{ note.filePath ? shortName(note.filePath) : "Pull request" }}</strong>
+                    <span>{{ noteLocationLabel(note) }}</span>
                   </button>
+                  @if (noteIsRemote(note)) { <div class="note-meta"><span class="devops-badge" aria-hidden="true"><ng-container *ngTemplateOutlet="devopsGlyph"></ng-container></span><b>{{ note.devops!.author }}</b><span class="thread-status" [attr.data-status]="note.devops!.status">{{ devopsStatusLabel(note.devops!.status) }}</span></div> }
+                  @else if (noteIsDraft(note)) { <div class="note-meta"><span class="draft-badge">Draft · not pushed</span></div> }
                   <p>{{ note.content }}</p>
-                  <button class="note-done" (click)="toggleNoteDone(note.id)" [title]="note.done ? 'Mark note active' : 'Mark note done'" [attr.aria-label]="note.done ? 'Mark note active' : 'Mark note done'">{{ note.done ? "Done" : "Mark done" }}</button>
-                  <button class="note-delete" (click)="deleteNote(note.id)" (dblclick)="$event.stopPropagation()" title="Delete note" aria-label="Delete note">×</button>
+                  @if (note.devops?.replies?.length) {
+                    <ul class="note-replies">
+                      @for (reply of note.devops!.replies; track reply.id) {
+                        <li [class.pending]="reply.pending"><b>{{ reply.author }}</b>@if (reply.pending) { <span class="draft-badge">Draft</span><button class="reply-delete" (click)="deleteReply(note, reply.id)" aria-label="Delete draft reply" title="Delete draft reply">×</button> }<p>{{ reply.content }}</p></li>
+                      }
+                    </ul>
+                  }
+                  @if (replyDraftFor() === note.id) {
+                    <div class="reply-composer" (dblclick)="$event.stopPropagation()">
+                      <textarea rows="3" aria-label="Reply" placeholder="Write a reply… saved as a draft until you push" [value]="replyDraft()" (input)="replyDraft.set($any($event.target).value)" (keydown.meta.enter)="saveReply(note)" (keydown.control.enter)="saveReply(note)"></textarea>
+                      <div><button (click)="replyDraftFor.set(null)">Cancel</button><button class="save-note" (click)="saveReply(note)" [disabled]="!replyDraft().trim()">Save reply</button></div>
+                    </div>
+                  }
+                  <div class="note-actions">
+                    @if (noteIsRemote(note) && devopsMode() && replyDraftFor() !== note.id) { <button class="note-reply" (click)="startReply(note)">Reply</button> }
+                    @if (devopsMode() && (noteIsDraft(note) || pendingReplies(note))) { <button class="note-push" (click)="openPushDialog(note)">Push…</button> }
+                    <button class="note-done" (click)="toggleNoteDone(note.id)" [title]="note.done ? 'Mark active' : 'Mark done'" [attr.aria-label]="note.done ? 'Mark comment active' : 'Mark comment done'">{{ note.done ? "Done" : "Mark done" }}</button>
+                  </div>
+                  @if (!noteIsRemote(note)) { <button class="note-delete" (click)="deleteNote(note.id)" (dblclick)="$event.stopPropagation()" title="Delete comment" aria-label="Delete comment">×</button> }
                 </article>
               } @empty {
                 <div class="notes-empty">
-                  <span class="note-icon">N</span>
-                  <strong>No review notes yet</strong>
-                  <p>Right-click a changed line or selection and choose Add note.</p>
+                  <span class="note-icon"><ng-container *ngTemplateOutlet="bubbleGlyph"></ng-container></span>
+                  <strong>No comments yet</strong>
+                  <p>{{ devopsMode() ? "PR comments appear here. Right-click a changed line or selection and choose Add comment to draft one." : "Right-click a changed line or selection and choose Add comment." }}</p>
                 </div>
               }
             </div>
 
             <div class="notes-actions">
-              <button (click)="copyNotes()" [disabled]="notes().length === 0">Copy notes</button>
+              @if (devopsMode()) { <button class="push-all" (click)="openPushDialog()" [disabled]="!devopsDraftCount()">Push {{ devopsDraftCount() }} to DevOps…</button> }
+              <button (click)="copyNotes()" [disabled]="notes().length === 0">Copy comments</button>
               <button
                 class="primary-agent-action"
                 (click)="sendNotesToAgent()"
@@ -581,11 +649,11 @@
         [style.left.px]="menu.x"
         [style.top.px]="menu.y"
         [attr.role]="noteComposerOpen() || questionComposerOpen() ? 'dialog' : 'menu'"
-        [attr.aria-label]="noteComposerOpen() ? 'Add review note' : questionComposerOpen() ? 'Ask about selection' : 'Selection tools'"
+        [attr.aria-label]="noteComposerOpen() ? 'Add comment' : questionComposerOpen() ? 'Ask about selection' : 'Selection tools'"
       >
         <header><span>Tools</span><small>{{ selectionLabel() }}</small></header>
         @if (noteComposerOpen()) {
-          <label for="review-note">Review note</label>
+          <label for="review-note">{{ devopsMode() ? "Comment · draft for PR " + activeDevopsPr()!.id : "Comment" }}</label>
           <textarea
             id="review-note"
             rows="4"
@@ -598,11 +666,11 @@
           <small class="composer-hint">Enter to add · Shift+Enter for a new line</small>
           <div class="note-composer-actions">
             <button (click)="cancelNote()">Cancel</button>
-            <button class="save-note" (click)="saveNote()" [disabled]="!noteDraft().trim()">Add note</button>
+            <button class="save-note" (click)="saveNote()" [disabled]="!noteDraft().trim()">{{ devopsMode() ? "Save draft" : "Add comment" }}</button>
           </div>
         } @else {
           @if (!allChangesSelected()) {
-            <button role="menuitem" (click)="startNote()"><span class="tool-mark">+</span><span><strong>Add note</strong><small>Attach review feedback</small></span><kbd class="tool-shortcut">{{ platform === "darwin" ? "Cmd+N" : "Ctrl+N" }}</kbd></button>
+            <button role="menuitem" (click)="startNote()"><span class="tool-mark">+</span><span><strong>Add comment</strong><small>{{ devopsMode() ? "Draft a PR comment · push later" : "Attach review feedback" }}</small></span><kbd class="tool-shortcut">{{ platform === "darwin" ? "Cmd+N" : "Ctrl+N" }}</kbd></button>
           }
           <button role="menuitem" (click)="insertTerminalSelection()"><span class="tool-mark" aria-hidden="true">&gt;_</span><span><strong>Insert selection in {{ terminalOpen() && reviewWorkbenchOpen() ? 'Review' : 'Agent' }}</strong><small>Context only — no Enter</small></span><kbd class="tool-shortcut">{{ platform === 'darwin' ? 'Cmd+K' : 'Ctrl+K' }}</kbd></button>
         }
@@ -778,10 +846,65 @@
       </button>
       <span class="positive">+{{ promptReview()?.additions ?? repository()!.additions }}</span>
       <span class="negative">-{{ promptReview()?.deletions ?? repository()!.deletions }}</span>
-      @if (notes().length > 0) { <span>{{ notes().length }} review notes</span> }
+      @if (notes().length > 0) { <span>{{ notes().length }} comments</span> }
       @if (error()) { <span class="status-error" [title]="error()!">{{ error() }}</span> }
       <span class="status-spacer"></span>
       <span>{{ comparisonChanging() ? "Changing comparison..." : "Watching repository" }}</span>
     </footer>
   </main>
+}
+<ng-template #kindFilterTpl>
+            @if (kindCounts().length) {
+              <div class="kind-filter">
+                <button class="kind-button" [class.active]="hiddenKinds().size" [class.fresh]="!kindFilterSeen()" (click)="toggleKindMenu($event)" [attr.aria-expanded]="kindMenuOpen()" aria-haspopup="menu" aria-label="Filter files by kind" title="Show only use cases, endpoints, services… — classified by Context">
+                  <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 3.5h11l-4.2 5v4l-2.6 1v-5z"/></svg><span>{{ kindFilterLabel() }}</span>
+                </button>
+                @if (kindMenuOpen()) {
+                  <div class="kind-backdrop" (click)="kindMenuOpen.set(false)"></div>
+                  <div class="kind-menu" role="menu" [style.top.px]="kindMenuPosition().top" [style.left.px]="kindMenuPosition().left" aria-label="File kinds" (keydown.escape)="kindMenuOpen.set(false)">
+                    <div class="kind-presets">
+                      <button [class.on]="!hiddenKinds().size" (click)="kindPreset('all')">All</button>
+                      @if (hasKinds(['Tests'])) { <button (click)="kindPreset('no-tests')">No tests</button> }
+                      @if (hasKinds(['Use cases','Services'])) { <button (click)="kindPreset(['Use cases','Services'])">Use cases &amp; services</button> }
+                      @if (hasKinds(['Endpoints'])) { <button (click)="kindPreset(['Endpoints'])">Endpoints</button> }
+                    </div>
+                    @for (entry of kindCounts(); track entry.kind) {
+                      <label class="kind-option"><input type="checkbox" [checked]="!hiddenKinds().has(entry.kind)" (change)="toggleKind(entry.kind)"><span>{{ entry.kind }}</span><small>{{ entry.count }}</small></label>
+                    }
+                  </div>
+                }
+              </div>
+            }
+</ng-template>
+
+<ng-template #devopsGlyph><svg class="glyph" viewBox="0 0 16 16" aria-hidden="true"><path d="M14.5 3.9v7.9l-3.3 2.7-5.1-1.9v1.9L3.2 10.8l8.4.7V2.3zM11.7 4.3 6.9 1.5v1.9L2.4 4.8 1.5 6v2.7l1.9.8V5.9z"/></svg></ng-template>
+<ng-template #bubbleGlyph><svg class="glyph" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 3.5h11v7h-6l-3 2.5v-2.5h-2z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg></ng-template>
+<ng-template #commentGlyph let-note><span class="note-icon" [class.devops-icon]="note.devops?.threadId != null">@if (note.devops?.threadId != null) { <ng-container *ngTemplateOutlet="devopsGlyph"></ng-container> } @else { <ng-container *ngTemplateOutlet="bubbleGlyph"></ng-container> }</span></ng-template>
+
+@if (pushDialog(); as dialog) {
+  <div class="modal-backdrop devops-modal-backdrop" (click)="dialog.sending ? null : pushDialog.set(null)"></div>
+  <section class="devops-dialog" role="dialog" aria-modal="true" aria-labelledby="push-title" (keydown.escape)="dialog.sending ? null : pushDialog.set(null)">
+    <header><h2 id="push-title">Push to Azure DevOps · PR {{ activeDevopsPr()?.id }}</h2><p>Only the comments you tick are sent, exactly as written below. Nothing else leaves your machine.</p></header>
+    <ul class="push-list">
+      @for (entry of dialog.entries; track entry.key) {
+        <li><label><input type="checkbox" [checked]="dialog.chosen.has(entry.key)" (change)="togglePushEntry(entry.key)" [disabled]="dialog.sending"><span><strong>{{ entry.label }}</strong><p>{{ entry.content }}</p></span></label></li>
+      }
+    </ul>
+    @if (dialog.error) { <p class="devops-error" role="alert">{{ dialog.error }}</p> }
+    <footer><button (click)="pushDialog.set(null)" [disabled]="dialog.sending">Cancel</button><button class="devops-send" (click)="confirmPush()" [disabled]="dialog.sending || !dialog.chosen.size">{{ dialog.sending ? "Sending…" : "Send " + dialog.chosen.size + " to Azure DevOps" }}</button></footer>
+  </section>
+}
+@if (proposalDialog(); as dialog) {
+  <div class="modal-backdrop devops-modal-backdrop" (click)="proposalDialog.set(null)"></div>
+  <section class="devops-dialog" role="dialog" aria-modal="true" aria-labelledby="proposal-title" (keydown.escape)="proposalDialog.set(null)">
+    <header><h2 id="proposal-title">PR comment proposals</h2><p>From the reviewer's output. Adding one creates a local draft comment you can edit, delete or push later.</p></header>
+    @if (dialog.proposals.length) {
+      <ul class="push-list proposal-list">
+        @for (proposal of dialog.proposals; track $index) {
+          <li><span><strong>{{ proposal.filePath ? proposal.filePath + (proposal.line ? ':' + proposal.line : '') : 'Whole PR' }}</strong><p>{{ proposal.text }}</p></span><button (click)="addProposal($index)" [disabled]="proposal.added">{{ proposal.added ? "Added" : "Add as draft" }}</button></li>
+        }
+      </ul>
+    } @else { <p class="devops-empty">No proposals yet. Run the review; in DevOps mode it ends with a "PR comment proposals" list.</p> }
+    <footer><button (click)="proposalDialog.set(null)">Close</button>@if (dialog.proposals.length) { <button class="devops-send" (click)="addAllProposals()" [disabled]="!proposalsLeft()">Add all as drafts</button> }</footer>
+  </section>
 }

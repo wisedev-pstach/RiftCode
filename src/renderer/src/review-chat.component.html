@@ -1,0 +1,156 @@
+<header class="rc-bar">
+ <div class="rc-title">
+  <strong>Review</strong>
+  <span class="rc-status" role="status" [class.working]="working()">
+   <i aria-hidden="true"></i>{{ providerLabel() }} · {{ working() ? 'Reviewing… ' + elapsed() : sending() ? 'Sending…' : started() ? 'Ready for follow-ups' : 'Read-only review' }}
+  </span>
+ </div>
+ <div class="rc-bar-actions">
+  @if (started() && !working()) {<button class="rc-ghost" (click)="newConversation()" title="Forget this conversation and start fresh">New conversation</button>}
+  @if (working()) {<button class="rc-stop" (click)="stop()" aria-label="Stop session">Stop</button>}
+  <button class="rc-ghost" (click)="back.emit()" aria-label="Back to code">← Code</button>
+ </div>
+</header>
+
+<section class="rc-brief" [class.collapsed]="briefCollapsed()" aria-label="Review brief">
+ <div class="rc-brief-head">
+  <div class="rc-brief-text">
+   <h1>Code review</h1>
+   <p>
+    <span>{{ reviewContext?.comparison }}</span>
+    <span>{{ scopeLabel() }}</span>
+    <span>{{ reviewScope()==='file' ? '1 file' : reviewScope()==='notes' ? selectedNoteCount() + ' selected comments' : (reviewContext?.files?.length || 0) + ((reviewContext?.files?.length || 0) === 1 ? ' changed file' : ' changed files') }}</span>
+    <span>{{ reviewContext?.projectContext ? 'Project context included' : 'No project context' }}</span>
+    @if (reviewContext?.pullRequest) {<span class="pr-chip">PR {{ reviewContext!.pullRequest!.id }}</span>}
+   </p>
+  </div>
+  <div class="rc-brief-actions">
+   @if (briefCollapsed()) {<button class="rc-ghost" (click)="briefCollapsed.set(false)" [attr.aria-expanded]="false" aria-controls="rc-brief-editor">Edit review brief</button>}
+   @if (reviewContext?.pullRequest) {<button class="rc-outline pr-proposals-button" (click)="prProposals.emit(transcript())" [disabled]="!transcript()" title="Turn the reviewer's PR comment proposals into draft comments you can edit and push">PR comment proposals</button>}
+   <button class="primary-button rc-run" (click)="runReview()" [disabled]="!canRun()">{{ sending() && !started() ? 'Starting…' : reviewRuns() ? 'Rerun review' : 'Run review' }}</button>
+  </div>
+ </div>
+ <div id="rc-brief-editor" class="rc-brief-editor" [hidden]="briefCollapsed()">
+  <div class="rc-fields">
+   <label>Scope
+    <select aria-label="Review scope" [value]="reviewScope()" (change)="reviewScope.set($any($event.target).value)">
+     <option value="comparison">Complete comparison</option>
+     <option value="file" [disabled]="!reviewContext?.currentPath">Current file</option>
+     <option value="notes" [disabled]="!selectedNoteCount()">Selected comments ({{ selectedNoteCount() }})</option>
+    </select>
+   </label>
+   <label>Tone
+    <select aria-label="Review tone" [value]="reviewTone()" (change)="reviewTone.set($any($event.target).value)">
+     <option value="professional">Professional</option>
+     <option value="honest">Honest</option>
+    </select>
+   </label>
+   <label>Reviewer
+    <select aria-label="Review provider" [value]="provider()" [disabled]="started()" (change)="provider.set($any($event.target).value)" [title]="started() ? 'Start a new conversation to switch provider' : ''">
+     <option value="claude">Claude Code</option>
+     <option value="opencode">OpenCode</option>
+     <option value="codex">Codex</option>
+    </select>
+   </label>
+  </div>
+  <label class="rc-focus">Review focus <small>optional</small>
+   <textarea aria-label="Review instructions" rows="2" placeholder="Security, regressions, missing tests…" [value]="instructions()" (input)="instructions.set($any($event.target).value)"></textarea>
+  </label>
+  @if (!started()) {
+   <div class="rc-conversation">
+    <div class="rc-segment" role="group" aria-label="Session choice">
+     <button [attr.aria-pressed]="choice()==='new'" (click)="choice.set('new')">New conversation</button>
+     <button [attr.aria-pressed]="choice()==='resume'" (click)="choice.set('resume')">Resume existing</button>
+    </div>
+    @if (choice()==='resume') {
+     <div class="rc-sessions" role="listbox" aria-label="Provider session" [attr.aria-busy]="loadingSessions()">
+      @if (loadingSessions()) {<p class="rc-muted">Finding conversations in this repository…</p>}
+      @for (session of loadingSessions() ? [] : sessions(); track session.id) {
+       <button class="rc-session" role="option" [attr.aria-selected]="resumeId()===session.id" [title]="session.title" (click)="resumeId.set(session.id)">
+        <span>{{ session.title }}</span><time>{{ sessionDate(session.updatedAt) }}</time>
+       </button>
+      }
+      @if (!loadingSessions() && !sessions().length && !sessionError()) {<p class="rc-muted">No {{ providerLabel(provider()) }} conversations in this repository.</p>}
+      @if (sessionError()) {<p class="rc-error-text" role="alert">{{ sessionError() }}</p>}
+     </div>
+    }
+   </div>
+  }
+  <div class="rc-brief-foot">
+   <span class="rc-muted">Read-only: the reviewer can read files and run git inspection commands. Nothing is sent until you run.</span>
+   @if (briefCollapsed() === false && started()) {<button class="rc-ghost" (click)="briefCollapsed.set(true)" aria-controls="rc-brief-editor">Collapse review brief</button>}
+  </div>
+ </div>
+</section>
+
+<section class="rc-context" role="region" aria-label="Review context">
+ <button (click)="notes.emit()">Comments ({{ noteCount() }})</button>
+ <button (click)="insertNotes.emit()" [disabled]="!selectedNoteCount()" [attr.aria-label]="'Insert selected comments (' + selectedNoteCount() + ')'" title="Add selected comments to your message">Insert selected comments ({{ selectedNoteCount() }})</button>
+ <button (click)="copyNotes.emit()" [disabled]="!noteCount()" aria-label="Copy comments">Copy comments</button>
+ <button (click)="insertSelection.emit()" [disabled]="!hasSelection()" aria-label="Insert selection" title="Add the selected diff lines to your message">Insert selection</button>
+</section>
+
+<div class="rc-thread" #scroller (scroll)="onScroll()" aria-live="polite">
+ @if (!started()) {
+  <div class="rc-empty">
+   <div class="rc-empty-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M9 11.5l2 2 4-4.5"/><rect x="4" y="4" width="16" height="16" rx="4"/></svg></div>
+   <h2>Ready when you are</h2>
+   <p>Set the scope, then <strong>Run review</strong>. Findings appear here, with clickable file references. Ask follow-ups below.</p>
+  </div>
+ }
+ @for (block of blocks(); track block.key) {
+  @switch (block.kind) {
+   @case ('user') {
+    @if (block.item.title) {
+     <div class="rc-request">
+      <button class="rc-request-head" (click)="toggleRequest(block.item.id)" [attr.aria-expanded]="openRequests().has(block.item.id)">
+       <span class="rc-request-icon" aria-hidden="true">▸</span><strong>Review request</strong><span>{{ block.item.title }}</span>
+      </button>
+      @if (openRequests().has(block.item.id)) {<pre class="rc-request-body">{{ block.item.text }}</pre>}
+     </div>
+    } @else {
+     <div class="rc-user"><p>{{ block.item.text }}</p></div>
+    }
+   }
+   @case ('tools') {
+    <div class="rc-tools" [class.running]="block.running">
+     <button class="rc-tools-head" (click)="toggleGroup(block.key)" [attr.aria-expanded]="openGroups().has(block.key)">
+      <span class="rc-dot" aria-hidden="true"></span>
+      <span>{{ block.summary }}</span>
+      @if (block.running) {<span class="rc-tools-live">{{ block.items.at(-1)!.name }} {{ block.items.at(-1)!.detail }}</span>}
+      <span class="rc-chevron" aria-hidden="true">{{ openGroups().has(block.key) ? '▾' : '▸' }}</span>
+     </button>
+     @if (openGroups().has(block.key)) {
+      <ul>
+       @for (tool of block.items; track tool.id) {
+        <li [class]="'rc-tool ' + tool.status"><b>{{ tool.name }}</b><code>{{ tool.detail }}</code></li>
+       }
+      </ul>
+     }
+    </div>
+   }
+   @case ('assistant') {
+    <article class="rc-answer generated-markdown" [class.live]="block.item.live" [innerHTML]="block.html" (click)="articleClick($event)"></article>
+   }
+   @case ('notice') {
+    <p class="rc-notice" [class.error]="block.item.tone==='error'" [attr.role]="block.item.tone==='error' ? 'alert' : null">{{ block.item.text }}</p>
+   }
+  }
+ }
+ @if (working()) {
+  <div class="rc-thinking" aria-label="Reviewer is working"><span></span><span></span><span></span><em>{{ elapsed() }}</em></div>
+ }
+</div>
+
+@if (error()) {
+ <div class="rc-error" role="alert"><p>{{ error() }}</p><button class="rc-ghost" (click)="error.set('')" aria-label="Dismiss review error">Dismiss</button></div>
+}
+@if (!available) {<p class="rc-error" role="alert">Review needs the Rift desktop app to run a provider CLI.</p>}
+
+<footer class="rc-composer" [class.disabled]="!started()">
+ <textarea #composer aria-label="Follow-up message" rows="1" [placeholder]="started() ? 'Ask a follow-up…' : 'Run a review first, or ask the reviewer anything…'" [value]="draft()" (input)="draft.set($any($event.target).value)" (keydown)="composerKey($event)"></textarea>
+ <button class="rc-send" (click)="sendDraft()" [disabled]="!draft().trim() || working() || sending()" aria-label="Send message" title="Send (Enter) · Shift+Enter for a new line">
+  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M5.5 11.5L12 5l6.5 6.5"/></svg>
+ </button>
+</footer>
+<p class="rc-hint">Enter to send · Shift+Enter for a new line · Insert actions add to your message without sending · Click a file reference to open it</p>

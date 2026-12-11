@@ -1,10 +1,12 @@
 {
-  "version": "0.8.3",
+  "version": "0.9.0",
   "releaseNotes": [
-    "Review now uses the full workspace; Agent alone retains bottom docking and its live session.",
-    "Compact review brief with aligned Run/Rerun controls, expandable instructions and inspectable sent requests.",
-    "Review references open focused, syntax-coloured Changes diffs or unchanged source with a distinct From Review marker.",
-    "Follow-ups are typed directly in the native CLI; the redundant app-level composer is removed.",
-    "Refreshed repository welcome screen with one clear primary action, friendly Git errors and optional technical details."
+    "Azure DevOps pull requests: pick an open PR (with author and draft label), Rift checks it out, compares against its target and loads the PR description and work items as Context.",
+    "PR comments appear as Comments; reply or add new ones locally and push to Azure DevOps only after you confirm.",
+    "Review is now a clean conversation instead of a terminal: live steps, readable findings with clickable file references, follow-ups and PR comment proposals.",
+    "Filter Changes and Explorer by file kind (services, controllers, tests…) once Context exists; counts follow the filter.",
+    "Context briefing reads better: numbered flows, reference chips, requirement badges and a sources list.",
+    "Explicit Confluence and Azure DevOps work-item/wiki context retrieval, shared with Agent/Review only after you include it.",
+    "Compact Git controls for branch switching, selected-file commits, recent commits, fetch, push and fast-forward merges."
   ]
 }

@@ -1,0 +1,4 @@
+import {defineConfig} from '@playwright/test';
+import {resolve} from 'node:path';
+const evidence=process.env.RIFT_COMPAT_EVIDENCE_DIR??'test-results/context-compatibility';
+export default defineConfig({testDir:'..',testMatch:['ui/context-workspace.spec.ts','ui/remote-context.spec.ts','briefing-harness/briefing-redesign.spec.ts'],timeout:90000,workers:1,outputDir:resolve(evidence,'results'),reporter:[['list'],['json',{outputFile:resolve(evidence,'browser-results.json')}]],use:{baseURL:'http://127.0.0.1:4187',viewport:{width:1440,height:900},launchOptions:{executablePath:process.env.CHROMIUM_EXECUTABLE,args:['--no-sandbox','--disable-dev-shm-usage']}},webServer:{cwd:process.cwd(),command:'node_modules/.bin/vite preview --config tests/briefing-harness/vite.config.ts --host 127.0.0.1 --port 4187 --strictPort',url:'http://127.0.0.1:4187',reuseExistingServer:false}});

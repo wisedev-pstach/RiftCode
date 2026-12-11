@@ -1,5 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import {reviewFixture} from '../fixtures/review-workspace';
+import {reviewChatShim} from '../fixtures/review-chat-shim';
 import {contextPaste} from '../../src/shared/terminal';
 import {promptFixture} from '../fixtures/prompt-checkpoints';
 import {nativeSessionMetadata} from '../fixtures/native-session-metadata';
@@ -73,21 +74,20 @@ test('tracked draft survives Stop during capture and a failed submit without wri
 });
 
 test('Agent label preserves the prompt icon and upright Notes Agent Review rail',async({page})=>{
- await expect(page.locator('.review-rail small')).toHaveText(['Notes','Agent','Review']);
+ await expect(page.locator('.review-rail small')).toHaveText(['Comments','Agent','Review']);
  const agent=page.getByRole('button',{name:'Agent',exact:true});
- await expect(agent.locator('span')).toHaveText('>_');
+ await expect(agent.locator(':scope > span[aria-hidden="true"]')).toHaveText('>_');
  await expect(agent.locator('small')).toHaveCSS('writing-mode','vertical-rl');
  await expect(agent.locator('small')).toHaveCSS('text-orientation','upright');
  await expect(page.locator('rift-ai-terminal .terminal-identity strong')).toHaveText('Agent');
 });
 
 test('selection destination follows full Review and docked Agent without submitting',async({page})=>{
- const agent=page.locator('rift-ai-terminal'),review=page.locator('rift-review-terminal');
+ const agent=page.locator('rift-ai-terminal'),review=page.locator('rift-review-chat');
  await agent.getByRole('button',{name:'Start session',exact:true}).click();
  await agent.getByRole('button',{name:'Dock to bottom',exact:true}).click();
  await page.locator('.diff-row.addition').first().click({button:'right'});await page.keyboard.press('Escape');
  await agent.getByRole('button',{name:'Open Review',exact:true}).click();
- await review.getByRole('button',{name:'Start review session',exact:true}).click();
  await expect(review.locator('.terminal-surface')).toContainText('Ready >');
  await review.getByRole('button',{name:'Insert selection',exact:true}).click();
  const text='Location: src/changed.ts:2-2\nSelected diff:\n```diff\n+new\n```';
@@ -100,18 +100,17 @@ test('selection destination follows full Review and docked Agent without submitt
 });
 
 test('notes destination follows full Review and docked Agent without submitting',async({page})=>{
- const agent=page.locator('rift-ai-terminal'),review=page.locator('rift-review-terminal');
+ const agent=page.locator('rift-ai-terminal'),review=page.locator('rift-review-chat');
  await agent.getByRole('button',{name:'Back to code',exact:true}).click();
  await page.locator('.diff-row.addition').first().click({button:'right'});
- await page.getByRole('menuitem',{name:'Add note'}).click();
- await page.getByRole('textbox',{name:'Review note',exact:true}).fill('Check destination routing.');
- await page.getByRole('button',{name:'Add note',exact:true}).click();
- await page.getByRole('checkbox',{name:'Select note',exact:true}).check();
+ await page.getByRole('menuitem',{name:'Add comment'}).click();
+ await page.getByRole('textbox',{name:'Comment',exact:true}).fill('Check destination routing.');
+ await page.getByRole('button',{name:'Add comment',exact:true}).click();
+ await page.getByRole('checkbox',{name:'Select comment',exact:true}).check();
  await expect(page.getByRole('button',{name:'Insert 1 in Agent',exact:true})).toBeVisible();
  await page.getByRole('button',{name:'Agent',exact:true}).click();
  await agent.getByRole('button',{name:'Start session',exact:true}).click();
  await page.getByRole('button',{name:'Open code review',exact:true}).click();
- await review.getByRole('button',{name:'Start review session',exact:true}).click();
  await expect(review.locator('.terminal-surface')).toContainText('Ready >');
  const reviewInsert=page.getByRole('button',{name:'Insert 1 in Review',exact:true});
  await expect(reviewInsert).toBeVisible();await reviewInsert.click();
@@ -130,7 +129,7 @@ test('Agent dock offers Open Review in the full workspace with no Review dock ac
  await expect(agent.getByRole('button',{name:'Dock to bottom',exact:true})).toHaveAttribute('title','Dock agent');
  await agent.getByRole('button',{name:'Dock to bottom',exact:true}).click();
  await agent.getByRole('button',{name:'Open Review',exact:true}).click();
- const review=page.locator('rift-review-terminal');
+ const review=page.locator('rift-review-chat');
  await expect(review.getByRole('button',{name:'Dock to bottom',exact:true})).toHaveCount(0);
  await expect(page.locator('.workspace')).not.toHaveClass(/terminal-docked/);
  await page.getByRole('button',{name:'Agent',exact:true}).click();
@@ -151,8 +150,8 @@ test('Agent selection insertion and accessible context labels retain context wit
  await agent.getByRole('button',{name:'Dock to bottom',exact:true}).click();
  await page.locator('.diff-row.addition').first().click({button:'right'});await page.keyboard.press('Escape');
  await agent.getByRole('button',{name:'Open Review',exact:true}).click();
- await page.locator('rift-review-terminal').getByRole('button',{name:'Insert selection',exact:true}).click();
- await expect(page.locator('rift-review-terminal').getByRole('textbox',{name:'Pending review context',exact:true})).toHaveValue(/Selected diff/);
+ await page.locator('rift-review-chat').getByRole('button',{name:'Insert selection',exact:true}).click();
+ await expect(page.locator('rift-review-chat').getByRole('textbox',{name:'Pending review context',exact:true})).toHaveValue(/Selected diff/);
  expect(await page.evaluate(()=>(window as any).fixtureCalls.filter((c:any)=>c.start||c.reviewStart||c.stop||c.reviewStop||c.input||c.reviewInput||c.reviewSubmit))).toEqual([]);
 });
 
@@ -162,12 +161,12 @@ for(const width of [1024,1440])for(const theme of ['dark','light'])test(`Agent l
  await page.evaluate(()=>{const banner=document.createElement('div');banner.textContent='SYNTHETIC BROWSER BRIDGE · TEST REPOSITORY · NO PROVIDER CALL';banner.style.cssText='position:fixed;bottom:4px;left:20px;z-index:99999;font:10px sans-serif;color:#8995a1;pointer-events:none';document.body.append(banner);});
  const shot=async(state:string)=>{await page.waitForTimeout(180);await page.screenshot({path:`/opt/data/output/riftcode/agent-label/${theme}-${width}-${state}.png`});};
  const agent=page.locator('rift-ai-terminal');
- await expect(page.locator('.review-rail small')).toHaveText(['Notes','Agent','Review']);
+ await expect(page.locator('.review-rail small')).toHaveText(['Comments','Agent','Review']);
  await expect(agent.getByTitle('Dock agent',{exact:true})).toBeVisible();await shot('rail');
  await agent.getByRole('button',{name:'Start session',exact:true}).click();
  await agent.getByTitle('Dock agent',{exact:true}).click();await shot('agent-docked');
  await agent.getByRole('button',{name:'Open Review',exact:true}).click();
- const review=page.locator('rift-review-terminal');
+ const review=page.locator('rift-review-chat');
  await expect(page.getByRole('button',{name:'Agent',exact:true})).toBeVisible();
  await expect(page.locator('.workspace')).not.toHaveClass(/terminal-docked/);
  await shot('review-full-workspace');
@@ -190,11 +189,10 @@ test('bottom docking retains the live terminal and closing returns original plac
 test('docked Review switches independent retained surfaces while a request is pending and references open above',async({page})=>{
  await page.getByRole('button',{name:'Start session',exact:true}).click();
  await page.getByRole('button',{name:'Open code review',exact:true}).click();
- const review=page.locator('rift-review-terminal');
+ const review=page.locator('rift-review-chat');
  await review.getByRole('textbox',{name:'Review instructions'}).fill('Keep this review draft');
- await review.getByRole('button',{name:'Start review session',exact:true}).click();
  await expect(review.getByRole('button',{name:'Run review',exact:true})).toBeEnabled();
- await page.evaluate(()=>{const f=window as any;f.reviewHost=document.querySelector('rift-review-terminal');f.reviewXterm=document.querySelector('rift-review-terminal .xterm');f.rift.terminalSubmitReview=()=>new Promise(resolve=>f.finishDockedReview=resolve);});
+ await page.evaluate(()=>{const f=window as any;f.reviewHost=document.querySelector('rift-review-chat');f.reviewXterm=document.querySelector('rift-review-chat .xterm');f.rift.terminalSubmitReview=()=>new Promise(resolve=>f.finishDockedReview=resolve);});
  await review.getByRole('button',{name:'Run review',exact:true}).click();
  await page.getByRole('button',{name:'Agent',exact:true}).click();
  await page.locator('rift-ai-terminal').getByRole('button',{name:'Dock to bottom',exact:true}).click();
@@ -209,7 +207,7 @@ test('docked Review switches independent retained surfaces while a request is pe
  await page.getByRole('button',{name:'Open code review',exact:true}).click();
  await review.getByRole('button',{name:'Edit review brief',exact:true}).click();
  await expect(review.getByRole('textbox',{name:'Review instructions'})).toHaveValue('Keep this review draft');
- expect(await page.evaluate(()=>{const f=window as any;return f.reviewHost===document.querySelector('rift-review-terminal')&&f.reviewXterm===document.querySelector('rift-review-terminal .xterm');})).toBe(true);
+ expect(await page.evaluate(()=>{const f=window as any;return f.reviewHost===document.querySelector('rift-review-chat')&&f.reviewXterm===document.querySelector('rift-review-chat .xterm');})).toBe(true);
  expect(await page.evaluate(()=>(window as any).fixtureCalls.filter((c:any)=>c.start||c.reviewStart||c.stop||c.reviewStop||c.input||c.reviewInput))).toEqual([{start:'claude',mode:'edit'},{reviewStart:'claude',mode:'review'}]);
 });
 
@@ -229,14 +227,14 @@ for(const width of [1024,1440])for(const theme of ['dark','light'])test(`docked 
  await page.setViewportSize({width,height:600});await expect.poll(async()=>{const f=(await page.locator('.diff-panel').boundingBox())!,t=(await terminal.boundingBox())!;return f.height>=145&&t.height>=220&&t.y+t.height<=570;}).toBe(true);
  await page.setViewportSize({width,height:900});await expect(separator).toHaveAttribute('aria-valuenow','280');await separator.press('ArrowUp');await expect.poll(async()=>(await terminal.boundingBox())!.height).toBe(300);
  const remembered=(await terminal.boundingBox())!.height;await page.getByRole('button',{name:'Close dock',exact:true}).click();await shot('closed');await page.getByRole('button',{name:'Dock to bottom',exact:true}).click();await expect.poll(async()=>(await terminal.boundingBox())!.height).toBe(remembered);
- await page.getByRole('button',{name:'Open code review',exact:true}).click();const review=page.locator('rift-review-terminal');await review.getByRole('button',{name:'Start review session',exact:true}).click();await review.getByRole('button',{name:'Run review',exact:true}).click();await expect(review.getByText('Request sent',{exact:true})).toBeVisible();await expect(separator).toHaveCount(0);await shot('review-full-workspace');
+ await page.getByRole('button',{name:'Open code review',exact:true}).click();const review=page.locator('rift-review-chat');await review.getByRole('button',{name:'Run review',exact:true}).click();await expect(review.getByText('Request sent',{exact:true})).toBeVisible();await expect(separator).toHaveCount(0);await shot('review-full-workspace');
  expect((await review.locator('.terminal-surface').boundingBox())!.height).toBeGreaterThanOrEqual(120);
- await page.getByRole('button',{name:'Open review notes',exact:true}).click();await shot('review-notes');
+ await page.getByRole('button',{name:'Open comments',exact:true}).click();await shot('review-notes');
  await expect(page.locator('.diff-panel')).toHaveCount(0);expect((await review.boundingBox())!.height).toBeGreaterThan(700);
 });
 
 test('full Review launcher and expanded brief keep controls reachable without docking',async({page})=>{
- await page.setViewportSize({width:1024,height:900});await page.getByRole('button',{name:'Open code review',exact:true}).click();const review=page.locator('rift-review-terminal');
+ await page.setViewportSize({width:1024,height:900});await page.getByRole('button',{name:'Open code review',exact:true}).click();const review=page.locator('rift-review-chat');
  const start=review.getByRole('button',{name:'Start review session',exact:true});await expect(start).toBeVisible();
  expect(await start.evaluate(el=>{const b=el.getBoundingClientRect();return el.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2));})).toBe(true);
  await start.click();await expect(review.getByRole('button',{name:'Run review',exact:true})).toBeEnabled();
@@ -250,7 +248,7 @@ test('docking preserves scrolled terminal output and a pending tracked draft wit
  await page.getByRole('button',{name:'Dock to bottom',exact:true}).click();await page.waitForTimeout(150);await expect(screen).not.toContainText('SCROLL-LINE-299');expect((await screen.textContent())!.match(/SCROLL-LINE-\d+/)![0]).toBe(anchor);
  await page.evaluate(()=>(window as any).fixtureAppend('\r\nNEW-OUTPUT-WHILE-SCROLLED'));await page.waitForTimeout(200);await expect(screen).not.toContainText('NEW-OUTPUT-WHILE-SCROLLED');
  await page.getByRole('separator',{name:'Resize bottom terminal'}).press('ArrowUp');await page.waitForTimeout(100);expect((await screen.textContent())!.match(/SCROLL-LINE-\d+/)![0]).toBe(anchor);
- await page.getByRole('button',{name:'Open review notes',exact:true}).click();await page.waitForTimeout(220);await expect(screen).toContainText(anchor);await expect(screen).not.toContainText('NEW-OUTPUT-WHILE-SCROLLED');await page.getByRole('button',{name:'Open review notes',exact:true}).click();await page.waitForTimeout(220);
+ await page.getByRole('button',{name:'Open comments',exact:true}).click();await page.waitForTimeout(220);await expect(screen).toContainText(anchor);await expect(screen).not.toContainText('NEW-OUTPUT-WHILE-SCROLLED');await page.getByRole('button',{name:'Open comments',exact:true}).click();await page.waitForTimeout(220);
  await page.getByRole('button',{name:'Close dock',exact:true}).click();await page.waitForTimeout(150);expect((await screen.textContent())!.match(/SCROLL-LINE-\d+/)![0]).toBe(anchor);await page.getByRole('button',{name:'Dock to bottom',exact:true}).click();
  await page.locator('rift-ai-terminal summary').click();await page.getByRole('button',{name:'Track a prompt',exact:true}).click();await page.getByRole('textbox',{name:'Tracked prompt'}).fill('Keep draft during layout changes');
  await page.evaluate(()=>{const f=window as any;f.rift.terminalSendTracked=()=>new Promise((_resolve,reject)=>f.rejectDockedTrack=reject);});
@@ -294,8 +292,8 @@ test('original upright rail and direct context actions remain available without 
  await expect(page.locator('.review-rail small').first()).toHaveCSS('text-orientation','upright');
  const actions=page.getByRole('region',{name:'Agent context'});
  await expect(actions).toBeVisible();
- await expect(actions.getByRole('button',{name:'Insert selected notes (0)',exact:true})).toBeDisabled();
- await expect(actions.getByRole('button',{name:'Copy notes',exact:true})).toBeDisabled();
+ await expect(actions.getByRole('button',{name:'Insert selected comments (0)',exact:true})).toBeDisabled();
+ await expect(actions.getByRole('button',{name:'Copy comments',exact:true})).toBeDisabled();
  await expect(actions.getByRole('button',{name:'Insert selection',exact:true})).toBeDisabled();
  await expect(page.locator('rift-ai-terminal details')).not.toHaveAttribute('open','');
 });
@@ -344,12 +342,12 @@ for(const width of [1024,1440])for(const theme of ['dark','light'])test(`review 
  await page.setViewportSize({width,height:900});if(theme==='light')await page.getByRole('button',{name:'Use light theme',exact:true}).click();
  await page.evaluate(()=>{const label=document.createElement('div');label.textContent='SYNTHETIC BROWSER BRIDGE · TEST REPOSITORY · NO PROVIDER CALL';label.style.cssText='position:fixed;bottom:4px;left:20px;z-index:99999;font:10px sans-serif;color:#8995a1;pointer-events:none';document.body.append(label);});
  const shot=(name:string)=>page.screenshot({path:`/opt/data/output/riftcode/review-workbench/${theme}-${width}-${name}.png`});
- const reachable=async(button:any)=>{const result=await button.evaluate((el:HTMLElement)=>{const r=el.getBoundingClientRect(),pane=el.closest('rift-review-terminal,rift-ai-terminal')!.getBoundingClientRect();return {inViewport:r.top>=0&&r.left>=0&&r.right<=innerWidth&&r.bottom<=innerHeight,inPane:r.top>=pane.top&&r.bottom<=pane.bottom,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});expect(result).toEqual({inViewport:true,inPane:true,hit:true});};
+ const reachable=async(button:any)=>{const result=await button.evaluate((el:HTMLElement)=>{const r=el.getBoundingClientRect(),pane=el.closest('rift-review-chat,rift-ai-terminal')!.getBoundingClientRect();return {inViewport:r.top>=0&&r.left>=0&&r.right<=innerWidth&&r.bottom<=innerHeight,inPane:r.top>=pane.top&&r.bottom<=pane.bottom,hit:el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};});expect(result).toEqual({inViewport:true,inPane:true,hit:true});};
  await shot('terminal-closed');
- await page.getByRole('button',{name:'Back to code',exact:true}).click();await page.locator('.diff-row.addition').first().click({button:'right'});await page.getByRole('menuitem',{name:'Add note'}).click();await page.getByRole('textbox',{name:'Review note',exact:true}).fill('Check the error boundary before merging.');await page.getByRole('button',{name:'Add note',exact:true}).click();await page.getByRole('checkbox',{name:'Select note',exact:true}).check();
+ await page.getByRole('button',{name:'Back to code',exact:true}).click();await page.locator('.diff-row.addition').first().click({button:'right'});await page.getByRole('menuitem',{name:'Add comment'}).click();await page.getByRole('textbox',{name:'Comment',exact:true}).fill('Check the error boundary before merging.');await page.getByRole('button',{name:'Add comment',exact:true}).click();await page.getByRole('checkbox',{name:'Select comment',exact:true}).check();
  await page.getByRole('button',{name:'Agent',exact:true}).click();
- const strip=page.locator('rift-ai-terminal').getByRole('region',{name:'Agent context'});await expect(strip.getByRole('button',{name:'Insert selected notes (1)',exact:true})).toBeEnabled();await reachable(strip.getByRole('button',{name:'Insert selected notes (1)',exact:true}));await shot('terminal-notes');
- await strip.getByRole('button',{name:'Insert selected notes (1)',exact:true}).click();await expect(page.getByRole('textbox',{name:'Pending agent context'})).toHaveValue(/src\/changed.ts/);await expect(page.getByRole('textbox',{name:'Pending agent context'})).toHaveValue(/Check the error boundary/);
+ const strip=page.locator('rift-ai-terminal').getByRole('region',{name:'Agent context'});await expect(strip.getByRole('button',{name:'Insert selected comments (1)',exact:true})).toBeEnabled();await reachable(strip.getByRole('button',{name:'Insert selected comments (1)',exact:true}));await shot('terminal-notes');
+ await strip.getByRole('button',{name:'Insert selected comments (1)',exact:true}).click();await expect(page.getByRole('textbox',{name:'Pending agent context'})).toHaveValue(/src\/changed.ts/);await expect(page.getByRole('textbox',{name:'Pending agent context'})).toHaveValue(/Check the error boundary/);
  expect(await page.evaluate(()=>(window as any).fixtureCalls.filter((c:any)=>c.input))).toEqual([]);
  await page.getByRole('button',{name:'Start session',exact:true}).click();await page.getByRole('button',{name:'Insert pending context',exact:true}).click();
  const paste=await page.evaluate(()=>(window as any).fixtureCalls.filter((c:any)=>c.input));expect(paste).toHaveLength(1);expect(paste[0].paste).toBe(true);expect(paste[0].input.endsWith('\r')).toBe(false);await shot('terminal-running-notes');
@@ -359,13 +357,13 @@ for(const width of [1024,1440])for(const theme of ['dark','light'])test(`review 
  await review.getByRole('button',{name:'Resume review session',exact:true}).click();const run=review.getByRole('button',{name:'Run review',exact:true});await expect(run).toBeEnabled();await reachable(run);await shot('review-ready-notes');await run.click();
  const submits=await page.evaluate(()=>(window as any).fixtureCalls.filter((c:any)=>c.reviewSubmit));expect(submits).toHaveLength(1);expect(submits[0].text).toContain('Scope: selected notes');expect(submits[0].text).toContain('Check the error boundary');expect(submits[0].text).toContain('Prioritize regressions');
  await review.locator('.xterm-helper-textarea').focus();await page.keyboard.type('Explain the highest priority finding.');await page.keyboard.press('Enter');await shot('review-native-input-notes');
- await page.getByRole('button',{name:'Open review notes',exact:true}).click();await shot('review-notes-closed');
+ await page.getByRole('button',{name:'Open comments',exact:true}).click();await shot('review-notes-closed');
  expect(await page.locator('.review-rail small').first().evaluate(el=>({writing:getComputedStyle(el).writingMode,orientation:getComputedStyle(el).textOrientation}))).toEqual({writing:'vertical-rl',orientation:'upright'});
  await page.getByRole('button',{name:'Agent',exact:true}).click();await expect(page.locator('rift-ai-terminal .terminal-status')).toHaveText('running');
 });
 
 test('narrow sidebar labels and actions have separate unclipped hit targets across views',async({page})=>{
- await page.setViewportSize({width:1024,height:900});await page.getByRole('button',{name:'Open review notes',exact:true}).click();
+ await page.setViewportSize({width:1024,height:900});await page.getByRole('button',{name:'Open comments',exact:true}).click();
  for(const theme of ['dark','light']){
   if(theme==='light')await page.getByRole('button',{name:'Use light theme',exact:true}).click();
   for(const view of ['terminal','review','code']){
@@ -384,7 +382,6 @@ test('review dispatch collapses immediately while IPC is pending and restores in
  await page.getByRole('button',{name:'Open code review',exact:true}).click();
  const review=page.getByRole('region',{name:'Code review workbench'});
  await review.getByRole('textbox',{name:'Review instructions'}).fill('Synthetic pending instructions');
- await review.getByRole('button',{name:'Start review session',exact:true}).click();
  await expect(review.getByRole('button',{name:'Run review',exact:true})).toBeEnabled();
  const before=(await review.locator('.terminal-surface').boundingBox())!.height;
  await page.evaluate(()=>{const f=window as any;f.rift.terminalSubmitReview=()=>new Promise((resolve,reject)=>{f.resolveReview=resolve;f.rejectReview=reject;});});
@@ -408,16 +405,15 @@ for(const provider of ['claude','opencode','codex'])test(`new ${provider} ordina
  await page.getByRole('button',{name:'Open code review',exact:true}).click();
  const review=page.getByRole('region',{name:'Code review workbench'});
  await review.getByRole('combobox',{name:'Review provider'}).selectOption(provider);
- await review.getByRole('button',{name:'Start review session',exact:true}).click();
  await expect(review.locator('.terminal-identity')).toContainText('Review');await expect(review.locator('.terminal-status')).toHaveText('running');
  expect(await page.evaluate(()=>(window as any).fixtureCalls.filter((c:any)=>c.start||c.reviewStart))).toEqual([{start:provider,mode:'edit'},{reviewStart:provider,mode:'review'}]);
 });
 
 test('accepted review brief collapses for output and reopens without submitting or rewriting its snapshot',async({page})=>{
- await page.setViewportSize({width:1024,height:900});await page.getByRole('button',{name:'Open review notes',exact:true}).click();await page.getByRole('button',{name:'Open code review',exact:true}).click();
+ await page.setViewportSize({width:1024,height:900});await page.getByRole('button',{name:'Open comments',exact:true}).click();await page.getByRole('button',{name:'Open code review',exact:true}).click();
  const review=page.getByRole('region',{name:'Code review workbench'});
  await review.getByRole('combobox',{name:'Review scope'}).selectOption('file');await review.getByRole('combobox',{name:'Review tone'}).selectOption('honest');await review.getByRole('textbox',{name:'Review instructions'}).fill('Check the boundary');
- await review.getByRole('button',{name:'Start review session',exact:true}).click();const run=review.getByRole('button',{name:'Run review',exact:true});await expect(run).toBeEnabled();
+ const run=review.getByRole('button',{name:'Run review',exact:true});await expect(run).toBeEnabled();
  const before=(await review.locator('.terminal-surface').boundingBox())!.height;
  await page.evaluate(()=>{const f=window as any,submit=f.rift.terminalSubmitReview;f.restoreSubmit=()=>f.rift.terminalSubmitReview=submit;f.rift.terminalSubmitReview=async()=>{throw new Error('uncertain write');};});
  await run.click();await expect(review.getByRole('alert')).toContainText('uncertain');await expect(review.getByRole('textbox',{name:'Review instructions'})).toHaveValue('Check the boundary');
@@ -445,8 +441,7 @@ for(const provider of ['claude','opencode','codex'])test(`actual harmless PTY pa
   await page.getByRole('combobox',{name:'Agent provider'}).selectOption(provider);await page.getByRole('combobox',{name:'Session intent'}).selectOption('edit');await page.getByRole('button',{name:'Start session',exact:true}).click();
   await expect(page.locator('rift-ai-terminal .terminal-status')).toHaveText('running');const edit=fixture.workspace.terminal.read(null,0).state!;
   await page.getByRole('button',{name:'Open code review',exact:true}).click();const review=page.getByRole('region',{name:'Code review workbench'});
-  await review.getByRole('combobox',{name:'Review provider'}).selectOption(provider);await review.getByRole('combobox',{name:'Review scope'}).selectOption('file');await review.getByRole('textbox',{name:'Review instructions'}).fill('Check the boundary.');await review.getByRole('button',{name:'Start review session',exact:true}).click();
-  const run=review.getByRole('button',{name:'Run review',exact:true});await expect(run).toBeEnabled();expect((await fixture.bytes()).length).toBe(0);
+  await review.getByRole('combobox',{name:'Review provider'}).selectOption(provider);await review.getByRole('combobox',{name:'Review scope'}).selectOption('file');await review.getByRole('textbox',{name:'Review instructions'}).fill('Check the boundary.');const run=review.getByRole('button',{name:'Run review',exact:true});await expect(run).toBeEnabled();expect((await fixture.bytes()).length).toBe(0);
   expect(fixture.workspace.terminal.read(edit.id,0).data).toMatch(/INITIAL_SIZE=\d+x\d+/);expect(fixture.workspace.terminal.read(edit.id,0).data).not.toContain('RESIZED=');
   expect(fixture.workspace.review.read(null,0).data).toMatch(/INITIAL_SIZE=\d+x\d+/);expect(fixture.workspace.review.read(null,0).data).not.toContain('RESIZED=');
   await run.click();const request=await review.locator('.review-request-snapshot pre').textContent();expect(request).toContain('Comparison: Working tree');expect(request).toContain('src/changed.ts');expect(request).toContain('Check the boundary.');
@@ -476,7 +471,7 @@ for(const provider of ['claude','opencode','codex'])test(`actual harmless PTY pa
 test('review waits for explicit CLI readiness and preserves prepared instructions on uncertain submit without automatic retry',async({page})=>{
  await page.getByRole('button',{name:'Open code review',exact:true}).click();const review=page.getByRole('region',{name:'Code review workbench'});
  await page.evaluate(()=>{const f=window as any,read=f.rift.terminalRead;f.reviewInputReady=false;f.rift.terminalRead=async(id:string|null,cursor:number,slot?:string)=>{const result=await read(id,cursor,slot);if(slot==='review'&&result.state){const text=f.reviewInputReady?'\x1b[?2004hReady > ':'Trust this repository? > ';return {...result,data:text.slice(cursor),cursor:text.length};}return result;};});
- await review.getByRole('button',{name:'Start review session',exact:true}).click();await expect(review.locator('.terminal-status')).toHaveText('running');
+ await expect(review.locator('.terminal-status')).toHaveText('running');
  await expect(review.getByRole('button',{name:'Run review',exact:true})).toBeDisabled();expect(await page.evaluate(()=>(window as any).fixtureCalls.filter((c:any)=>c.reviewSubmit))).toEqual([]);
  // The user resolves native trust/login themselves. Readiness only enables an explicit action.
  await page.evaluate(()=>(window as any).reviewInputReady=true);
@@ -490,6 +485,7 @@ test('review waits for explicit CLI readiness and preserves prepared instruction
 });
 
 test.beforeEach(async ({page}) => {
+ await reviewChatShim(page);
  await page.addInitScript(() => {
   // Explicit substitute bridge; no provider credentials, network or real repository data.
   localStorage.setItem('rift:theme','dark');
@@ -521,10 +517,54 @@ test.beforeEach(async ({page}) => {
  page.on('pageerror',error=>console.error('PAGE ERROR',error.message));
 });
 
+test('modernized Review output stays readable in dark and narrow light with retained native input',async({page})=>{
+ const review=page.locator('rift-review-chat');
+ await page.getByRole('button',{name:'Start session',exact:true}).click();
+ await page.getByRole('button',{name:'Open code review',exact:true}).click();
+ await review.getByRole('textbox',{name:'Review instructions'}).fill('Check error handling and test coverage.');
+ await expect(review.getByRole('button',{name:'Run review',exact:true})).toBeEnabled();
+ await page.evaluate(()=>{const f=window as any;f.reviewIdentity={host:document.querySelector('rift-review-chat'),xterm:document.querySelector('rift-review-chat .xterm'),instance:f.__contextXterms.get(document.querySelector('rift-review-chat'))};const label=document.createElement('div');label.textContent='SYNTHETIC APP BRIDGE · FIXTURE OUTPUT · NO PROVIDER CALL';label.style.cssText='position:fixed;bottom:4px;left:20px;z-index:99999;font:10px sans-serif;color:#8995a1;pointer-events:none';document.body.append(label);});
+ await review.getByRole('button',{name:'Run review',exact:true}).click();
+ await expect(review.getByText('Request sent',{exact:true})).toBeVisible();
+ await expect(review.locator('.terminal-surface')).toContainText('LOCAL REVIEW FIXTURE');
+ const snapshot=await review.locator('.review-request-snapshot pre').textContent();
+ for(const theme of ['dark','light']){
+  if(theme==='light'){await page.setViewportSize({width:1024,height:900});await page.getByRole('button',{name:'Use light theme',exact:true}).click();await page.getByRole('button',{name:'Open comments',exact:true}).click();}
+  const surface=await review.locator('.terminal-surface').boundingBox();expect(surface!.height).toBeGreaterThan(280);
+  for(const name of ['Edit review brief','Rerun review'])expect(await review.getByRole('button',{name,exact:true}).evaluate(el=>{const r=el.getBoundingClientRect();return r.right<=innerWidth&&r.bottom<=innerHeight&&el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));})).toBe(true);
+  await review.locator('.xterm-helper-textarea').focus();await expect(review.locator('.xterm-helper-textarea')).toBeFocused();await page.keyboard.type('Explain this boundary');
+  await page.screenshot({path:`/opt/data/output/riftcode/review-workspace-modernization/running-${theme}.png`});
+ }
+ await review.getByRole('button',{name:'Edit review brief',exact:true}).click();await review.getByRole('textbox',{name:'Review instructions'}).fill('Unsent changed draft');expect(await review.locator('.review-request-snapshot pre').textContent()).toBe(snapshot);
+ await page.screenshot({path:'/opt/data/output/riftcode/review-workspace-modernization/brief-light-narrow.png'});
+ await page.getByRole('button',{name:'Agent',exact:true}).click();await page.getByRole('button',{name:'Open code review',exact:true}).click();
+ expect(await page.evaluate(()=>{const f=window as any,i=f.reviewIdentity,h=document.querySelector('rift-review-chat');return i.host===h&&i.xterm===h?.querySelector('.xterm')&&i.instance===f.__contextXterms.get(h);})).toBe(true);
+ const calls=await page.evaluate(()=>(window as any).fixtureCalls);expect(calls.filter((c:any)=>c.reviewSubmit)).toHaveLength(1);expect(calls.filter((c:any)=>c.reviewStart)).toHaveLength(1);expect(calls.filter((c:any)=>c.reviewStop||c.stop)).toHaveLength(0);expect(calls.filter((c:any)=>c.reviewInput).length).toBeGreaterThan(0);
+});
+
+test('modernized Review setup leads with brief and progressively discloses session settings',async({page})=>{
+ await page.getByRole('button',{name:'Open code review',exact:true}).click();
+ const review=page.locator('rift-review-chat');
+ await page.evaluate(()=>{const label=document.createElement('div');label.textContent='SYNTHETIC APP BRIDGE · NO PROVIDER CALL';label.style.cssText='position:fixed;bottom:4px;left:20px;z-index:99999;font:10px sans-serif;color:#8995a1;pointer-events:none';document.body.append(label);});
+ await page.screenshot({path:'/opt/data/output/riftcode/review-workspace-modernization/setup-current.png'});
+ await expect(review.getByRole('heading',{name:'Code review',exact:true})).toBeVisible();
+ await expect(review.getByText('Review workspace',{exact:true})).toBeVisible();
+ await expect(review.getByRole('button',{name:'Start review session',exact:true})).toBeVisible();
+ await expect(review.getByRole('combobox',{name:'Review provider'})).toBeHidden();
+ await review.locator('.review-session-settings > summary').click();
+ await expect(review.getByRole('combobox',{name:'Review provider'})).toBeVisible();
+ await review.getByRole('button',{name:'Resume existing',exact:true}).click();
+ await expect(review.getByRole('listbox',{name:'Provider session',exact:true})).toBeVisible();
+ expect(await page.evaluate(()=>(window as any).fixtureCalls.filter((c:any)=>c.start||c.reviewStart||c.reviewSubmit||c.reviewStop))).toEqual([]);
+ await review.getByRole('button',{name:'New session',exact:true}).click();
+ await review.locator('.review-session-settings > summary').click();
+ await page.screenshot({path:'/opt/data/output/riftcode/review-workspace-modernization/setup-dark.png'});
+});
+
 test('compact right rail preserves Notes Agent Review and never relabels or submits an active edit session',async({page})=>{
  await expect(page.locator('.review-rails')).toBeVisible();
  await expect(page.locator('.workspace-navigation')).toHaveCount(0);
- await expect(page.locator('.review-rail small')).toHaveText(['Notes','Agent','Review']);
+ await expect(page.locator('.review-rail small')).toHaveText(['Comments','Agent','Review']);
  await page.getByRole('combobox',{name:'Session intent'}).selectOption('edit');
  await page.getByRole('button',{name:'Start session',exact:true}).click();
  await expect(page.locator('rift-ai-terminal .terminal-status')).toHaveText('running');
@@ -537,13 +577,13 @@ test('compact right rail preserves Notes Agent Review and never relabels or subm
  await page.getByRole('button',{name:'Open code review',exact:true}).click();
  await expect(page.locator('.review-mode-rail')).toHaveClass(/active/);
  await expect(page.getByRole('textbox',{name:'Review instructions'})).toHaveValue('Keep my unsent review draft');
- await page.getByRole('button',{name:'Open review notes',exact:true}).click();
+ await page.getByRole('button',{name:'Open comments',exact:true}).click();
  await expect(page.locator('.review-rails')).toBeVisible();
  await page.getByRole('button',{name:'Agent',exact:true}).click();
  await expect(page.locator('rift-ai-terminal')).toBeVisible();
  await page.locator('rift-ai-terminal').getByRole('button',{name:'Back to code',exact:true}).click();
  await expect(page.locator('.diff-panel')).toBeVisible();
- await expect(page.getByRole('button',{name:'Open review notes',exact:true})).toHaveCount(1);
+ await expect(page.getByRole('button',{name:'Open comments',exact:true})).toHaveCount(1);
  await page.getByRole('button',{name:'Agent',exact:true}).click();
  await expect(page.locator('rift-ai-terminal .terminal-status')).toHaveText('running');
  expect(await page.evaluate(()=>(window as any).fixtureCalls.filter((c:any)=>c.start||c.stop||c.input))).toEqual([{start:'claude',mode:'edit'}]);
@@ -684,7 +724,7 @@ test('chrome typography and pane baselines remain readable rather than micro con
 test('code controls stay aligned and legible with the notes inspector at 1024px',async({page})=>{
  await page.setViewportSize({width:1024,height:900});
  await page.getByRole('button',{name:'Back to code',exact:true}).click();
- await page.locator('.review-rails').getByRole('button',{name:'Open review notes',exact:true}).click();
+ await page.locator('.review-rails').getByRole('button',{name:'Open comments',exact:true}).click();
  await expect.poll(()=>page.locator('.diff-panel').evaluate(el=>el.getBoundingClientRect().width)).toBe(460);
  const controls=await page.locator('.diff-options > button').evaluateAll(els=>els.map(el=>({h:el.getBoundingClientRect().height,y:el.getBoundingClientRect().y,right:el.getBoundingClientRect().right,font:parseFloat(getComputedStyle(el).fontSize)})));
  expect(controls.every(c=>c.h===32&&c.font>=12)).toBe(true);
@@ -723,14 +763,14 @@ for(const theme of ['dark','light'])test(`notes inspector ${theme} has readable 
  if(theme==='light')await page.getByRole('button',{name:'Use light theme'}).click();
  await page.getByRole('button',{name:'Back to code',exact:true}).click();
  await page.locator('.diff-row.addition').first().click({button:'right'});
- await page.getByRole('menuitem',{name:'Add note'}).click();
- await page.getByRole('textbox',{name:'Review note',exact:true}).fill('Readable review feedback.');
- await page.getByRole('button',{name:'Add note',exact:true}).click();
- await page.getByRole('checkbox',{name:'Select note',exact:true}).check();
+ await page.getByRole('menuitem',{name:'Add comment'}).click();
+ await page.getByRole('textbox',{name:'Comment',exact:true}).fill('Readable review feedback.');
+ await page.getByRole('button',{name:'Add comment',exact:true}).click();
+ await page.getByRole('checkbox',{name:'Select comment',exact:true}).check();
  expect((await page.locator('.review-header').boundingBox())!.height).toBe(56);
  expect(await page.locator('.review-note p').evaluate(el=>parseFloat(getComputedStyle(el).fontSize))).toBeGreaterThanOrEqual(13);
  expect(await page.locator('.note-location strong').evaluate(el=>parseFloat(getComputedStyle(el).fontSize))).toBeGreaterThanOrEqual(12);
- expect((await page.getByRole('button',{name:'Mark note done'}).boundingBox())!.height).toBeGreaterThanOrEqual(32);
+ expect((await page.getByRole('button',{name:'Mark comment done'}).boundingBox())!.height).toBeGreaterThanOrEqual(32);
  const action=page.locator('.notes-actions .primary-agent-action');
  expect(await action.evaluate(el=>getComputedStyle(el).color)).toBe(theme==='light'?'rgb(37, 49, 62)':'rgb(225, 230, 237)');
 });
@@ -740,7 +780,7 @@ test('narrow retained session identity keeps provider status readable instead of
  await page.getByRole('button',{name:'Resume existing',exact:true}).click();
  await page.getByRole('listbox',{name:'Provider session',exact:true}).getByRole('option').first().click();
  await page.getByRole('button',{name:'Resume session',exact:true}).click();
- await page.getByRole('button',{name:'Open review notes',exact:true}).click();
+ await page.getByRole('button',{name:'Open comments',exact:true}).click();
  await expect.poll(()=>page.locator('rift-ai-terminal').evaluate(el=>el.getBoundingClientRect().width)).toBe(460);
  await expect.poll(()=>page.locator('rift-ai-terminal .terminal-identity small').evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
 });
@@ -766,11 +806,11 @@ test('refresh discovery does not expose stale selectable conversations while awa
 });
 
 for(const reviewSlot of [false,true])for(const notes of [false,true])test(`startup geometry already matches settled running surface before first provider output: review=${reviewSlot} notes=${notes}`,async({page})=>{
- if(notes)await page.getByRole('button',{name:'Open review notes',exact:true}).click();
+ if(notes)await page.getByRole('button',{name:'Open comments',exact:true}).click();
  if(reviewSlot)await page.getByRole('button',{name:'Open code review',exact:true}).click();
  await page.evaluate(()=>{const f=window as any,start=f.rift.terminalStart;f.sizes=[];f.rift.terminalStart=(p:string,m:string,c:number,r:number,...rest:any[])=>{f.sizes.push({start:true,c,r});return start(p,m,c,r,...rest);};f.rift.terminalResize=async(_id:string,c:number,r:number)=>{f.sizes.push({start:false,c,r});};});
  await page.getByRole('button',{name:reviewSlot?'Start review session':'Start session',exact:true}).click();
- await expect(page.locator((reviewSlot?'rift-review-terminal':'rift-ai-terminal')+' .terminal-status')).toHaveText('running');await page.waitForTimeout(250);
+ await expect(page.locator((reviewSlot?'rift-review-chat':'rift-ai-terminal')+' .terminal-status')).toHaveText('running');await page.waitForTimeout(250);
  const sizes=await page.evaluate(()=>(window as any).sizes);
  expect(sizes.length).toBeGreaterThan(0);
  expect(sizes.map(({c,r}:any)=>({c,r}))).toEqual(sizes.map(()=>({c:sizes[0].c,r:sizes[0].r})));
@@ -859,7 +899,6 @@ test('Review changes prepares complete comparison context without starting or su
  await expect(review.locator('.review-scope-preview')).toContainText('HEAD → working tree');
  expect(await page.evaluate(()=>(window as any).fixtureCalls.filter((c:any)=>c.start||c.input||c.reviewStart||c.reviewSubmit))).toEqual([]);
  await page.screenshot({path:'test-results/terminal-review-context.png'});
- await review.getByRole('button',{name:'Start review session',exact:true}).click();
  expect(await page.evaluate(()=>(window as any).fixtureCalls.filter((c:any)=>c.reviewSubmit))).toEqual([]);
  await review.getByRole('button',{name:'Run review',exact:true}).click();
  const calls=await page.evaluate(()=>(window as any).fixtureCalls.filter((c:any)=>c.reviewSubmit));
@@ -974,7 +1013,7 @@ for(const width of [1024,1440])for(const theme of ['dark','light']) {
   if(theme==='light')await page.getByRole('button',{name:'Use light theme'}).click();
   const toolbar=page.locator('rift-ai-terminal .terminal-toolbar');
   expect((await toolbar.boundingBox())!.height).toBeLessThan(120);
-  await expect(page.getByRole('button',{name:'Open review notes',exact:true})).toBeVisible();
+  await expect(page.getByRole('button',{name:'Open comments',exact:true})).toBeVisible();
   await expect(page.locator('.review-rails')).toBeVisible();
   await page.getByRole('button',{name:/^(Start|Resume) session$/,exact:true}).click();
   await page.waitForTimeout(250);
@@ -1151,7 +1190,7 @@ for(const replacement of ['repository','newer-navigation'] as const) {
   if(replacement==='repository')await page.getByRole('button',{name:'terminal-fixture',exact:true}).click();
   else {await navigate();await expect(page.locator('.source-target')).toContainText('line12');}
   if(replacement==='newer-navigation')await page.getByRole('button',{name:'Agent',exact:true}).click();
-  await page.getByRole('button',{name:'Open review notes',exact:true}).click();
+  await page.getByRole('button',{name:'Open comments',exact:true}).click();
   await expect(page.getByText('Review notes',{exact:true})).toBeVisible();
   await page.evaluate(()=>(window as any).rejectNavigation(new Error('Obsolete navigation failure')));
   await page.waitForTimeout(150);
@@ -1275,14 +1314,14 @@ test('notes and selected diff insert as context only and CLI shortcuts are not s
  expect(calls[0].input.endsWith('\r')).toBe(false);
  await page.getByRole('button',{name:'Back to code',exact:true}).click();
  await line.click({button:'right'});
- await page.getByRole('menuitem',{name:'Add note'}).click();
- await page.getByRole('textbox',{name:'Review note',exact:true}).fill('Synthetic fixture note only');
- await page.getByRole('button',{name:'Add note',exact:true}).click();
- await page.getByRole('checkbox',{name:'Select note',exact:true}).check();
+ await page.getByRole('menuitem',{name:'Add comment'}).click();
+ await page.getByRole('textbox',{name:'Comment',exact:true}).fill('Synthetic fixture note only');
+ await page.getByRole('button',{name:'Add comment',exact:true}).click();
+ await page.getByRole('checkbox',{name:'Select comment',exact:true}).check();
  await page.getByRole('button',{name:'Agent',exact:true}).click();
  await page.locator('rift-ai-terminal summary').click();
- await page.locator('rift-ai-terminal').getByRole('button',{name:'Copy notes',exact:true}).click();
- await page.getByRole('button',{name:'Insert selected notes (1)'}).click();
+ await page.locator('rift-ai-terminal').getByRole('button',{name:'Copy comments',exact:true}).click();
+ await page.getByRole('button',{name:'Insert selected comments (1)'}).click();
  await expect.poll(()=>page.evaluate(()=>(window as any).fixtureCalls.filter((c:any)=>c.paste).length)).toBe(2);
  calls=await page.evaluate(()=>(window as any).fixtureCalls);
  expect(calls.find((c:any)=>c.copy).copy).toContain('Synthetic fixture note only');
@@ -1317,7 +1356,8 @@ test('terminal-first workspace retains session, inserts selection without Enter 
 });
 
 for(const width of [1024,1440])for(const theme of ['dark','light'])test(`native metadata fixture parity ${theme} ${width} across all providers`,async({page})=>{
- test.setTimeout(60000);
+ // Host-contention replay completed unchanged assertions after 82s; observation budget only.
+ test.setTimeout(180000);
  const sessions=await nativeSessionMetadata();
  await page.setViewportSize({width,height:900});
  await page.emulateMedia({reducedMotion:'reduce'});
@@ -1381,7 +1421,8 @@ for(const width of [1024,1440])for(const theme of ['dark','light'])test(`native 
 
 for(const width of [1024,1280,1440])for(const theme of ['dark','light']) {
  test(`visual evidence ${theme} ${width}: launcher loading running inspector`,async({page})=>{
-  test.setTimeout(60000);
+  // Host-contention replay completed all assertions after 109s; no application deadline changes.
+  test.setTimeout(180000);
   await page.setViewportSize({width,height:900});
   await page.emulateMedia({reducedMotion:'reduce'});
   await expect(page.getByRole('region',{name:'Launch AI session'})).toBeVisible();
@@ -1419,10 +1460,10 @@ for(const width of [1024,1280,1440])for(const theme of ['dark','light']) {
   await page.keyboard.press('Escape');
   await page.getByRole('button',{name:'Back to code',exact:true}).click();
   await page.locator('.diff-row.addition').first().click({button:'right'});
-  await page.getByRole('menuitem',{name:'Add note'}).click();
-  await page.getByRole('textbox',{name:'Review note',exact:true}).fill('Check cancellation when switching repositories. Preserve unsent context.');
-  await page.getByRole('button',{name:'Add note',exact:true}).click();
-  await page.getByRole('checkbox',{name:'Select note',exact:true}).check();
+  await page.getByRole('menuitem',{name:'Add comment'}).click();
+  await page.getByRole('textbox',{name:'Comment',exact:true}).fill('Check cancellation when switching repositories. Preserve unsent context.');
+  await page.getByRole('button',{name:'Add comment',exact:true}).click();
+  await page.getByRole('checkbox',{name:'Select comment',exact:true}).check();
   await expect(page.locator('.review-panel')).toContainText('Check cancellation');
   await capture('code-notes');
   await page.locator('.diff-row.addition').first().click({button:'right'});
@@ -1452,7 +1493,7 @@ for(const width of [1024,1280,1440])for(const theme of ['dark','light']) {
 for(const theme of ['dark','light'])test(`slim dock Context keyboard menu stays inside minimum dock with Notes open ${theme}`,async({page})=>{
  await page.setViewportSize({width:1024,height:900});if(theme==='light')await page.getByRole('button',{name:'Use light theme',exact:true}).click();
  const agent=page.locator('rift-ai-terminal');await agent.getByRole('button',{name:'Start session',exact:true}).click();await expect(agent.locator('.terminal-surface')).toContainText('Ready >');await agent.getByRole('button',{name:'Dock to bottom',exact:true}).click();
- await page.getByRole('separator',{name:'Resize bottom terminal'}).press('Home');await agent.getByRole('button',{name:'Notes (0)',exact:true}).click();await expect(page.locator('.workspace')).toHaveClass(/review-open/);
+ await page.getByRole('separator',{name:'Resize bottom terminal'}).press('Home');await agent.getByRole('button',{name:'Comments (0)',exact:true}).click();await expect(page.locator('.workspace')).toHaveClass(/review-open/);
  const before=await page.evaluate(()=>(window as any).fixtureCalls.filter((c:any)=>c.input||c.start||c.stop));
  const trigger=agent.locator('.terminal-context-menu summary');await trigger.focus();await trigger.press('Enter');await expect(trigger).toHaveAttribute('aria-expanded','true');
  const bounds=await agent.locator('.terminal-context-actions').evaluate(el=>{const b=el.getBoundingClientRect(),p=el.closest('rift-ai-terminal')!.getBoundingClientRect();return {inside:b.left>=p.left&&b.right<=p.right&&b.top>=p.top&&b.bottom<=p.bottom,hit:[...el.querySelectorAll('button')].every(c=>{const r=c.getBoundingClientRect();return c.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));})};});
@@ -1461,7 +1502,7 @@ for(const theme of ['dark','light'])test(`slim dock Context keyboard menu stays 
  await expect(agent.locator('.terminal-identity').getByRole('status')).toHaveText('running');
  await expect(agent.locator('.terminal-identity strong')).not.toHaveAttribute('title');
  await expect(agent.locator('.terminal-identity')).toHaveAttribute('title',/Claude Code · Edit · running · \/fixture\/repo/);
- for(const name of ['Close dock','Open Review','Stop session','Notes (0)','Insert selected notes (0)','Copy notes','Insert selection'])await expect(agent.getByRole('button',{name,exact:true})).toHaveAttribute('title',/.+/);
+ for(const name of ['Close dock','Open Review','Stop session','Comments (0)','Insert selected comments (0)','Copy comments','Insert selection'])await expect(agent.getByRole('button',{name,exact:true})).toHaveAttribute('title',/.+/);
  expect(await page.evaluate(()=>(window as any).fixtureCalls.filter((c:any)=>c.input||c.start||c.stop))).toEqual(before);
 });
 
@@ -1472,13 +1513,13 @@ for(const width of [1024,1440])for(const theme of ['dark','light'])test(`compact
  const baseline=process.env.COMPACT_BASELINE==='1',phase=baseline?'before':'after';
  await page.setViewportSize({width,height:900});if(theme==='light')await page.getByRole('button',{name:'Use light theme',exact:true}).click();
  await page.evaluate(()=>{const b=document.createElement('div');b.textContent='SYNTHETIC BRIDGE · HARMLESS FIXTURE · NO PROVIDER CALL';b.style.cssText='position:fixed;bottom:3px;left:20px;font:10px sans-serif;z-index:9999;color:#8793a0;pointer-events:none';document.body.append(b);});
- const agent=page.locator('rift-ai-terminal'),review=page.locator('rift-review-terminal');
+ const agent=page.locator('rift-ai-terminal'),review=page.locator('rift-review-chat');
  const shot=async(name:string)=>{await page.waitForTimeout(200);await page.screenshot({path:`${dir}/${phase}-${theme}-${width}-${name}.png`});};
  await agent.getByRole('button',{name:'Start session',exact:true}).click();await expect(agent.locator('.terminal-surface')).toContainText('Ready >');await shot('agent-normal');
  await agent.getByRole('button',{name:'Dock to bottom',exact:true}).click();await shot('agent-docked');
  const measure=async(host:any)=>host.evaluate((el:HTMLElement)=>{const rect=(s:string)=>el.querySelector(s)!.getBoundingClientRect();return {dock:el.getBoundingClientRect().height,surface:rect('.terminal-surface').height,header:rect('.terminal-toolbar').height,strip:rect('.terminal-context-strip').height,footer:rect('.terminal-footer').height};});
  const geometry:any={agent:await measure(agent)};
- await agent.getByRole('button',{name:'Open Review',exact:true}).click();await review.getByRole('textbox',{name:'Review instructions'}).fill('Synthetic boundary review');await review.getByRole('button',{name:'Start review session',exact:true}).click();await expect(review.getByRole('button',{name:'Run review',exact:true})).toBeEnabled();await review.getByRole('button',{name:'Run review',exact:true}).click();await expect(review.getByText('Request sent',{exact:true})).toBeVisible();await shot('review-full-workspace');geometry.review=await measure(review);
+ await agent.getByRole('button',{name:'Open Review',exact:true}).click();await review.getByRole('textbox',{name:'Review instructions'}).fill('Synthetic boundary review');await expect(review.getByRole('button',{name:'Run review',exact:true})).toBeEnabled();await review.getByRole('button',{name:'Run review',exact:true}).click();await expect(review.getByText('Request sent',{exact:true})).toBeVisible();await shot('review-full-workspace');geometry.review=await measure(review);
  await page.getByRole('button',{name:'Open code review',exact:true}).click();await shot('review-normal');
  await writeFile(`${dir}/${phase}-${theme}-${width}.json`,JSON.stringify(geometry,null,2));
  if(baseline)return;
@@ -1497,14 +1538,14 @@ for(const width of [1024,1440])for(const theme of ['dark','light'])test(`compact
   await expect(host.locator('.terminal-context-strip')).toHaveCSS('gap','4px');
   expect(await host.locator('.terminal-context-strip').evaluate(el=>{const b=el.getBoundingClientRect(),h=el.closest('.terminal-toolbar')!.getBoundingClientRect();return b.top>=h.top&&b.bottom<=h.bottom;})).toBe(true);
   for(const notesOpen of [false,true]){
-  if(notesOpen){await host.getByRole('button',{name:'Notes (0)',exact:true}).click();await expect(page.locator('.workspace')).toHaveClass(/review-open/);}
-  const bounds=await host.locator('.terminal-actions > button,.terminal-toolbar summary,.terminal-context-strip button').evaluateAll(els=>els.filter(el=>el.checkVisibility()).map(el=>{const b=el.getBoundingClientRect(),p=el.closest('rift-ai-terminal,rift-review-terminal')!.getBoundingClientRect(),r=document.createRange();r.selectNodeContents(el);const text=r.getBoundingClientRect();return {height:b.height,inside:b.x>=p.x&&b.right<=p.right&&b.y>=p.y&&b.bottom<=p.bottom,hit:el.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2)),text:(!el.textContent?.trim() || el.querySelector('.visually-hidden')) ? true : text.x>=b.x&&text.right<=b.right};}));
+  if(notesOpen){await host.getByRole('button',{name:'Comments (0)',exact:true}).click();await expect(page.locator('.workspace')).toHaveClass(/review-open/);}
+  const bounds=await host.locator('.terminal-actions > button,.terminal-toolbar summary,.terminal-context-strip button').evaluateAll(els=>els.filter(el=>el.checkVisibility()).map(el=>{const b=el.getBoundingClientRect(),p=el.closest('rift-ai-terminal,rift-review-chat')!.getBoundingClientRect(),r=document.createRange();r.selectNodeContents(el);const text=r.getBoundingClientRect();return {height:b.height,inside:b.x>=p.x&&b.right<=p.right&&b.y>=p.y&&b.bottom<=p.bottom,hit:el.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2)),text:(!el.textContent?.trim() || el.querySelector('.visually-hidden')) ? true : text.x>=b.x&&text.right<=b.right};}));
   for(const b of bounds){expect(b.height).toBe(24);expect(b.inside).toBe(true);expect(b.hit).toBe(true);expect(b.text).toBe(true);}
   for(const group of ['.terminal-actions','.terminal-context-strip']){
    const gaps=await host.locator(group).evaluate(el=>{const boxes=[...el.children].filter(c=>c.checkVisibility()).map(c=>c.getBoundingClientRect());return boxes.slice(1).map((b,i)=>b.left-boxes[i].right);});
    for(const gap of gaps)expect(gap).toBeGreaterThanOrEqual(4);
   }
-  if(notesOpen){await host.getByRole('button',{name:'Notes (0)',exact:true}).click();await expect(page.locator('.workspace')).not.toHaveClass(/review-open/);}
+  if(notesOpen){await host.getByRole('button',{name:'Comments (0)',exact:true}).click();await expect(page.locator('.workspace')).not.toHaveClass(/review-open/);}
   }
  }
 });
@@ -1535,13 +1576,13 @@ for(const width of [1024,1440])for(const theme of ['dark','light'])test(`compact
 });
 
 test('compact direct context buttons route selected notes and selection to each retained slot without Enter',async({page})=>{
- const agent=page.locator('rift-ai-terminal'),review=page.locator('rift-review-terminal');
- await agent.getByRole('button',{name:'Back to code',exact:true}).click();await page.locator('.diff-row.addition').first().click({button:'right'});await page.getByRole('menuitem',{name:'Add note'}).click();await page.getByRole('textbox',{name:'Review note',exact:true}).fill('Synthetic compact context');await page.getByRole('button',{name:'Add note',exact:true}).click();await page.getByRole('checkbox',{name:'Select note',exact:true}).check();
- await page.getByRole('button',{name:'Open review notes',exact:true}).click();await page.getByRole('button',{name:'Agent',exact:true}).click();await agent.getByRole('button',{name:'Start session',exact:true}).click();await agent.getByRole('button',{name:'Dock to bottom',exact:true}).click();
+ const agent=page.locator('rift-ai-terminal'),review=page.locator('rift-review-chat');
+ await agent.getByRole('button',{name:'Back to code',exact:true}).click();await page.locator('.diff-row.addition').first().click({button:'right'});await page.getByRole('menuitem',{name:'Add comment'}).click();await page.getByRole('textbox',{name:'Comment',exact:true}).fill('Synthetic compact context');await page.getByRole('button',{name:'Add comment',exact:true}).click();await page.getByRole('checkbox',{name:'Select comment',exact:true}).check();
+ await page.getByRole('button',{name:'Open comments',exact:true}).click();await page.getByRole('button',{name:'Agent',exact:true}).click();await agent.getByRole('button',{name:'Start session',exact:true}).click();await agent.getByRole('button',{name:'Dock to bottom',exact:true}).click();
  for(const [host,slot] of [[agent,'input'],[review,'reviewInput']] as const){
   if(slot==='reviewInput'){await agent.getByRole('button',{name:'Open Review',exact:true}).click();await host.getByRole('button',{name:'Start review session',exact:true}).click();await expect(host.getByRole('button',{name:'Run review',exact:true})).toBeEnabled();}
   await expect(host.locator('.xterm-rows')).toHaveCSS('font-size',slot==='reviewInput'?'13px':'11px');
-  const strip=host.locator('.terminal-context-strip');await expect(strip.getByRole('button',{name:'Notes (1)',exact:true})).toBeVisible();await strip.getByRole('button',{name:'Copy notes',exact:true}).click();await strip.getByRole('button',{name:'Insert selected notes (1)',exact:true}).click();
+  const strip=host.locator('.terminal-context-strip');await expect(strip.getByRole('button',{name:'Comments (1)',exact:true})).toBeVisible();await strip.getByRole('button',{name:'Copy comments',exact:true}).click();await strip.getByRole('button',{name:'Insert selected comments (1)',exact:true}).click();
   await expect.poll(()=>page.evaluate(key=>(window as any).fixtureCalls.filter((c:any)=>c[key]).length,slot)).toBe(1);
   if(slot==='input'){await page.locator('.diff-row.addition').first().click({button:'right'});await page.keyboard.press('Escape');}await strip.getByRole('button',{name:'Insert selection',exact:true}).click();
   await expect.poll(()=>page.evaluate(key=>(window as any).fixtureCalls.filter((c:any)=>c[key]).length,slot)).toBe(2);
@@ -1554,7 +1595,7 @@ test('compact direct context buttons route selected notes and selection to each 
 
 
 test('Review is full-workspace only and restores the retained Agent pin',async({page})=>{
- const agent=page.locator('rift-ai-terminal'),review=page.locator('rift-review-terminal');
+ const agent=page.locator('rift-ai-terminal'),review=page.locator('rift-review-chat');
  await agent.getByRole('button',{name:'Start session',exact:true}).click();
  await agent.getByRole('button',{name:'Dock to bottom',exact:true}).click();
  const height=(await agent.boundingBox())!.height;
@@ -1563,7 +1604,6 @@ test('Review is full-workspace only and restores the retained Agent pin',async({
  await expect(page.locator('.workspace')).not.toHaveClass(/terminal-docked/);
  await expect(page.getByRole('separator',{name:'Resize bottom terminal'})).toHaveCount(0);
  await expect(agent).toBeHidden();
- await review.getByRole('button',{name:'Start review session',exact:true}).click();
  await expect(review.locator('.xterm-rows')).toHaveCSS('font-size','13px');
  await page.getByRole('button',{name:'Agent',exact:true}).click();
  await expect(page.locator('.workspace')).toHaveClass(/terminal-docked/);
@@ -1574,7 +1614,8 @@ test('Review is full-workspace only and restores the retained Agent pin',async({
 
 test('Review finding opens a real syntax-coloured Changes diff and focuses provenance without saving a note',async({page})=>{
  await page.getByRole('button',{name:'Open code review',exact:true}).click();
- await page.evaluate(()=>{const host=document.querySelector('rift-review-terminal')!;(window as any).ng.getComponent(host).navigate.emit({path:'src/changed.ts',line:2,column:1});});
+ await expect(page.locator('rift-review-chat')).toBeAttached();
+ await page.evaluate(()=>{const host=document.querySelector('rift-review-chat')!;(window as any).ng.getComponent(host).navigate.emit({path:'src/changed.ts',line:2,column:1});});
  await expect(page.locator('.diff-row.addition.source-target')).toContainText('new');
  await expect(page.locator('.source-target')).toBeFocused();
  await expect(page.getByRole('button',{name:'From Review',exact:true})).toBeVisible();
@@ -1587,8 +1628,7 @@ test('Review finding opens a real syntax-coloured Changes diff and focuses prove
 
 test('Review follow-up uses native CLI input only without extra prepared submission',async({page})=>{
  await page.getByRole('button',{name:'Open code review',exact:true}).click();
- const review=page.locator('rift-review-terminal');
- await review.getByRole('button',{name:'Start review session',exact:true}).click();
+ const review=page.locator('rift-review-chat');
  await expect(review.locator('.terminal-surface')).toContainText('Ready >');
  await expect(review.getByRole('region',{name:'Review follow-up composer'})).toHaveCount(0);
  await expect(review.getByRole('textbox',{name:'Review follow-up',exact:true})).toHaveCount(0);
@@ -1600,8 +1640,7 @@ test('Review follow-up uses native CLI input only without extra prepared submiss
 
 test('Review references are keyboard-discoverable and unchanged source is syntax-coloured with honest provenance',async({page})=>{
  await page.getByRole('button',{name:'Open code review',exact:true}).click();
- const review=page.locator('rift-review-terminal');
- await review.getByRole('button',{name:'Start review session',exact:true}).click();
+ const review=page.locator('rift-review-chat');
  const link=review.getByRole('button',{name:'Inspect review reference src/my file.ts:12:3',exact:true});
  await expect(link).toBeVisible();await link.focus();await link.press('Enter');
  await expect(page.locator('.repository-file-row.source-target')).toBeFocused();
@@ -1612,8 +1651,9 @@ test('Review references are keyboard-discoverable and unchanged source is syntax
 
 for(const outcome of ['resolve','reject'])test(`obsolete Review reference ${outcome} cannot replace a newer target or error`,async({page})=>{
  await page.getByRole('button',{name:'Open code review',exact:true}).click();
- await page.evaluate(()=>{const f=window as any,read=f.rift.readRepositoryViewFile;let first=true;f.rift.readRepositoryViewFile=(path:string)=>{if(!first)return read(path);first=false;return new Promise((resolve,reject)=>{f.oldSourceResolve=()=>resolve({path,content:'old',binary:false,truncated:false});f.oldSourceReject=()=>reject(new Error('obsolete reference'));});};const c=f.ng.getComponent(document.querySelector('rift-review-terminal'));c.navigate.emit({path:'src/my file.ts',line:12,column:3});});
- await page.evaluate(()=>(window as any).ng.getComponent(document.querySelector('rift-review-terminal')).navigate.emit({path:'src/changed.ts',line:2,column:1}));
+ await expect(page.locator('rift-review-chat')).toBeAttached();
+ await page.evaluate(()=>{const f=window as any,read=f.rift.readRepositoryViewFile;let first=true;f.rift.readRepositoryViewFile=(path:string)=>{if(!first)return read(path);first=false;return new Promise((resolve,reject)=>{f.oldSourceResolve=()=>resolve({path,content:'old',binary:false,truncated:false});f.oldSourceReject=()=>reject(new Error('obsolete reference'));});};const c=f.ng.getComponent(document.querySelector('rift-review-chat'));c.navigate.emit({path:'src/my file.ts',line:12,column:3});});
+ await page.evaluate(()=>(window as any).ng.getComponent(document.querySelector('rift-review-chat')).navigate.emit({path:'src/changed.ts',line:2,column:1}));
  await expect(page.locator('.source-target')).toContainText('new');
  await page.evaluate(outcome=>(window as any)[outcome==='resolve'?'oldSourceResolve':'oldSourceReject'](),outcome);
  await expect(page.locator('.source-target')).toContainText('new');await expect(page.locator('.source-target')).toBeFocused();
@@ -1622,11 +1662,10 @@ for(const outcome of ['resolve','reject'])test(`obsolete Review reference ${outc
 
 for(const width of [1024,1440])for(const theme of ['dark','light'])test(`Review compact brief hierarchy ${theme} ${width}`,async({page})=>{
  await page.setViewportSize({width,height:900});if(theme==='light')await page.getByRole('button',{name:'Use light theme',exact:true}).click();
- await page.getByRole('button',{name:'Open code review',exact:true}).click();const review=page.locator('rift-review-terminal');
+ await page.getByRole('button',{name:'Open code review',exact:true}).click();const review=page.locator('rift-review-chat');
  await page.evaluate(()=>{const b=document.createElement('div');b.textContent='SYNTHETIC BROWSER BRIDGE · TEST DATA · NO PROVIDER CALL';b.style.cssText='position:fixed;bottom:4px;left:20px;font:10px sans-serif;z-index:9999;pointer-events:none;color:#8995a1';document.body.append(b);});
  const shot=async(state:string)=>{await page.waitForTimeout(120);await page.screenshot({path:`/opt/data/output/riftcode/review-findings/after-${theme}-${width}-${state}.png`});};
  await shot('launch');await review.getByRole('textbox',{name:'Review instructions'}).fill('Synthetic boundary inspection');
- await review.getByRole('button',{name:'Start review session',exact:true}).click();
  const run=review.getByRole('button',{name:'Run review',exact:true});await expect(run).toBeEnabled();
  const r=(await run.boundingBox())!;await shot('brief');expect(r.height).toBeGreaterThanOrEqual(28);expect(r.height).toBeLessThanOrEqual(32);expect(r.width).toBeLessThan(140);
  await expect(review.getByRole('button',{name:'Edit review brief',exact:true})).toBeVisible();
@@ -1640,7 +1679,7 @@ for(const width of [1024,1440])for(const theme of ['dark','light'])test(`Review 
  await review.getByRole('button',{name:'Edit review brief',exact:true}).click();await review.getByRole('textbox',{name:'Review instructions'}).fill('Synthetic revised draft');await review.getByRole('button',{name:'Rerun review',exact:true}).click();
  await page.evaluate(()=>(window as any).rejectGallery(new Error('Synthetic submission rejected; inspect native CLI before retrying.')));
  await expect(review.getByRole('textbox',{name:'Review instructions'})).toHaveValue('Synthetic revised draft');await expect(review.locator('.review-request-snapshot pre')).toHaveText(accepted!);await shot('failure');
- await page.evaluate(()=>(window as any).ng.getComponent(document.querySelector('rift-review-terminal')).navigate.emit({path:'src/changed.ts',line:2,column:1}));
+ await page.evaluate(()=>(window as any).ng.getComponent(document.querySelector('rift-review-chat')).navigate.emit({path:'src/changed.ts',line:2,column:1}));
  await expect(page.locator('.source-target')).toBeFocused();await expect(page.locator('.diff-row.context .hljs-keyword')).toBeVisible();await shot('target-diff');
  await page.getByRole('button',{name:'From Review',exact:true}).click();
  await review.getByRole('button',{name:'Inspect review reference src/my file.ts:12:3',exact:true}).press('Enter');
@@ -1651,7 +1690,8 @@ for(const width of [1024,1440])for(const theme of ['dark','light'])test(`Review 
 for(const mode of ['unified','split'])test(`Review finding retains ${mode} layout and expands real context outside the hunk`,async({page})=>{
  await page.evaluate(mode=>{const f=window as any,c=f.ng.getComponent(document.querySelector('rift-root'));c.diffMode.set(mode);f.patchContexts=[];f.rift.getFilePatch=async(path:string,full:boolean)=>{f.patchContexts.push(full);return {path,binary:false,patch:full?'@@ -1,3 +1,3 @@\n const a = 1;\n-old\n+new\n const outside = true;\n':'@@ -2 +2 @@\n-old\n+new\n'};};},mode);
  await page.getByRole('button',{name:'Open code review',exact:true}).click();
- await page.evaluate(()=>(window as any).ng.getComponent(document.querySelector('rift-review-terminal')).navigate.emit({path:'src/changed.ts',line:3,column:1}));
+ await expect(page.locator('rift-review-chat')).toBeAttached();
+ await page.evaluate(()=>(window as any).ng.getComponent(document.querySelector('rift-review-chat')).navigate.emit({path:'src/changed.ts',line:3,column:1}));
  await expect(page.locator('.source-target')).toContainText('outside');await expect(page.locator('.source-target')).toBeFocused();
  await expect(page.locator('.source-target')).toHaveClass(/context/);await expect(page.locator('.source-target .hljs-keyword')).toHaveText('const');
  expect(await page.evaluate(()=>(window as any).patchContexts)).toEqual([false,true]);
@@ -1661,14 +1701,16 @@ for(const mode of ['unified','split'])test(`Review finding retains ${mode} layou
 test('Review deleted-file reference focuses the historical deletion without reading a nonexistent worktree file',async({page})=>{
  await page.evaluate(()=>{const f=window as any,c=f.ng.getComponent(document.querySelector('rift-root'));c.repository.set({...c.repository(),files:[{path:'src/changed.ts',status:'deleted',additions:0,deletions:2}]});f.rift.readRepositoryViewFile=async()=>{throw new Error('Must not read deleted worktree file');};f.rift.getFilePatch=async(path:string)=>({path,binary:false,patch:'@@ -1,2 +0,0 @@\n-const removed = true;\n-const gone = true;\n'});});
  await page.getByRole('button',{name:'Open code review',exact:true}).click();
- await page.evaluate(()=>(window as any).ng.getComponent(document.querySelector('rift-review-terminal')).navigate.emit({path:'src/changed.ts',line:2,column:1}));
+ await expect(page.locator('rift-review-chat')).toBeAttached();
+ await page.evaluate(()=>(window as any).ng.getComponent(document.querySelector('rift-review-chat')).navigate.emit({path:'src/changed.ts',line:2,column:1}));
  await expect(page.locator('.source-target.deletion')).toContainText('gone');await expect(page.locator('.source-target')).toBeFocused();
  await expect(page.getByRole('button',{name:'From Review',exact:true})).toBeVisible();
 });
 
 test('unavailable Review line never claims a focused finding or saved Note',async({page})=>{
  await page.getByRole('button',{name:'Open code review',exact:true}).click();
- await page.evaluate(()=>(window as any).ng.getComponent(document.querySelector('rift-review-terminal')).navigate.emit({path:'src/my file.ts',line:900,column:1}));
+ await expect(page.locator('rift-review-chat')).toBeAttached();
+ await page.evaluate(()=>(window as any).ng.getComponent(document.querySelector('rift-review-chat')).navigate.emit({path:'src/my file.ts',line:900,column:1}));
  await expect(page.locator('.statusbar')).toContainText('Referenced line is unavailable');
  await expect(page.locator('.source-target,.source-reference,.review-note')).toHaveCount(0);
 });
@@ -1676,19 +1718,19 @@ test('unavailable Review line never claims a focused finding or saved Note',asyn
 test('changed file selection leaves full Review and restores only the Agent dock',async({page})=>{
  const agent=page.locator('rift-ai-terminal');await agent.getByRole('button',{name:'Dock to bottom',exact:true}).click();
  await agent.getByRole('button',{name:'Open Review',exact:true}).click();await page.locator('.file-row').first().click();
- await expect(page.locator('.diff-panel')).toBeVisible();await expect(page.locator('rift-review-terminal')).toBeHidden();await expect(agent).toBeVisible();await expect(page.locator('.workspace')).toHaveClass(/terminal-docked/);
+ await expect(page.locator('.diff-panel')).toBeVisible();await expect(page.locator('rift-review-chat')).toBeHidden();await expect(agent).toBeVisible();await expect(page.locator('.workspace')).toHaveClass(/terminal-docked/);
  expect(await page.evaluate(()=>(window as any).fixtureCalls.filter((c:any)=>c.start||c.reviewStart||c.stop||c.reviewStop||c.input||c.reviewInput||c.reviewSubmit))).toEqual([]);
 });
 
 for(const outcome of ['resolve','reject'])for(const destination of ['repository','reference','workspace'])test(`late Review patch ${outcome} is fenced after ${destination} switch`,async({page})=>{
  await page.getByRole('button',{name:'Open code review',exact:true}).click();
- await expect(page.locator('rift-review-terminal')).toBeVisible();
- await page.evaluate(()=>{const f=window as any;f.rift.getFilePatch=()=>new Promise((resolve,reject)=>{f.finishObsoletePatch=()=>resolve({path:'src/changed.ts',binary:false,patch:'@@ -1 +1 @@\n-old\n+obsolete patch\n'});f.failObsoletePatch=()=>reject(new Error('obsolete patch error'));});f.ng.getComponent(document.querySelector('rift-review-terminal')).navigate.emit({path:'src/changed.ts',line:1,column:1});});
+ await expect(page.locator('rift-review-chat')).toBeVisible();
+ await page.evaluate(()=>{const f=window as any;f.rift.getFilePatch=()=>new Promise((resolve,reject)=>{f.finishObsoletePatch=()=>resolve({path:'src/changed.ts',binary:false,patch:'@@ -1 +1 @@\n-old\n+obsolete patch\n'});f.failObsoletePatch=()=>reject(new Error('obsolete patch error'));});f.ng.getComponent(document.querySelector('rift-review-chat')).navigate.emit({path:'src/changed.ts',line:1,column:1});});
  await expect.poll(()=>page.evaluate(()=>!!(window as any).finishObsoletePatch)).toBe(true);
  if(destination==='repository'){
   await page.evaluate(()=>{const f=window as any;f.rift.chooseRepository=async()=>({...f.fixtureRepository,root:'/fixture/replacement',files:[]});});await page.getByRole('button',{name:'terminal-fixture',exact:true}).click();
  }else if(destination==='workspace')await page.getByRole('button',{name:'Open code review',exact:true}).click();
- else{await page.evaluate(()=>(window as any).ng.getComponent(document.querySelector('rift-review-terminal')).navigate.emit({path:'src/my file.ts',line:14,column:1}));await expect(page.locator('.source-target')).toContainText('line14');}
+ else{await page.evaluate(()=>(window as any).ng.getComponent(document.querySelector('rift-review-chat')).navigate.emit({path:'src/my file.ts',line:14,column:1}));await expect(page.locator('.source-target')).toContainText('line14');}
  await page.evaluate(outcome=>(window as any)[outcome==='resolve'?'finishObsoletePatch':'failObsoletePatch'](),outcome);await page.waitForTimeout(100);
  await expect(page.locator('.statusbar')).not.toContainText('obsolete patch');if(await page.locator('.diff-panel').count())await expect(page.locator('.diff-panel')).not.toContainText('obsolete patch');
  if(destination==='reference'){await expect(page.locator('.source-target')).toContainText('line14');await expect(page.locator('.source-target')).toBeFocused();}
@@ -1697,20 +1739,20 @@ for(const outcome of ['resolve','reject'])for(const destination of ['repository'
 
 for(const kind of ['truncated','range'])test(`Review rejects an unavailable ${kind} target without claiming success`,async({page})=>{
  await page.getByRole('button',{name:'Open code review',exact:true}).click();
- await page.evaluate(kind=>{const f=window as any;if(kind==='truncated')f.rift.readRepositoryViewFile=async(path:string)=>({path,content:'const first = 1;\nconst partial',binary:false,truncated:true});f.ng.getComponent(document.querySelector('rift-review-terminal')).navigate.emit({path:'src/my file.ts',line:kind==='truncated'?2:12,endLine:kind==='truncated'?2:900,column:1});},kind);
+ await expect(page.locator('rift-review-chat')).toBeAttached();
+ await page.evaluate(kind=>{const f=window as any;if(kind==='truncated')f.rift.readRepositoryViewFile=async(path:string)=>({path,content:'const first = 1;\nconst partial',binary:false,truncated:true});f.ng.getComponent(document.querySelector('rift-review-chat')).navigate.emit({path:'src/my file.ts',line:kind==='truncated'?2:12,endLine:kind==='truncated'?2:900,column:1});},kind);
  await expect(page.locator('.statusbar')).toContainText('Referenced line is unavailable');await expect(page.locator('.source-target,.source-reference')).toHaveCount(0);
 });
 
 test('deleted comparison paths remain discoverable as Review references when absent from worktree paths',async({page})=>{
  await page.evaluate(()=>{const f=window as any,c=f.ng.getComponent(document.querySelector('rift-root'));c.repository.set({...c.repository(),files:[{path:'src/deleted.ts',status:'deleted',additions:0,deletions:12}]});f.rift.listRepositoryFiles=async()=>['src/changed.ts'];const read=f.rift.terminalRead;f.rift.terminalRead=async(...args:any[])=>{const r=await read(...args);return {...r,data:r.data.replace('src/my file.ts:12:3','src/deleted.ts:12:1')};};f.rift.getFilePatch=async(path:string)=>({path,binary:false,patch:'@@ -1,12 +0,0 @@\n'+Array.from({length:12},(_,i)=>'-const removed'+(i+1)+' = true;').join('\n')+'\n'});f.rift.readRepositoryViewFile=async()=>{throw new Error('Deleted path cannot be read from worktree');};});
- await page.getByRole('button',{name:'Open code review',exact:true}).click();const review=page.locator('rift-review-terminal');await review.getByRole('button',{name:'Start review session',exact:true}).click();
- await review.getByRole('button',{name:'Inspect review reference src/deleted.ts:12:1',exact:true}).click();
+ await page.getByRole('button',{name:'Open code review',exact:true}).click();const review=page.locator('rift-review-chat');await review.getByRole('button',{name:'Inspect review reference src/deleted.ts:12:1',exact:true}).click();
  await expect(page.locator('.source-target.deletion')).toContainText('removed12');await expect(page.locator('.source-target')).toBeFocused();
 });
 
 for(const theme of ['dark','light'])test(`source location metadata uses readable theme text ${theme}`,async({page})=>{
  if(theme==='light')await page.getByRole('button',{name:'Use light theme',exact:true}).click();
- await page.getByRole('button',{name:'Open code review',exact:true}).click();await page.evaluate(()=>(window as any).ng.getComponent(document.querySelector('rift-review-terminal')).navigate.emit({path:'src/my file.ts',line:12,column:3}));
+ await page.getByRole('button',{name:'Open code review',exact:true}).click();await expect(page.locator('rift-review-chat')).toBeAttached();await page.evaluate(()=>(window as any).ng.getComponent(document.querySelector('rift-review-chat')).navigate.emit({path:'src/my file.ts',line:12,column:3}));
  const location=page.locator('.source-location');await expect(location).toBeVisible();
  const muted=await page.evaluate(()=>{const span=document.createElement('span');span.style.color='var(--ws-muted)';document.body.append(span);const value=getComputedStyle(span).color;span.remove();return value;});
  await expect(location).toHaveCSS('color',muted);
@@ -1728,8 +1770,8 @@ test('Review reference uses guarded real Git patch bytes, full context and synta
   await page.exposeFunction('realFindingPatch',async(path:string,full:boolean)=>{requests.push(full);return loadFilePatch(snapshot,path,full);});await page.exposeFunction('realFindingSource',(path:string)=>readRepositoryViewFile(root,path));
   await page.evaluate(snapshot=>{const f=window as any;f.rift.getFilePatch=f.realFindingPatch;f.rift.readRepositoryViewFile=f.realFindingSource;f.ng.getComponent(document.querySelector('rift-root')).acceptRepository(snapshot);},snapshot);
   await page.getByRole('button',{name:'Open code review',exact:true}).click();
-  await expect(page.locator('rift-review-terminal')).toBeVisible();
-  await page.evaluate(()=>(window as any).ng.getComponent(document.querySelector('rift-review-terminal')).navigate.emit({path:'src/changed.ts',line:25,column:1}));
+  await expect(page.locator('rift-review-chat')).toBeVisible();
+  await page.evaluate(()=>(window as any).ng.getComponent(document.querySelector('rift-review-chat')).navigate.emit({path:'src/changed.ts',line:25,column:1}));
   await expect(page.locator('.source-target.context')).toContainText('synthetic25');await expect(page.locator('.source-target')).toBeFocused();await expect(page.locator('.source-target .hljs-keyword')).toHaveText('const');
   await expect(page.locator('.diff-row.addition')).toContainText(['synthetic2 = 200','synthetic50 = 5000']);await expect(page.locator('.diff-row.deletion')).toContainText(['synthetic2 = 2','synthetic50 = 50']);
   expect(requests).toContain(true);await expect(page.getByRole('button',{name:'From Review',exact:true})).toBeVisible();
@@ -1825,9 +1867,9 @@ for(const destination of ['Agent','Review'])for(const outcome of ['resolve','rej
 for(const replacement of ['repository','comparison','reference','changed file'])test(`canceled ordinary source is not revived after newer ${replacement}`,async({page})=>{
  await deferOrdinarySource(page);
  await page.getByRole('button',{name:'Open code review',exact:true}).click();
- await expect(page.locator('rift-review-terminal')).toBeVisible();
+ await expect(page.locator('rift-review-chat')).toBeVisible();
  if(replacement==='reference'){
-  await page.evaluate(()=>(window as any).ng.getComponent(document.querySelector('rift-review-terminal')).navigate.emit({path:'src/changed.ts',line:2,column:1}));
+  await page.evaluate(()=>(window as any).ng.getComponent(document.querySelector('rift-review-chat')).navigate.emit({path:'src/changed.ts',line:2,column:1}));
   await expect(page.locator('.source-target')).toContainText('new');
  }else if(replacement==='changed file'){
   await page.locator('[data-explorer-kind="file"]').filter({hasText:'changed.ts'}).click();

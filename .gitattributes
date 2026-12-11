@@ -1,0 +1,5 @@
+# Byte-exact fixtures: their recorded checksums must not depend on the checkout line-ending setting.
+tests/fixtures/official-catalog-date/catalog.json -text
+tests/fixtures/opencode-policy-v2.5.0/** -text
+# Shell scripts must keep LF on every checkout, or bash and the installer tests reject them.
+*.sh text eol=lf
