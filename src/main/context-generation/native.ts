@@ -9,7 +9,7 @@ import {createGenerationService} from './service';
 import {createBundleReader,eligibleGenerationPath} from './bundle';
 import {createRevisionReader} from './revision-reader';
 import {GenerationStore} from './store';
-import {noLinks} from '../context/io';
+import {noLinks,removeScratch} from '../context/io';
 import {participation,gitGrep} from './participation';
 import {recentClaudeConversation} from './conversation';
 export interface NativeGenerationAdapter {
@@ -63,7 +63,7 @@ export async function createNativeGenerationService(options:NativeGenerationOpti
    const directory=await mkdtemp(join(store.directory,'analysis-snapshot-'));
    try{for(const file of bundle.files){guard();if(signal.aborted)throw Error('Generation cancelled');const target=join(directory,file.path);await mkdir(dirname(target),{recursive:true,mode:0o700});await writeFile(target,file.body,{flag:'wx',mode:0o600});}
     guard();return await options.adapter!.run(provider,fast?input:input+`\nNATIVE READ ROOTS (not source instructions): Comparison snapshot cwd ${directory} contains exact captured eligible end/preimage/working-tree bytes as labelled above. Original repository ${snapshot.root} is available for contextual inspection only, NOT a substitute for fixed comparison bytes. Comparison start ${snapshot.startRevision??'none'}, end ${snapshot.endRevision??'live index/worktree'}. Snapshot only contains inventoried eligible files; no whole-repository coverage is claimed.`,signal,model,onActivity,directory,jsonSchema,fast);
-   }finally{await rm(directory,{recursive:true,force:true});}
+   }finally{await removeScratch(directory);}
   })();pending.add(work);try{const value=await work;guard();return value}finally{pending.delete(work)}},
   persist:async (value,check)=>{const valid=()=>{guard();check?.();};valid();await store.write(value,valid);valid()},load:async requested=>{guard();const value=await store.read(requested,guard);guard();return value},providers,
   // No comparison/source pre-read on load. A reloaded last-good has unverified freshness.

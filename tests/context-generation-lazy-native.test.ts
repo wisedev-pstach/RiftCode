@@ -1,8 +1,9 @@
+import {scratch} from './scratch';
 import {test} from 'node:test';import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,writeFile,readFile,readdir,stat,rm} from 'node:fs/promises';import {join} from 'node:path';import {execFileSync} from 'node:child_process';
 import {createContextService} from '../src/main/context/service';import {createNativeGenerationService} from '../src/main/context-generation/native';import {createProviderManagedAdapter} from '../src/main/context-generation/provider-adapter';import {claudeRequiredFlags} from '../src/main/context-generation/process';import {manualGenerationSources} from '../src/main/context-generation/manual-evidence';
 test('native pinned comparison → harmless Claude 2.1.341 fixture → private real Markdown, focused cache and source-removal fence',async()=>{
- const base=await mkdtemp('/opt/data/cache/scratch/lazy-native-');let native:any,local:any;try{
+ const base=await mkdtemp(scratch('lazy-native-'));let native:any,local:any;try{
  const repo=join(base,'repo');await mkdir(repo);await writeFile(join(repo,'a.ts'),'export const pinned=1;');await writeFile(join(repo,'b.ts'),'export const sibling=2;');
  const git=(...args:string[])=>execFileSync('git',args,{cwd:repo,encoding:'utf8',env:{...process.env,GIT_CONFIG_GLOBAL:'/dev/null',GIT_CONFIG_NOSYSTEM:'1'}}).trim();git('init','-q');git('add','.');git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm','fixture');const revision=git('rev-parse','HEAD');
  const snapshot:any={root:repo,name:'Fixture',branch:'main',comparisonId:'fixed',targetBranch:null,startRevision:revision,endRevision:revision,files:['a.ts','b.ts'].map(path=>({path,status:'modified'})),updatedAt:1};const binding={key:'owned',epoch:'one',snapshot};

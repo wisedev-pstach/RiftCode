@@ -1,10 +1,21 @@
+import {NgTemplateOutlet} from '@angular/common';
 import {ChangeDetectionStrategy, Component, EventEmitter, Input, Output, computed, signal} from '@angular/core';
 import type {DevOpsApi, DevOpsPullRequest, DevOpsStatus} from '../../shared/devops';
+
+type PullRequestFilter = 'all' | 'mine' | 'others' | 'ready' | 'draft';
+const FILTER_KEY = 'rift:devops-pr-filter';
+const FILTERS: Record<PullRequestFilter, (pr: DevOpsPullRequest) => boolean> = {
+  all: () => true, mine: pr => !!pr.mine, others: pr => !pr.mine, ready: pr => !pr.isDraft, draft: pr => pr.isDraft
+};
+function savedFilter(): PullRequestFilter {
+  try {const saved = localStorage.getItem(FILTER_KEY); return saved && saved in FILTERS ? saved as PullRequestFilter : 'all';} catch {return 'all';}
+}
 
 /** Header integrations: Azure DevOps pull requests (sign-in via az CLI, PR picker) and a GitHub placeholder. */
 @Component({
   selector: 'rift-devops-menu',
   standalone: true,
+  imports: [NgTemplateOutlet],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <span class="integration-divider" aria-hidden="true"></span>
@@ -33,7 +44,11 @@ import type {DevOpsApi, DevOpsPullRequest, DevOpsStatus} from '../../shared/devo
         }
         @if (busy) { <p class="devops-note" role="status"><span class="devops-spinner" aria-hidden="true"></span>{{ busy }}</p> }
         @switch (status()?.kind) {
-          @case (undefined) { <p class="devops-note" role="status"><span class="devops-spinner" aria-hidden="true"></span>Checking Azure DevOps…</p> }
+          @case (undefined) {
+            <div class="devops-list-head" role="status"><span>Connecting to Azure DevOps…</span><span class="devops-spinner" aria-hidden="true"></span></div>
+            <div class="devops-search devops-skeleton-bar" aria-hidden="true"></div>
+            <div class="devops-list" aria-hidden="true"><ng-container [ngTemplateOutlet]="skeleton" /></div>
+          }
           @case ('no-repository') { <p class="devops-note">Open a repository first.</p> }
           @case ('unsupported') { <p class="devops-note">{{ message() }}</p> }
           @case ('no-az') {
@@ -48,11 +63,16 @@ import type {DevOpsApi, DevOpsPullRequest, DevOpsStatus} from '../../shared/devo
           }
           @case ('error') { <div class="devops-problem" role="alert"><p>{{ message() }}</p><button (click)="load()">Retry</button></div> }
           @case ('ready') {
-            <div class="devops-list-head"><span>Open pull requests · {{ repoName() }}</span><button (click)="load()" aria-label="Reload pull requests" title="Reload">↻</button></div>
+            <div class="devops-list-head"><span>Open pull requests · {{ repoName() }}</span>@if (loading()) { <span class="devops-spinner" role="status" aria-label="Loading pull requests"></span> } @else { <button (click)="load()" aria-label="Reload pull requests" title="Reload">↻</button> }</div>
             <input class="devops-search" type="search" placeholder="Search by title, number, branch or author" aria-label="Search pull requests" [value]="query()" (input)="query.set($any($event.target).value)">
+            <div class="devops-filters" role="group" aria-label="Filter pull requests">
+              @for (option of filters; track option.id) {
+                <button type="button" class="devops-filter" [class.selected]="filter() === option.id" [attr.aria-pressed]="filter() === option.id" (click)="setFilter(option.id)">{{ option.label }}@if (prs() !== null) { <small>{{ counts()[option.id] }}</small> }</button>
+              }
+            </div>
             <div class="devops-list" role="listbox" aria-label="Pull requests">
               @if (listError()) { <p class="devops-note" role="alert">{{ listError() }}</p> }
-              @else if (prs() === null) { <p class="devops-note" role="status"><span class="devops-spinner" aria-hidden="true"></span>Loading pull requests…</p> }
+              @else if (prs() === null) { <ng-container [ngTemplateOutlet]="skeleton" /> }
               @for (pr of filtered(); track pr.id) {
                 <button class="devops-pr" role="option" [attr.aria-selected]="activePr?.id === pr.id" [disabled]="!!busy" (click)="choose(pr)">
                   <span class="devops-avatar" [class.mine]="pr.mine" [style.--hue]="hue(pr.author)" aria-hidden="true">{{ initials(pr.author) }}</span>
@@ -62,13 +82,18 @@ import type {DevOpsApi, DevOpsPullRequest, DevOpsStatus} from '../../shared/devo
                     <span class="devops-pr-meta">{{ pr.source }} → {{ pr.target }}</span>
                   </span>
                 </button>
-              } @empty { @if (prs() !== null && !listError()) { <p class="devops-note">{{ query() ? 'No pull request matches.' : 'No open pull requests.' }}</p> } }
+              } @empty { @if (prs() !== null && !listError()) { <p class="devops-note">{{ query() || filter() !== 'all' ? 'No pull request matches.' : 'No open pull requests.' }}@if (filter() !== 'all') { <button type="button" class="devops-filter" (click)="setFilter('all')">Show all</button> }</p> } }
             </div>
             <p class="devops-footnote">Opening a PR checks out its branch and compares it with its target. Nothing is sent to DevOps without your confirmation.</p>
           }
         }
       </section>
     }
+    <ng-template #skeleton>
+      @for (row of skeletonRows; track row) {
+        <div class="devops-pr devops-skeleton" aria-hidden="true"><span class="devops-avatar"></span><span class="devops-pr-body"><i [style.width.%]="row"></i><i style="width: 38%"></i><i style="width: 56%"></i></span></div>
+      }
+    </ng-template>
   `
 })
 export class DevOpsMenuComponent {
@@ -80,6 +105,7 @@ export class DevOpsMenuComponent {
   @Output() readonly exit = new EventEmitter<void>();
   @Output() readonly refresh = new EventEmitter<void>();
 
+  private request = 0;
   readonly open = signal(false);
   readonly position = signal({top: 0, left: 0});
   readonly status = signal<DevOpsStatus | undefined>(undefined);
@@ -90,10 +116,26 @@ export class DevOpsMenuComponent {
   readonly message = computed(() => {const s = this.status(); return s && 'message' in s ? s.message : '';});
   readonly command = computed(() => {const s = this.status(); return s?.kind === 'signed-out' ? s.command : '';});
   readonly repoName = computed(() => {const s = this.status(); return s?.kind === 'ready' ? s.repository.repo : '';});
-  readonly filtered = computed(() => {
+  readonly loading = signal(false);
+  readonly skeletonRows = [82, 64, 74, 58];
+  readonly filters: {id: PullRequestFilter; label: string}[] = [{id: 'all', label: 'All'}, {id: 'mine', label: 'Mine'}, {id: 'others', label: 'Others'}, {id: 'ready', label: 'Ready'}, {id: 'draft', label: 'Drafts'}];
+  readonly filter = signal<PullRequestFilter>(savedFilter());
+  private readonly searched = computed(() => {
     const q = this.query().trim().toLowerCase(), all = this.prs() ?? [];
     return q ? all.filter(pr => `${pr.id} ${pr.title} ${pr.source} ${pr.target} ${pr.author}`.toLowerCase().includes(q)) : all;
   });
+  /** Counts follow the search text, so each chip shows what selecting it would list. */
+  readonly counts = computed(() => {
+    const counts: Record<PullRequestFilter, number> = {all: 0, mine: 0, others: 0, ready: 0, draft: 0};
+    for (const pr of this.searched()) for (const {id} of this.filters) if (FILTERS[id](pr)) counts[id]++;
+    return counts;
+  });
+  readonly filtered = computed(() => this.searched().filter(FILTERS[this.filter()]));
+
+  setFilter(filter: PullRequestFilter): void {
+    this.filter.set(filter);
+    try {localStorage.setItem(FILTER_KEY, filter);} catch {/* The choice simply is not remembered. */}
+  }
 
   toggle(event: MouseEvent): void {
     if (this.open()) {this.open.set(false); return;}
@@ -105,12 +147,19 @@ export class DevOpsMenuComponent {
 
   async load(): Promise<void> {
     if (!this.api) {this.status.set({kind: 'error', message: 'Azure DevOps is not available in this build.'}); return;}
-    this.status.set(undefined); this.listError.set(''); this.prs.set(null);
-    const status = await this.api.status().catch(error => ({kind: 'error', message: error instanceof Error ? error.message : String(error)}) as DevOpsStatus);
-    this.status.set(status);
-    if (status.kind !== 'ready') return;
-    const result = await this.api.pullRequests();
-    if (result.ok) this.prs.set(result.value); else {this.listError.set(result.message); if (result.status) this.status.set(result.status);}
+    // Reopening keeps the previous list on screen while it reloads; only a first load shows the skeleton.
+    const request = ++this.request, cached = this.status()?.kind === 'ready' && this.prs() !== null;
+    if (!cached) {this.status.set(undefined); this.prs.set(null);}
+    this.listError.set(''); this.loading.set(true);
+    try {
+      const status = await this.api.status().catch(error => ({kind: 'error', message: error instanceof Error ? error.message : String(error)}) as DevOpsStatus);
+      if (request !== this.request) return;
+      this.status.set(status);
+      if (status.kind !== 'ready') {this.prs.set(null); return;}
+      const result = await this.api.pullRequests();
+      if (request !== this.request) return;
+      if (result.ok) this.prs.set(result.value); else {this.prs.set(null); this.listError.set(result.message); if (result.status) this.status.set(result.status);}
+    } finally {if (request === this.request) this.loading.set(false);}
   }
 
   async signIn(): Promise<void> {

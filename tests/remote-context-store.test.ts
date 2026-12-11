@@ -1,3 +1,4 @@
+import {scratch} from './scratch';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
@@ -7,7 +8,7 @@ import {join} from 'node:path';
 import {RemoteStore,remoteCacheKey} from '../src/main/remote-context/store';
 import {hash} from '../src/main/context/io';
 const snapshot=(body:string)=>({id:'fixture-source',connectionId:'fixture-connection',family:'confluence' as const,url:'https://fixture.test/wiki/pages/1',title:'Fixture',body,version:'1',fetchedAt:1,lastAttemptAt:1,lastError:null,included:true,partial:false,contentHash:hash(body)});
-async function fixture(){const dir=await fs.mkdtemp('/opt/data/cache/scratch/remote-store-');await fs.mkdir(join(dir,'repo'));await fs.mkdir(join(dir,'data'));const store=await RemoteStore.create(join(dir,'data'),join(dir,'repo'));return {dir,store,key:remoteCacheKey(join(dir,'repo'),[]),cleanup:()=>fs.rm(dir,{recursive:true,force:true})}}
+async function fixture(){const dir=await fs.mkdtemp(scratch('remote-store-'));await fs.mkdir(join(dir,'repo'));await fs.mkdir(join(dir,'data'));const store=await RemoteStore.create(join(dir,'data'),join(dir,'repo'));return {dir,store,key:remoteCacheKey(join(dir,'repo'),[]),cleanup:()=>fs.rm(dir,{recursive:true,force:true})}}
 test('stale atomic publication restores existing snapshot and leaves no temporary artifacts',async()=>{const f=await fixture();try{const old=snapshot('Private original last-good content');await f.store.write(f.key,[old],()=>{});const target=join(f.store.directory,f.key+'.json');const previous=await fs.readFile(target,'utf8');let calls=0;await assert.rejects(f.store.write(f.key,[snapshot('Different rejected replacement body')],()=>{if(++calls===5)throw Error('stale')}),/stale/);assert.equal(await fs.readFile(target,'utf8'),previous);assert.deepEqual(await f.store.read(f.key),[old]);assert.deepEqual(await fs.readdir(f.store.directory),[f.key+'.json'])}finally{await f.cleanup()}});
 test('preexisting public cache directories are rejected rather than weakening private storage',async()=>{const f=await fixture();try{await fs.chmod(f.store.directory,0o755);await assert.rejects(RemoteStore.create(join(f.dir,'data'),join(f.dir,'repo')),/private|Unsafe/)}finally{await f.cleanup()}});
 test('exclusive temporary-file collision never deletes the preexisting artifact',async()=>{const f=await fixture();const original=fsDefault.open;let collision='';try{

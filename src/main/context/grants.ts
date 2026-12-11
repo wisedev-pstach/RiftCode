@@ -64,8 +64,10 @@ export class GrantStore {
             const data: unknown = JSON.parse(r.text);
             if (!Array.isArray(data) || data.length > LIMITS.grants)
                 throw new Error('shape');
+            // NTFS file IDs are 64-bit and often exceed the safe-integer range; fs.Stats reports them as
+            // the nearest double, which survives JSON unchanged and still compares equal to a later stat.
             for (const row of data) {
-                if (!row || typeof row !== 'object' || Object.keys(row).sort().join(',') !== 'dev,id,ino,kind,label,path' || typeof row.id !== 'string' || !/^[\w-]{1,128}$/.test(row.id) || typeof row.path !== 'string' || !path.isAbsolute(row.path) || row.path.length > 4096 || /[\x00-\x1f]/.test(row.path) || !['file', 'directory'].includes(row.kind) || !Number.isSafeInteger(row.dev) || !Number.isSafeInteger(row.ino) || typeof row.label !== 'string' || row.label !== path.basename(row.path))
+                if (!row || typeof row !== 'object' || Object.keys(row).sort().join(',') !== 'dev,id,ino,kind,label,path' || typeof row.id !== 'string' || !/^[\w-]{1,128}$/.test(row.id) || typeof row.path !== 'string' || !path.isAbsolute(row.path) || row.path.length > 4096 || /[\x00-\x1f]/.test(row.path) || !['file', 'directory'].includes(row.kind) || !Number.isInteger(row.dev) || !Number.isInteger(row.ino) || typeof row.label !== 'string' || row.label !== path.basename(row.path))
                     throw new Error('shape');
                 store.grants.push(row as Grant);
             }

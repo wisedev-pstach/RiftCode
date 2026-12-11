@@ -1,3 +1,4 @@
+import {scratch} from './scratch';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,writeFile,readFile,rm} from 'node:fs/promises';
@@ -10,7 +11,7 @@ import {manualGenerationSources} from '../src/main/context-generation/manual-evi
 import {claudeRequiredFlags} from '../src/main/context-generation/process';
 
 for(const provider of ['claude','codex','opencode'] as const)test(`${provider}: pinned comparison uses one Markdown briefing call with all sources and private persistence`,{timeout:45000},async()=>{
- const root=await mkdtemp('/opt/data/cache/scratch/native-full-');let native:any,local:any;try{
+ const root=await mkdtemp(scratch('native-full-'));let native:any,local:any;try{
  const repo=join(root,'repo');await mkdir(repo);await mkdir(join(repo,'src'));const paths=Array.from({length:85},(_,i)=>`src/f${i.toString().padStart(3,'0')}.ts`);for(const path of paths)await writeFile(join(repo,path),'export const originalPinned = 1;');
  const git=(...args:string[])=>execFileSync('git',args,{cwd:repo,encoding:'utf8',env:{...process.env,GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:'/dev/null'}}).trim();git('init','-q');git('add','.');git('-c','user.name=Synthetic','-c','user.email=synthetic@example.invalid','commit','-qm','synthetic fixture');const revision=git('rev-parse','HEAD');
  const snapshot:any={root:repo,name:'Synthetic full changeset',branch:'main',comparisonId:'fixture',targetBranch:null,startRevision:revision,endRevision:revision,files:paths.map(path=>({path,status:'modified'})),updatedAt:1};const binding={key:'owned',epoch:'owned',snapshot};

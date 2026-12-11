@@ -1,3 +1,4 @@
+import {scratch} from './scratch';
 import {test} from 'node:test';import assert from 'node:assert/strict';
 import {GenerationStore} from '../src/main/context-generation/store';
 import * as fsSync from 'node:fs';import * as fs from 'node:fs/promises';import {join} from 'node:path';
@@ -9,7 +10,7 @@ test('generated Markdown renders headings but has no executable links, raw HTML 
  assert.doesNotMatch(html,/Generated title/,'leading document title is dropped');assert.match(html,/<h2>Intent<\/h2>/);assert.doesNotMatch(html,/<a\b|<img\b/);assert.match(html,/&lt;img/);
 });
 test('Markdown storage rejects public/missing files and failed publication retains last good JSON and Markdown',async()=>{
- const base=await fs.mkdtemp('/opt/data/cache/scratch/markdown-storage-');try{const repo=join(base,'repo');await fs.mkdir(repo);const store=await GenerationStore.open(base,repo,['pinned'],()=>{});const markdown='# Last good';const saved={...legacyAccepted,markdown,markdownLocation:store.markdownPath(markdown)};await store.write(saved,()=>{});
+ const base=await fs.mkdtemp(scratch('markdown-storage-'));try{const repo=join(base,'repo');await fs.mkdir(repo);const store=await GenerationStore.open(base,repo,['pinned'],()=>{});const markdown='# Last good';const saved={...legacyAccepted,markdown,markdownLocation:store.markdownPath(markdown)};await store.write(saved,()=>{});
  await fs.chmod(saved.markdownLocation,0o644);await assert.rejects(store.read(scope,()=>{}),/private/);await fs.chmod(saved.markdownLocation,0o600);
  const next='# Replacement';await assert.rejects(store.write({...saved,markdown:next,markdownLocation:store.markdownPath(next)},()=>{if(fsSync.existsSync(store.markdownPath(next)))throw Error('stale after Markdown write');}),/stale/);assert.equal((await store.read(scope,()=>{}))?.markdown,markdown);await assert.rejects(fs.stat(store.markdownPath(next)),/ENOENT/);
  await fs.unlink(saved.markdownLocation);await assert.rejects(store.read(scope,()=>{}),/missing|unavailable/i);

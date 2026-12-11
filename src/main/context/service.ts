@@ -3,11 +3,11 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { RepositorySnapshot } from '../../shared/contracts';
 import type * as C from '../../shared/context-workspace';
-import { ContextFault, hash, noLinks, readText, relativePath } from './io';
+import { ContextFault, hash, LIMITS, noLinks, readText, relativePath } from './io';
 import { describe, layer, signals } from './analysis';
 import { GrantStore } from './grants';
 import { buildBriefing } from './briefing';
-import { load, select, associations, relations, docRef, featureDto, type Doc } from './sources';
+import { load, select, associations, relations, docRef, featureDto, type Doc, type Loaded } from './sources';
 export interface ContextService extends C.ContextApi {
     /** Main-only generation bridge; intentionally absent from renderer IPC methods. */
     generationEvidence(input:C.ContextScopedRequest):Promise<C.ContextResult<{sources:{id:string;label:string;body:string}[];resources:NonNullable<C.ContextSource['resource']>[]}>>;
@@ -56,16 +56,27 @@ export async function createContextService(options: ContextServiceOptions): Prom
         await noLinks(root);
         guard();
     }
-    function capture() {
+    // Requests re-check staleness after every filesystem step, thousands of times on a large
+    // repository. Snapshots are replaced, never edited in place, so the serialized fingerprint is
+    // reused while the same snapshot object and epoch are current instead of being rebuilt per check.
+    let fingerprinted: { snapshot: RepositorySnapshot; epoch: string; marks: string; fingerprint: string } | null = null;
+    function currentFingerprint() {
         guard();
         const current = options.getRepository();
-        const snap = structuredClone(current.snapshot);
-        const fingerprint = hash(JSON.stringify([current.epoch, snap]));
+        // The cheap fields also catch a snapshot edited in place rather than replaced.
+        const marks = [current.snapshot.updatedAt, current.snapshot.files.length, current.snapshot.startRevision, current.snapshot.endRevision, current.snapshot.comparisonId].join('|');
+        if (fingerprinted?.snapshot !== current.snapshot || fingerprinted.epoch !== current.epoch || fingerprinted.marks !== marks)
+            fingerprinted = { snapshot: current.snapshot, epoch: current.epoch, marks, fingerprint: hash(JSON.stringify([current.epoch, current.snapshot])) };
+        const fingerprint = fingerprinted.fingerprint;
         if (fingerprint !== comparison) {
             comparison = fingerprint;
             activeScope = { repositoryToken, comparisonToken: id() };
         }
-        return { snap, scope: { ...activeScope }, fingerprint };
+        return { current, fingerprint };
+    }
+    function capture() {
+        const { current, fingerprint } = currentFingerprint();
+        return { snap: structuredClone(current.snapshot), scope: { ...activeScope }, fingerprint };
     }
     async function run<T>(input: unknown, keys: string[], work: (ctx: {
         snapshot: RepositorySnapshot;
@@ -106,9 +117,9 @@ export async function createContextService(options: ContextServiceOptions): Prom
                 guard();
                 if (entry.cancelled)
                     throw new ContextFault('cancelled', 'Context request cancelled.');
-                if (capture().fingerprint !== captured.fingerprint)
+                if (currentFingerprint().fingerprint !== captured.fingerprint)
                     throw new ContextFault('stale', 'Comparison changed.');
-                if (Date.now() - started > 10000)
+                if (Date.now() - started > LIMITS.deadline)
                     throw new ContextFault('unavailable', 'Context deadline reached; refresh to retry.');
             };
             requests.set(requestId, entry);
@@ -146,11 +157,33 @@ export async function createContextService(options: ContextServiceOptions): Prom
         while (documents.size > 1000)
             documents.delete(documents.keys().next().value!);
     }
-    async function data(snapshot: RepositorySnapshot, scope: C.ContextScope, check: () => void, issues: C.ContextIssue[]) {
+    // Every Context method needs the same repository scan, and the panel fires several at once
+    // (discover, briefing, file, generation). Concurrent and closely following requests share one
+    // scan for an unchanged comparison instead of each walking the checkout again. A repository
+    // change replaces the snapshot and therefore the key; an explicit refresh always rescans, and
+    // document reads still re-verify each file against its recorded fingerprint.
+    let scan: { key: string; started: number; result: Promise<Loaded> } | null = null;
+    async function data(snapshot: RepositorySnapshot, scope: C.ContextScope, check: () => void, issues: C.ContextIssue[], fresh = false) {
         const referenceRoots = await store.roots(check);
         check();
-        const value = await load([{ id: repositoryToken, root, label: 'Repository', origin: 'repository', identity: { root: rootStat } }, ...referenceRoots], snapshot, scope, check);
+        const fingerprint = currentFingerprint().fingerprint;
+        const key = JSON.stringify([fingerprint, scope, referenceRoots.map(r => [r.id, r.root, r.file ?? null])]);
+        let entry = scan;
+        if (fresh || !entry || entry.key !== key || Date.now() - entry.started > LIMITS.scanReuse) {
+            // The shared scan outlives the request that started it, so it is fenced by the
+            // comparison only; each waiter applies its own cancellation and deadline afterwards.
+            const shared = () => {
+                if (currentFingerprint().fingerprint !== fingerprint)
+                    throw new ContextFault('stale', 'Comparison changed.');
+            };
+            const created = { key, started: Date.now(), result: load([{ id: repositoryToken, root, label: 'Repository', origin: 'repository', identity: { root: rootStat } }, ...referenceRoots], snapshot, scope, shared) };
+            created.result.catch(() => { if (scan === created) scan = null; });
+            scan = entry = created;
+        }
+        const scanned = await entry.result;
         check();
+        // Callers append to the catalog and issues, so each request gets its own top-level copies.
+        const value: Loaded = { ...scanned, catalog: { ...scanned.catalog, sources: [...scanned.catalog.sources] }, issues: [...scanned.issues] };
         issues.push(...value.issues);
         const currentRoots = await store.roots(check);
         check();
@@ -181,7 +214,7 @@ export async function createContextService(options: ContextServiceOptions): Prom
             return {sources:docs.map(d=>({id:d.id,label:'Local attached content · '+d.label,body:d.text})),resources:attached.flatMap(s=>s.resource?[s.resource]:[])};
         }); },
         discover(input) { return run(input, ['requestId'], async ({ snapshot, scope, check, issues }) => (await data(snapshot, scope, check, issues)).catalog, true); },
-        refresh(input) { return run(input, ['scope', 'requestId'], async ({ snapshot, scope, check, issues }) => (await data(snapshot, scope, check, issues)).catalog); },
+        refresh(input) { return run(input, ['scope', 'requestId'], async ({ snapshot, scope, check, issues }) => (await data(snapshot, scope, check, issues, true)).catalog); },
         briefing(input) {
             return run(input, ['scope', 'requestId', 'featureId'], async ({ snapshot, scope, check, issues }) => {
                 const loaded = await data(snapshot, scope, check, issues);

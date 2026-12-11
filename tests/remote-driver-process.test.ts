@@ -36,11 +36,11 @@ for(const mode of ['cancel','timeout'] as const){
  }));
 }
 test('Azure timeout settles with inherited pipes and kills its tree',{skip:process.platform==='win32'},async()=>fixture(async log=>{
- const executable=await azFixture(log);const start=Date.now();
+ const executable=await azFixture(log);const start=performance.now();
  const pending=azureToken(new AbortController().signal,()=>{},executable).then(()=> 'success',()=> 'rejected');
  assert.equal(await until(async()=>(await pids(log)).length===2),true);
  assert.equal(await Promise.race([pending,wait(17000).then(()=>'blocked')]),'rejected');
- assert.ok(Date.now()-start>=14500,'real configured 15-second deadline was exercised');
+ assert.ok(performance.now()-start>=14500,'real configured 15-second deadline was exercised');
  assert.equal(await until(async()=>!(await Promise.all((await pids(log)).map(running))).some(Boolean)),true);
 }));
 test('Azure stderr overflow rejects promptly and kills the tree',{skip:process.platform==='win32'},async()=>fixture(async log=>{

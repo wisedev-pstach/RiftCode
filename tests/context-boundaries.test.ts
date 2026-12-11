@@ -93,7 +93,7 @@ test('expired operation yields unavailable instead of invented counts', async ()
     const f = await fixture();
     await f.service.dispose();
     const clock = Date.now;
-    const s = await createContextService({ userData: path.join(f.base, 'data'), getRepository: () => ({ snapshot: f.snapshot, epoch: 'one' }), chooseReference: async () => { Date.now = () => clock() + 20000; return null; } });
+    const s = await createContextService({ userData: path.join(f.base, 'data'), getRepository: () => ({ snapshot: f.snapshot, epoch: 'one' }), chooseReference: async () => { Date.now = () => clock() + 40000; return null; } });
     try {
         const c = await s.discover({ requestId: 'c' });
         assert(c.ok);

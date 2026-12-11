@@ -33,12 +33,12 @@ test('normal UI command preserves canonical, context, remote, semantic and hydra
   assert.ok(command.includes(`vite build --config tests/${harness}/vite.config.ts`),`${script} needs its own build`);
   const path=script==='hydration-ui'?`tests/${harness}/hydration.config.ts`:`tests/${harness}/playwright.config.ts`;
   assert.ok(command.includes(`playwright test --config ${path}`),`${script} must use ${path}`);
-  assert.equal(config(path).testMatch,match);
+  assert.ok([config(path).testMatch].flat().includes(match),`${script} must run ${match}`);
  }
 });
 test('normal UI command includes lifecycle and native tab-activity browser coverage',()=>{
  assert.ok(scripts['test:ui'].includes('npm run test:activity-ui'));
  assert.match(scripts['test:activity-ui'],/vite build --config tests\/tab-activity-harness\/vite\.config\.ts/);
  assert.match(scripts['test:activity-ui'],/playwright test --config tests\/tab-activity-harness\/playwright\.config\.ts/);
- assert.deepEqual(Array.from(config('tests/tab-activity-harness/playwright.config.ts').testMatch),['tab-activity.spec.ts','native-activity.spec.ts']);
+ assert.deepEqual(Array.from(config('tests/tab-activity-harness/playwright.config.ts').testMatch),['tab-activity.spec.ts','native-activity.spec.ts','visible-orbit.spec.ts']);
 });

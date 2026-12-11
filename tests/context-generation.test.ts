@@ -34,7 +34,7 @@ test('file output cannot invent citations, omit files or hide unsupported claims
  const bundle={scope:{repositoryToken:'r',comparisonToken:'c'},label:'x',fingerprint:'x',files:[],sources:[],background:''};
  assert.throws(()=>validateSemanticContext(JSON.stringify({purpose:{text:'Invented.',evidence:[],uncertainty:null},priorities:[],files:[]}),bundle),/uncertainty/);
  assert.throws(()=>validateSemanticContext(JSON.stringify({purpose:{text:'Invented.',evidence:[{sourceId:'unknown'}],uncertainty:null},priorities:[],files:[]}),bundle),/citation/);
- assert.throws(()=>validateSemanticContext(JSON.stringify({purpose:{text:'Unknown.',evidence:[],uncertainty:'Fixture'},priorities:[],files:[]}),{...bundle,files:[{path:'src/notes.ts',body:'value',startLine:1}]}),/count/);
+ assert.throws(()=>validateSemanticContext(JSON.stringify({purpose:{text:'Unknown.',evidence:[],uncertainty:'Fixture'},priorities:[],files:[]}),{...bundle,files:[{path:'src/notes.ts',body:'value',startLine:1}]}),/one file per supplied path/);
 });
 
 test('focused file generation is consented, bounded and cited; acceptance does not opt into future prompts',{timeout:10000},async()=>{

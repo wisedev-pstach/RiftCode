@@ -7,7 +7,7 @@ import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { promisify } from "node:util";
 import { delimiter, dirname, join, resolve, sep } from "node:path";
-import { listRepositoryFiles, loadFilePatch, loadRepository, readRepositoryViewFile, safeRepositoryFile, searchRepository } from "./git";
+import { listRepositoryFiles, loadFilePatch, loadRepository, readRepositoryViewFile, safeRepositoryFile, searchRepository, withoutIgnoredPaths } from "./git";
 import type { IpcMainInvokeEvent } from "electron";
 import type { AgentConversationHistory, AgentConversationMessage, AgentId, AgentMode, AgentOption, AgentRunResult, AgentSession, AgentStreamEvent, AgentToolEvent, GitHubAuthStatus, GitHubIssueResult, RepositorySnapshot, UpdateStatus } from "../shared/contracts";
 import versionManifest from "../../version.json";
@@ -19,6 +19,8 @@ import type { TerminalProvider } from '../shared/terminal';
 import { assertTerminalProvider, providerArgs, openCodeInteractiveArgs } from '../shared/terminal';
 import { listTerminalSessions, listOpenCodeSessions } from './terminal-sessions';
 import { previewUserData } from './preview';
+import { installLogging, logInfo } from './logging';
+import { createModificationFilter, type ModificationFilter } from './repository-watch';
 import { ContextManager, type ContextBinding } from './context-manager';
 import { createContextService } from './context/service';
 import { registerContextWorkspaceIpc } from './context-ipc';
@@ -39,6 +41,7 @@ import {registerGenerationHandlers} from './context-generation/bridge';
 import type { ContextProvider, RemoteConnection } from '../shared/remote-context';
 const previewDirectory = previewUserData(process.argv, app.getPath('appData'));
 if (previewDirectory) { mkdirSync(previewDirectory, {recursive:true}); app.setPath('userData',previewDirectory); app.setName('Rift Preview'); }
+installLogging(join(app.getPath('userData'), 'logs'));
 async function resolveTerminalCommand(provider:TerminalProvider):Promise<string|null> {
   await shellPathReady;
   try {
@@ -97,7 +100,8 @@ let snapshot: RepositorySnapshot | null = null;
 let watcher: FSWatcher | null = null;
 let watchedRoot: string | null = null;
 let refreshTimer: NodeJS.Timeout | null = null;
-const changedRepositoryPaths = new Set<string>();
+/** Watcher paths waiting to be reported; true when the entry was created, deleted or replaced. */
+const changedRepositoryPaths = new Map<string, boolean>();
 let activeComparisonId = "auto";
 let activeTargetBranch = "auto";
 let repositoryLoadQueue = Promise.resolve();
@@ -115,6 +119,11 @@ let contextFrameGeneration = 0;
 let contextQuitting = false;
 let contextQuitReady = false;
 let contextQuitPending: Promise<void> | null = null;
+let contextRefreshQueued: {key: string; load: Promise<RepositorySnapshot>} | null = null;
+/** Set when the watcher reports a working-tree, index or HEAD change; consumed by the next reload. */
+let contextTreeDirty = true;
+/** Separates real edits from Windows last-access notifications; see repository-watch.ts. */
+let contextWatchFilter: ModificationFilter | null = null;
 
 function contextEpoch(): string {
   const frame = mainWindow?.webContents.mainFrame;
@@ -941,16 +950,35 @@ function watchRepository(root: string): void {
   watcher?.close();
   changedRepositoryPaths.clear();
   watchedRoot = root;
+  const filter = contextWatchFilter = createModificationFilter(root);
 
-  const onChange = (_event: string, filename: string | Buffer | null): void => {
+  const onChange = (event: string, filename: string | Buffer | null): void => {
     const relative = filename?.toString().replaceAll("\\", "/") ?? "";
     if (/(^|[\\/])(node_modules|out|app-out|dist|release|\.git[\\/]objects)([\\/]|$)/.test(relative)) return;
-    if (relative) changedRepositoryPaths.add(relative);
+    // Git lock files, the bare .git directory event and FETCH_HEAD carry no repository state of their
+    // own: a fetch that moves a branch also rewrites refs, which is still reported.
+    if (/^\.git$|(^|\/)\.git\/(.*\.lock|gc\.pid|FETCH_HEAD)$/.test(relative)) return;
+    // An event without a name cannot be inspected, so it always counts (kept under the empty path).
+    changedRepositoryPaths.set(relative, (changedRepositoryPaths.get(relative) ?? false) || event === "rename" || !relative);
     if (refreshTimer) clearTimeout(refreshTimer);
     refreshTimer = setTimeout(() => {
-      const paths = [...changedRepositoryPaths];
+      const events = new Map(changedRepositoryPaths);
       changedRepositoryPaths.clear();
-      mainWindow?.webContents.send("repository:changed", paths);
+      void (async () => {
+        // Windows also reports files that were only read; keep what was really modified.
+        const modified = await filter.modified(events);
+        const unnamed = modified.includes("");
+        const paths = modified.filter(Boolean);
+        if (!unnamed && paths.length === 0) return;
+        // Build output and other ignored files change constantly (an IDE touching obj/) and cannot
+        // alter the comparison; a batch made only of those is not a repository change.
+        const relevant = await withoutIgnoredPaths(root, paths);
+        if (watchedRoot !== root || (!unnamed && relevant.length === 0)) return;
+        // Other Git metadata (refs, config, logs, worktrees) matters only if it changes the reloaded snapshot.
+        if (unnamed || relevant.some((path) => !path.startsWith(".git/") || path === ".git/index" || path === ".git/HEAD")) contextTreeDirty = true;
+        logInfo(`repository changed on disk: ${relevant.length} path(s) ${JSON.stringify(relevant.slice(0, 5))}`);
+        mainWindow?.webContents.send("repository:changed", relevant);
+      })();
     }, 180);
   };
 
@@ -961,12 +989,34 @@ function watchRepository(root: string): void {
   }
 }
 
-function queueRepositoryLoad(path: string, comparisonId: string, targetBranch: string, generation: number, isCurrent: () => boolean = () => true): Promise<RepositorySnapshot> {
-  const load = repositoryLoadQueue.then(() => loadRepository(path, comparisonId, targetBranch));
+/** Equal in everything a comparison shows; only the load timestamp may differ. */
+function sameSnapshotContent(left: RepositorySnapshot, right: RepositorySnapshot): boolean {
+  return JSON.stringify({...left, updatedAt: 0}) === JSON.stringify({...right, updatedAt: 0});
+}
+
+/**
+ * keepUnchanged (watcher-driven refreshes only): when nothing in the working tree was reported
+ * changed and the reload is identical, the published snapshot stays. Git activity that cannot
+ * affect this comparison (another branch's ref, a different worktree, config) then no longer
+ * cancels a running analysis or invalidates Context.
+ */
+function queueRepositoryLoad(path: string, comparisonId: string, targetBranch: string, generation: number, isCurrent: () => boolean = () => true, onStart?: () => void, keepUnchanged = false): Promise<RepositorySnapshot> {
+  let treeChanged = true;
+  const load = repositoryLoadQueue.then(() => {
+    // Read and clear when the reload starts: a change reported while it runs belongs to the next one.
+    treeChanged = contextTreeDirty; contextTreeDirty = false;
+    contextWatchFilter?.loadStarted();
+    onStart?.(); return loadRepository(path, comparisonId, targetBranch);
+  });
   repositoryLoadQueue = load.then(() => undefined, () => undefined);
   return load.then(async (loaded) => {
     if (repositoryGeneration === generation && isCurrent()) {
+      if (keepUnchanged && !treeChanged && snapshot && sameSnapshotContent(snapshot, loaded)) {
+        logInfo("repository reload found no change; current snapshot kept");
+        return snapshot;
+      }
       const generationSnapshot = ++contextSnapshotGeneration;
+      logInfo(`repository snapshot reloading (comparison ${comparisonId}, target ${targetBranch})`);
       await contextGenerationManager?.invalidate();
       if (repositoryGeneration !== generation || contextSnapshotGeneration !== generationSnapshot || !isCurrent()) return loaded;
       snapshot = loaded;
@@ -1095,6 +1145,7 @@ function getGitWorkspaceService(): GitWorkspaceApi {
       // Never publish an obsolete operation into a replacement workspace.
       if(gitWorkspaceBinding()?.epoch!==binding.epoch||gitWorkspaceBinding()?.key!==binding.key)return;
       contextSnapshotGeneration++;
+      logInfo("git workspace reported a change; Context services invalidated");
       await Promise.all([contextManager?.invalidate(),contextRemoteManager?.invalidate()]);
       if(gitWorkspaceBinding()?.epoch!==binding.epoch)return;
       // queueRepositoryLoad owns generation invalidation and snapshot publication.
@@ -1286,7 +1337,17 @@ function registerIpc(): void {
 
   ipcMain.handle("repository:refresh", async () => {
     if (!currentRepositoryPath) throw new Error("No repository is open.");
-    return queueRepositoryLoad(currentRepositoryPath, activeComparisonId, activeTargetBranch, repositoryGeneration);
+    // Every published reload invalidates Context work in flight, and a reload is slow right after a
+    // checkout. A refresh that is still waiting in the queue already covers any later request, so
+    // those share it; only a refresh asked for after a reload has started needs another one.
+    const key = JSON.stringify([currentRepositoryPath, activeComparisonId, activeTargetBranch, repositoryGeneration]);
+    if (contextRefreshQueued?.key === key) return contextRefreshQueued.load;
+    logInfo("repository refresh requested");
+    const queued: {key: string; load: Promise<RepositorySnapshot>} = {key, load: queueRepositoryLoad(currentRepositoryPath, activeComparisonId, activeTargetBranch, repositoryGeneration,
+      undefined, () => { if (contextRefreshQueued === queued) contextRefreshQueued = null; }, true)};
+    contextRefreshQueued = queued;
+    void queued.load.catch(() => { if (contextRefreshQueued === queued) contextRefreshQueued = null; });
+    return queued.load;
   });
 
   ipcMain.handle("repository:compare", async (_event, comparisonId: string) => {
@@ -1296,6 +1357,7 @@ function registerIpc(): void {
     }
     const previousComparisonId = activeComparisonId;
     contextComparisonGeneration++;
+    logInfo(`comparison selected: ${comparisonId}`);
     activeComparisonId = comparisonId;
     try {
       await contextGenerationManager?.invalidate();
@@ -1315,6 +1377,7 @@ function registerIpc(): void {
     const previousTargetBranch = activeTargetBranch;
     const generation = repositoryGeneration;
     contextComparisonGeneration++;
+    logInfo(`target branch selected: ${targetBranch}`);
     activeComparisonId = "current-branch";
     activeTargetBranch = targetBranch;
     try {

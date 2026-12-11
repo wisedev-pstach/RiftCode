@@ -1,7 +1,7 @@
 import * as fs from 'node:fs/promises';
 import {join,resolve} from 'node:path';
 import {randomUUID} from 'node:crypto';
-import {hash,inside,noLinks,readText,relativePath} from '../context/io';
+import {hash,inside,noLinks,readText,relativePath,syncDirectory} from '../context/io';
 import {validGenerationModel,contextRoles,riskSeverities,type GeneratedContext} from '../../shared/context-generation';
 import type {ContextScope} from '../../shared/context-workspace';
 const MAX=8000000;
@@ -34,7 +34,11 @@ export class GenerationStore {
  }
  markdownPath(markdown:string){return join(this.directory,this.key+'-'+hash(markdown)+'.md');}
  private async check(guard:()=>void){guard();await noLinks(this.directory);const s=await fs.lstat(this.directory);guard();if(s.dev!==this.identity.dev||s.ino!==this.identity.ino)throw Error('Context storage changed');}
+ /** Saves replace the file atomically, so a read that overlaps one sees the old file vanish mid-check. Retry that case briefly. */
  async read(scope:ContextScope,guard:()=>void):Promise<GeneratedContext|null>{
+  for(let attempt=0;;attempt++){try{return await this.readOnce(scope,guard);}catch(error){if(attempt>=5||(error as {code?:string})?.code!=='stale')throw error;guard();await new Promise(resolve=>setTimeout(resolve,25*(attempt+1)));}}
+ }
+ private async readOnce(scope:ContextScope,guard:()=>void):Promise<GeneratedContext|null>{
   await this.check(guard);try{const info=await fs.lstat(join(this.directory,this.key+'.json'));guard();if(process.platform!=='win32'&&(info.mode&0o077))throw Error('Accepted context is not private');const value=JSON.parse((await readText(this.directory,this.key+'.json',MAX,guard,{root:this.identity,file:info})).text);validate(value);if(value.markdown){if(value.markdownLocation!==this.markdownPath(value.markdown))throw Error('Invalid Markdown location');const info=await fs.lstat(value.markdownLocation).catch(()=>{throw Error('Saved Markdown is missing or unavailable; restore it or explicitly regenerate context');});guard();if(process.platform!=='win32'&&(info.mode&0o077))throw Error('Saved Markdown is not private');const markdown=await readText(this.directory,value.markdownLocation.slice(this.directory.length+1),120000,guard,{root:this.identity,file:info});if(markdown.text!==value.markdown)throw Error('Saved Markdown differs from accepted briefing');}guard();return {...value,scope:structuredClone(scope),selection:{...value.selection,scope:structuredClone(scope)}}}catch(e){if((e as NodeJS.ErrnoException).code==='ENOENT')return null;throw e}
  }
  write(value:GeneratedContext,guard:()=>void):Promise<void>{const next=this.queue.then(()=>this.publish(value,guard));this.queue=next.catch(()=>{});return next;}
@@ -60,7 +64,7 @@ export class GenerationStore {
   const temp=join(this.directory,'pending-'+randomUUID()+'.json');let owned=false,published=false;let identity:{dev:number;ino:number}|null=null;
   try{const h=await fs.open(temp,'wx',0o600);owned=true;try{guard();await h.writeFile(body);await h.sync();identity=await h.stat()}finally{await h.close()}
    await this.check(guard);try{await noLinks(target)}catch(e){if((e as NodeJS.ErrnoException).code!=='ENOENT')throw e}guard();await fs.rename(temp,target);published=true;
-   const d=await fs.open(this.directory,'r');try{await d.sync()}finally{await d.close()}await this.check(guard);
+   await syncDirectory(this.directory);await this.check(guard);
   }catch(error){if(published){const s=await fs.lstat(target).catch(()=>null);if(s&&identity&&s.dev===identity.dev&&s.ino===identity.ino&&(await readText(this.directory,this.key+'.json',MAX,()=>{},{root:this.identity})).text===body){if(previous===null)await fs.unlink(target);else{const undo=join(this.directory,'rollback-'+randomUUID()+'.json');let undoOwned=false;try{await fs.writeFile(undo,previous,{flag:'wx',mode:0o600});undoOwned=true;await fs.rename(undo,target);undoOwned=false}finally{if(undoOwned)await fs.rm(undo,{force:true})}}}}throw error;
   }finally{if(owned&&!published)await fs.rm(temp,{force:true})}
  }

@@ -5,6 +5,7 @@ import type {GenerationProvider,GenerationState} from '../../shared/context-gene
 import {providerCommand} from './provider-command';
 import {validGenerationModel} from '../../shared/context-generation';
 import {createHash} from 'node:crypto';
+import {removeScratch} from '../context/io';
 import {FILE_REQUEST_SEPARATOR,joinFileRequest,WarmClaudeSession,type WarmSessionPool} from './warm-session';
 /** Official CLI reference and settings schema: docs/AGENT-CONTEXT.md. Rechecked on explicit analysis only. */
 export const claudeRequiredFlags=['--safe-mode','--print','--permission-mode','--permission-prompts','--tools','--disallowedTools','--strict-mcp-config','--mcp-config','--settings','--setting-sources','--disable-slash-commands','--no-session-persistence','--output-format','--model'] as const;
@@ -111,7 +112,7 @@ export async function runTextGeneration(options:TextGenerationOptions,input:stri
   const stdout=await providerCommand(executable,args,{cwd,env,input,timeoutMs,phase:'provider response',onStarted:()=>options.onActivity?.('waiting'),outputLimit:180000},signal);
   options.onActivity?.('validating');
   return decodeProviderOutput(options.provider,stdout,!!options.jsonSchema);
- }finally{await rm(root,{recursive:true,force:true});}
+ }finally{await removeScratch(root);}
 }
 
 function decodeProviderOutput(provider:GenerationProvider,stdout:string,structured=false):string{

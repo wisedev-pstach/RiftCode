@@ -10,6 +10,7 @@
   },
   "scripts": {
     "test": "tsx --test --test-concurrency=1 tests/*.test.ts && npm run test:installer",
+    "test:ci": "tsx --test --test-concurrency=4 --test-timeout=120000 tests/*.test.ts && npm run test:installer",
     "test:installer": "node --test tests/mac-preview-installer.test.cjs",
     "test:ui": "npm run build && playwright test && npm run test:context-ui && npm run test:remote-context-ui && npm run test:briefing-ui && npm run test:hydration-ui && npm run test:git-ui && npm run test:activity-ui",
     "test:context-ui": "vite build --config tests/context-harness/vite.config.ts && playwright test --config tests/context-harness/playwright.config.ts",

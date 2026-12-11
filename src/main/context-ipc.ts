@@ -1,4 +1,5 @@
 import type {ContextApi} from '../shared/context-workspace';
+import {logInfo} from './logging';
 
 type Event=unknown;
 interface IpcRegistrar {handle(channel:string,handler:(event:Event,...args:unknown[])=>Promise<unknown>):unknown}
@@ -38,16 +39,25 @@ function validate(method:Method,args:unknown[]):Record<string,unknown>{
  }
  return value;
 }
+/** Names which parts of the workspace epoch moved, for the diagnostic log only. */
+function epochDifference(before:unknown,after:unknown):string{
+ try{const a=JSON.parse(String(before)),b=JSON.parse(String(after));if(!Array.isArray(a)||!Array.isArray(b))return 'epoch replaced';
+  return a.map((value,index)=>value===b[index]?null:`#${index} ${JSON.stringify(value)} -> ${JSON.stringify(b[index])}`).filter(Boolean).join(', ')||'epoch replaced';
+ }catch{return 'epoch replaced';}
+}
 /** Validate, authorize and fence both acquisition and actual pending work. */
 export function registerContextWorkspaceIpc(ipc:IpcRegistrar,getApi:()=>Promise<ContextApi>,assertTrusted:(event:Event)=>void,epoch:()=>unknown=()=>undefined):void{
  for(const [channel,method] of Object.entries(METHODS)){
   ipc.handle('context-workspace:'+channel,async(event,...args)=>{
    assertTrusted(event);const captured=epoch();const input=validate(method,args);
-   const check=():void=>{assertTrusted(event);if(epoch()!==captured)throw new Error('Context workspace changed during the request.');};
-   const api=await getApi();check();
+   // A workspace change is an expected outcome, not a fault: report it as a stale result so the
+   // renderer can retry quietly. Sender checks still reject, and no stale value is ever returned.
+   const stale=():boolean=>{assertTrusted(event);const now=epoch();if(now===captured)return false;logInfo('context-workspace:'+channel+' overtaken by a workspace change: '+epochDifference(captured,now));return true;};
+   const changed={ok:false,requestId:input.requestId,code:'stale',message:'Context workspace changed during the request.'};
+   const api=await getApi();if(stale())return changed;
    // The closed method table and validator narrow the transport DTO together.
    const invoke=api[method] as (input:Record<string,unknown>)=>Promise<unknown>;
-   const result=await invoke.call(api,input);check();return result;
+   const result=await invoke.call(api,input);return stale()?changed:result;
   });
  }
 }

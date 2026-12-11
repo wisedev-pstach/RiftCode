@@ -1,3 +1,4 @@
+import {scratch} from './scratch';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
@@ -6,7 +7,7 @@ import {createRemoteContextService,remoteDriverIsCurrent} from '../src/main/remo
 import type {RemoteDriver} from '../src/main/remote-context/driver-api';
 import type {RepositorySnapshot} from '../src/shared/contracts';
 export async function fixture(){
- const dir=await fs.mkdtemp('/opt/data/cache/scratch/remote-broker-');const root=join(dir,'repo');await fs.mkdir(root);await fs.mkdir(join(dir,'data'));
+ const dir=await fs.mkdtemp(scratch('remote-broker-'));const root=join(dir,'repo');await fs.mkdir(root);await fs.mkdir(join(dir,'data'));
  let epoch='1'; const snapshot={root,comparisonId:'auto',targetBranch:null,startRevision:'a',endRevision:null,includeUntracked:true,updatedAt:1} as RepositorySnapshot;
  const calls:string[]=[];let fail=false;let pending:((v:any)=>void)|null=null;
  const connection={id:'connection-1',label:'Fixture',originProvider:null,transport:'https',status:'connected',endpointOrigin:'https://example.test',detail:''} as const;

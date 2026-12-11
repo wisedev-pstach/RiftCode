@@ -1,3 +1,4 @@
+import {scratch} from './scratch';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,writeFile,readFile,rm} from 'node:fs/promises';
@@ -17,7 +18,7 @@ test('a fresh capability gate rejects Claude lacking required controls before se
 
 test('an unavailable executable never falls back to an existing PTY or another provider',async()=>{
  for(const provider of ['codex','opencode','claude'] as const){
-  await assert.rejects(runTextGeneration({provider,executable:'/never-run-private-cli',scratch:'/opt/data/cache/scratch'},'bounded bundle',new AbortController().signal),/Could not start context generator/);
+  await assert.rejects(runTextGeneration({provider,executable:'/never-run-private-cli',scratch:scratch()},'bounded bundle',new AbortController().signal),/Could not start context generator/);
  }
 });
 

@@ -29,14 +29,14 @@ test('actual main registration uses native binding, busy PTYs and trusted sender
  const declarations=names.map(name=>tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text===name));
  assert.ok(declarations.every(Boolean),'Missing actual main Git registration functions');
  const handlers=new Map<string,Function>();const window={isDestroyed:()=>false,webContents:{isDestroyed:()=>false,mainFrame:{}}};
- let b:any={key:'native',epoch:'context',snapshot:{root:'/owned'}};const state:any={mainWindow:window,activeAgentProcess:null,gitTerminalStarts:0,gitAgentStarts:0,gitWorkspaceService:null,repositoryGeneration:1,contextComparisonGeneration:1,contextRendererGeneration:1,contextFrameGeneration:1,contextQuitting:false,currentRepositoryPath:'/owned',activeComparisonId:'working',activeTargetBranch:'main',contextBinding:()=>b,
+ let b:any={key:'native',epoch:'context',snapshot:{root:'/owned'}};const state:any={logInfo:()=>{},createDevOpsService:()=>({}),join:(...parts:string[])=>parts.join('/'),app:{getPath:()=>'/fixture-data'},runGit:async()=>'',mainWindow:window,activeAgentProcess:null,gitTerminalStarts:0,gitAgentStarts:0,gitWorkspaceService:null,repositoryGeneration:1,contextComparisonGeneration:1,contextRendererGeneration:1,contextFrameGeneration:1,contextQuitting:false,currentRepositoryPath:'/owned',activeComparisonId:'working',activeTargetBranch:'main',contextBinding:()=>b,
  contextEpoch:()=>{return 'context';},
  terminals:{terminal:{read:()=>({state:null})},review:{read:()=>({state:null})}},
  assertTrustedSender:(event:any)=>{if(event.sender!==window.webContents||event.senderFrame!==window.webContents.mainFrame)throw Error('Unauthorized');},
  ipcMain:{handle:(c:string,h:Function)=>handlers.set(c,h)},getGitWorkspaceService:()=>({load:async()=>({ok:true,value:'loaded'})}),
  registerGitWorkspaceIpc:(await import('../src/main/git-workspace/ipc')).registerGitWorkspaceIpc};
  vm.createContext(state);vm.runInContext(ts.transpileModule(declarations.map(n=>n!.getText(tree)).join('\n'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,state);
- state.registerGitIpc();assert.equal(handlers.size,3);const event={sender:window.webContents,senderFrame:window.webContents.mainFrame};
+ state.registerGitIpc();assert.equal([...handlers.keys()].filter(channel=>channel.startsWith('git-workspace:')).length,3);const event={sender:window.webContents,senderFrame:window.webContents.mainFrame};
  assert.equal((await handlers.get('git-workspace:load')!(event,{requestId:'x'})).ok,true);
  await assert.rejects(()=>handlers.get('git-workspace:load')!({sender:{},senderFrame:{}},{requestId:'x'}));
  const original=state.gitWorkspaceBinding();state.repositoryGeneration++;assert.notEqual(state.gitWorkspaceBinding().epoch,original.epoch);

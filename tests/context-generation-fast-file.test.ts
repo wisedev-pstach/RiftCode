@@ -1,3 +1,4 @@
+import {scratch} from './scratch';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,writeFile,readFile,readdir,rm} from 'node:fs/promises';
@@ -7,7 +8,7 @@ import {createContextService} from '../src/main/context/service';
 import {createNativeGenerationService} from '../src/main/context-generation/native';
 
 test('focused native capture reads only selected pinned file and preserves all authorized Context',async()=>{
- const base=await mkdtemp('/opt/data/cache/scratch/context-fast-');let local:any,native:any;const originalPath=process.env.PATH;
+ const base=await mkdtemp(scratch('context-fast-'));let local:any,native:any;const originalPath=process.env.PATH;
  try{
   const repo=join(base,'repo');await mkdir(repo);
   const gitExe=execFileSync('which',['git'],{encoding:'utf8'}).trim();
@@ -27,7 +28,7 @@ test('focused native capture reads only selected pinned file and preserves all a
 });
 
 test('live comparison uses target-only bytes, target-independent fingerprint and fences unrelated code edits',async()=>{
- const base=await mkdtemp('/opt/data/cache/scratch/context-live-file-');let local:any,native:any;try{
+ const base=await mkdtemp(scratch('context-live-file-'));let local:any,native:any;try{
   const repo=join(base,'repo');await mkdir(repo);await writeFile(join(repo,'a.ts'),'export const a=1;');await writeFile(join(repo,'b.ts'),'export const b=1;');await writeFile(join(repo,'unread.ts'),'\0UNRELATED_BINARY_MUST_NOT_BE_READ');
   const snapshot:any={root:repo,name:'Fixture',branch:'feature',comparisonId:'working-tree',targetBranch:null,startRevision:null,endRevision:null,files:['a.ts','b.ts','unread.ts'].map(path=>({path,status:'untracked'})),updatedAt:1};const binding:any={key:'live',epoch:'one',snapshot};
   local=await createContextService({userData:base,getRepository:()=>({snapshot,epoch:'one'}),chooseReference:async()=>null});const d:any=await local.discover({requestId:'live'});const scope=d.scope;

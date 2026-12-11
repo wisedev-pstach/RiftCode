@@ -24,7 +24,8 @@ export function createGitWorkspaceService(options:GitOptions):GitWorkspaceApi & 
  async function inspect(b:GitBinding,signal?:AbortSignal){
   guard(b);const root=await realpath(b.root),rs=await lstat(root);if(root!==resolve(b.root)||!rs.isDirectory())throw Error('Repository root identity changed.');
   const git=(...args:string[])=>runGit(root,args,signal);
-  if((await git('rev-parse','--show-toplevel')).trim()!==root)throw Error('Repository root mismatch.');
+  // Git prints forward slashes on Windows while realpath returns native separators; resolve() is a no-op for POSIX absolute paths.
+  if(resolve((await git('rev-parse','--show-toplevel')).trim())!==root)throw Error('Repository root mismatch.');
   const gd=(await git('rev-parse','--absolute-git-dir')).trim(),gs=await lstat(gd);
   const head=(await git('rev-parse','--verify','HEAD').catch(()=>'' )).trim()||null;
   const branchRef=(await git('symbolic-ref','--quiet','HEAD').catch(()=>'' )).trim()||null;

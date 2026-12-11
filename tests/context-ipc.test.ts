@@ -24,7 +24,8 @@ test('Context IPC rejects a result after native scope or sender changes',async()
   registerContextWorkspaceIpc({handle:(name,fn)=>handlers.set(name,fn)},async()=>api,()=>{if(!trusted)throw Error('Untrusted sender');},()=>epoch);
   const pending=handlers.get('context-workspace:discover')('trusted',{requestId:'one'});await entered;
   if(invalidate==='epoch')epoch++;else trusted=false;finish!({ok:true});
-  await assert.rejects(()=>pending,/workspace changed|Untrusted/);
+  if(invalidate==='epoch')assert.deepEqual(await pending,{ok:false,requestId:'one',code:'stale',message:'Context workspace changed during the request.'});
+  else await assert.rejects(()=>pending,/Untrusted/);
  }
 });
 
@@ -34,5 +35,5 @@ test('Context IPC passes only the validated DTO and rejects acquisition across e
  registerContextWorkspaceIpc({handle:(name,fn)=>handlers.set(name,fn)},async()=>api,()=>{},()=>epoch);
  assert.equal(await handlers.get('context-workspace:file')('trusted',input),'result');assert.equal(called,1);
  const stale=new Map<string,any>();registerContextWorkspaceIpc({handle:(name,fn)=>stale.set(name,fn)},async()=>{epoch++;return api;},()=>{},()=>epoch);
- await assert.rejects(()=>stale.get('context-workspace:file')('trusted',input),/workspace changed/);assert.equal(called,1);
+ assert.equal((await stale.get('context-workspace:file')('trusted',input)).code,'stale');assert.equal(called,1);
 });

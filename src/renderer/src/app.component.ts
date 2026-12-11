@@ -580,6 +580,9 @@ export class AppComponent implements OnInit, OnDestroy {
   /** The PR chosen for this repository (persisted per repository); the mode is active while its branch is checked out. */
   readonly devopsPr=signal<DevOpsPullRequest|null>(null);
   readonly devopsBusy=signal<string|null>(null);
+  /** The pull request being opened and how far that has got; drives the blocking progress overlay. */
+  readonly devopsOpening=signal<{pr:DevOpsPullRequest;step:number}|null>(null);
+  readonly devopsOpenSteps=['Checking out the branch','Loading the comparison','Fetching comments and description'];
   readonly activeDevopsPr=computed(()=>{const pr=this.devopsPr(),repo=this.repository();return pr&&repo&&repo.branch===pr.source?pr:null;});
   readonly devopsMode=computed(()=>!!this.activeDevopsPr());
   readonly pushDialog=signal<{entries:PushEntry[];chosen:ReadonlySet<string>;sending:boolean;error:string|null}|null>(null);
@@ -592,16 +595,25 @@ export class AppComponent implements OnInit, OnDestroy {
     try{const raw=localStorage.getItem(`rift:devops-pr:${root}`);const pr=raw?JSON.parse(raw) as DevOpsPullRequest:null;if(this.devopsPr()?.id!==pr?.id)this.devopsPr.set(pr&&Number.isInteger(pr.id)&&typeof pr.source==='string'?pr:null);}catch{this.devopsPr.set(null);}
   });});
   /** Fetch PR comments once per PR/session when the mode becomes active (app start, branch switch back). */
-  private readonly devopsAutoFetch=effect(()=>{const pr=this.activeDevopsPr(),repo=this.repository();const key=pr&&repo?`${repo.root}:${repo.branch}:${repo.comparisonId}:${pr.id}`:'';untracked(()=>{if(key&&key!==this.devopsThreadsKey){this.devopsThreadsKey=key;void this.refreshDevOpsComments(true);}});});
+  private readonly devopsAutoFetch=effect(()=>{const pr=this.activeDevopsPr(),repo=this.repository();const key=pr&&repo?`${repo.root}:${repo.branch}:${repo.comparisonId}:${pr.id}`:'';untracked(()=>{if(key&&key!==this.devopsThreadsKey){this.devopsThreadsKey=key;void this.refreshDevOpsComments(true);if(pr)void this.restorePullRequestContext(pr);}});});
+  /** A restored DevOps session (app start, switching back to the PR branch) gets the same PR sources as opening the PR does. */
+  private async restorePullRequestContext(pr:DevOpsPullRequest):Promise<void>{
+    // Opening a PR adds its own context; a session that already holds this PR's description keeps it as saved.
+    if(this.devopsBusy()||this.devopsContextRestoring===pr.id||this.workspaceContext().resources.some(r=>(r.label??'').startsWith(`Azure DevOps PR ${pr.id} `)))return;
+    this.devopsContextRestoring=pr.id;
+    try{await this.addPullRequestContext(pr);}catch(reason){this.devopsNotice.set(reason instanceof Error?reason.message:String(reason));}
+    finally{this.devopsContextRestoring=null;}
+  }
+  private devopsContextRestoring:number|null=null;
   private storeDevopsPr(pr:DevOpsPullRequest|null):void{const root=this.repository()?.root;if(!root)return;if(pr)localStorage.setItem(`rift:devops-pr:${root}`,JSON.stringify(pr));else localStorage.removeItem(`rift:devops-pr:${root}`);}
 
   async openPullRequest(pr:DevOpsPullRequest):Promise<void>{
     const api=this.devopsApi;if(!api||this.devopsBusy())return;
-    this.devopsBusy.set(`Checking out ${pr.source}…`);this.reviewMessage.set(null);
+    this.devopsBusy.set(`Checking out ${pr.source}…`);this.reviewMessage.set(null);this.devopsOpening.set({pr,step:0});
     try{
       const checkout=await api.checkout({id:pr.id});
       if(!checkout.ok){this.reviewMessage.set(checkout.message);this.error.set(null);this.devopsNotice.set(checkout.message);return;}
-      this.devopsBusy.set('Loading the pull request comparison…');
+      this.devopsBusy.set('Loading the pull request comparison…');this.devopsOpening.set({pr,step:1});
       const request=++this.repositoryRequest;
       const refreshed=await window.rift.refreshRepository();
       if(request===this.repositoryRequest)this.acceptRepository(refreshed);
@@ -609,12 +621,12 @@ export class AppComponent implements OnInit, OnDestroy {
       else if(this.repository()?.comparisonId!=='current-branch'&&this.repository()?.comparisons.some(c=>c.id==='current-branch'))await this.selectComparison('current-branch');
       this.devopsPr.set(pr);this.storeDevopsPr(pr);
       this.devopsNotice.set(checkout.value.warning);
-      this.devopsBusy.set('Fetching comments and the PR description…');
+      this.devopsBusy.set('Fetching comments and the PR description…');this.devopsOpening.set({pr,step:2});
       this.devopsThreadsKey='';
       await Promise.all([this.refreshDevOpsComments(true),this.addPullRequestContext(pr)]);
       this.devopsThreadsKey=`${this.repository()?.root}:${this.repository()?.branch}:${this.repository()?.comparisonId}:${pr.id}`;
     }catch(reason){this.devopsNotice.set(reason instanceof Error?reason.message:String(reason));}
-    finally{this.devopsBusy.set(null);}
+    finally{this.devopsBusy.set(null);this.devopsOpening.set(null);}
   }
   /** Shown under the header while relevant (checkout refusals, local-branch warnings, fetch failures). */
   readonly devopsNotice=signal<string|null>(null);
@@ -646,6 +658,8 @@ export class AppComponent implements OnInit, OnDestroy {
   /** The PR description and its work items become a Context source; description links are added as links. */
   private async addPullRequestContext(pr:DevOpsPullRequest):Promise<void>{
     const api=this.devopsApi;if(!api)return;
+    // A checkout leaves reloads queued; the grant below is short-lived, so start only once they are done.
+    await this.repositorySettled();
     const result=await api.contextFile({id:pr.id});
     if(!result.ok){this.devopsNotice.set(`The PR description could not be added to Context: ${result.message}`);return;}
     // Grant the file through the normal Context reference store, so analysis may read it (main hands over exactly this file once).
@@ -654,10 +668,32 @@ export class AppComponent implements OnInit, OnDestroy {
     const known=this.workspaceContext().resources.find(r=>(r.label??'').startsWith(`Azure DevOps PR ${pr.id} `));
     if(known)path=known.path;
     else if(context){
-      const found=await context.discover({requestId:crypto.randomUUID()});
-      const picked=found.ok?await context.chooseReference({scope:found.scope,requestId:crypto.randomUUID(),kind:'file'}):null;
-      if(picked?.ok&&picked.value)path=picked.value.resource.path;
-      else{this.devopsNotice.set(`The PR description could not be added to Context: ${picked&&!picked.ok?picked.message:found.ok?'not granted':found.message}`);return;}
+      // Opening a PR checks out a branch, so the repository keeps refreshing for a moment and a Context
+      // request can go stale. Wait for it to settle and retry; the main-side grant is one-shot, so re-arm it.
+      let granted:string|null=null,failure='not granted';
+      for(let attempt=0;attempt<8&&granted===null;attempt++){
+        if(attempt>0){
+          await this.repositorySettled();
+          const rearmed=await api.contextFile({id:pr.id});
+          if(!rearmed.ok){failure=rearmed.message;break;}
+        }
+        const found=await context.discover({requestId:crypto.randomUUID()});
+        if(found.ok){
+          // The file may already be granted from an earlier session: reuse that grant and drop spare or broken ones.
+          const samePath=(value:string)=>value.replace(/\\/g,'/').toLowerCase()===result.value.path.replace(/\\/g,'/').toLowerCase();
+          const existing=found.value.sources.filter(s=>s.origin==='picked-reference'&&!!s.resource&&samePath(s.resource.path));
+          const usable=existing.find(s=>s.state!=='unavailable');
+          for(const spare of existing.filter(s=>s!==usable))await context.forgetReference({scope:found.scope,requestId:crypto.randomUUID(),referenceId:spare.id}).catch(()=>null);
+          if(usable?.resource){granted=usable.resource.path;break;}
+        }
+        const picked=found.ok?await context.chooseReference({scope:found.scope,requestId:crypto.randomUUID(),kind:'file'}):null;
+        if(picked?.ok&&picked.value){granted=picked.value.resource.path;break;}
+        const failed=!found.ok?found:picked&&!picked.ok?picked:null;
+        failure=failed?failed.message:'not granted';
+        if(!failed||!(failed.code==='stale'||/changed/i.test(failed.message)))break;
+      }
+      if(granted===null){this.devopsNotice.set(`The PR description could not be added to Context: ${failure}`);return;}
+      path=granted;
     }
     const current=this.workspaceContext();
     const resources=[...current.resources.filter(r=>r.path!==path&&!(r.label??'').startsWith(`Azure DevOps PR ${pr.id} `)),{path,kind:'file' as const,label:result.value.label}].slice(-20);
@@ -1231,6 +1267,20 @@ export class AppComponent implements OnInit, OnDestroy {
   private removeAgentListener?: () => void;
   private refreshing = false;
   private refreshDirty = false;
+  /** When the repository last changed on disk or finished reloading; see repositorySettled(). */
+  private repositoryActivityAt = Date.now();
+  /**
+   * Resolves once no reload is running or pending and the checkout has been quiet for a moment.
+   * Work that a reload would invalidate (Context requests after a branch switch) waits for this
+   * instead of retrying blindly into reloads that take seconds each.
+   */
+  private async repositorySettled(quietMs = 900, maxMs = 45_000): Promise<void> {
+    const started = Date.now();
+    while (Date.now() - started < maxMs) {
+      if (!this.refreshing && !this.refreshDirty && Date.now() - this.repositoryActivityAt >= quietMs) return;
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    }
+  }
   private selecting = false;
   private patchRequest = 0;
   private repositoryRequest = 0;
@@ -1292,6 +1342,7 @@ export class AppComponent implements OnInit, OnDestroy {
     void this.retryRepository();
 
     this.removeRepositoryListener = window.rift.onRepositoryChanged((changedPaths) => {
+      this.repositoryActivityAt = Date.now();
       const reviewed = new Set(this.reviewedFiles());
       const invalidated = changedPaths.filter((path) => reviewed.has(path));
       if (invalidated.length > 0) {
@@ -3730,6 +3781,7 @@ export class AppComponent implements OnInit, OnDestroy {
       }
     } finally {
       this.refreshing = false;
+      this.repositoryActivityAt = Date.now();
       if (this.refreshDirty) {
         this.refreshDirty = false;
         void this.refreshRepository();

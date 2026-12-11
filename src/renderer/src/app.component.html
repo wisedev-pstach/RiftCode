@@ -74,6 +74,27 @@
            (valueChange)="selectComparison($event)" />
          <rift-devops-menu class="integrations" [api]="devopsApi" [activePr]="activeDevopsPr()" [busy]="devopsBusy()" (openPr)="openPullRequest($event)" (exit)="leaveDevOpsMode()" (refresh)="refreshDevOpsComments()" />
        </div>
+       @if (devopsOpening(); as opening) {
+         <div class="devops-opening" role="alertdialog" aria-modal="true" aria-busy="true" [attr.aria-label]="'Opening pull request ' + opening.pr.id">
+           <div class="devops-opening-card">
+             <div class="devops-opening-head">
+               <span class="devops-opening-icon" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M14.5 3.9v7.9l-3.3 2.7-5.1-1.9v1.9L3.2 10.8l8.4.7V2.3zM11.7 4.3 6.9 1.5v1.9L2.4 4.8 1.5 6v2.7l1.9.8V5.9z"/></svg></span>
+               <div><small>Entering DevOps mode</small><strong>PR {{ opening.pr.id }} · {{ opening.pr.title }}</strong><span>{{ opening.pr.source }} → {{ opening.pr.target }}</span></div>
+             </div>
+             <div class="devops-opening-bar" aria-hidden="true"><i></i></div>
+             <ol class="devops-opening-steps" aria-live="polite">
+               @for (label of devopsOpenSteps; track label; let index = $index) {
+                 <li [class.done]="index < opening.step" [class.active]="index === opening.step" [attr.aria-current]="index === opening.step ? 'step' : null">
+                   @if (index < opening.step) { <span class="devops-opening-mark" aria-hidden="true">✓</span> }
+                   @else if (index === opening.step) { <span class="devops-spinner" aria-hidden="true"></span> }
+                   @else { <span class="devops-opening-mark" aria-hidden="true">·</span> }
+                   {{ label }}
+                 </li>
+               }
+             </ol>
+           </div>
+         </div>
+       }
        @if (devopsNotice()) { <div class="devops-notice" role="status"><span>{{ devopsNotice() }}</span><button (click)="devopsNotice.set(null)" aria-label="Dismiss">×</button></div> }
       <div class="app-actions">
 
@@ -498,7 +519,7 @@
       }
 
       <button class="context-resizer" [hidden]="!contextPanelOpen() || contextPanelMode()==='full'" role="separator" aria-label="Resize context" aria-orientation="vertical" aria-valuemin="280" aria-valuemax="560" [attr.aria-valuenow]="contextPanelWidth()" (pointerdown)="beginContextResize($event)" (keydown)="resizeContext($event)"></button>
-      @if(contextApi || remoteContextApi){<rift-context-workspace [sourcesRequest]="contextSourcesRequest()" [generationApi]="contextGenerationApi" [remoteApi]="remoteContextApi" (remoteStateChange)="acceptRemoteContext($event)" [hidden]="!contextPanelOpen()" [api]="contextApi" [active]="contextPanelOpen()" [mode]="contextPanelMode()" [repositoryContextKey]="contextRepositoryKey()" [selectedPath]="selectedPath()" [reviewedPaths]="reviewedFiles()" [manualContext]="workspaceContext()" [detailsDraft]="contextDetailsDraft()" [linksDraft]="contextLinksDraft()" [resourcesDraft]="contextResourcesDraft()" [saveMessage]="reviewMessage()" (close)="closeContextWorkspace()" (modeChange)="contextPanelMode.set($event)" (navigate)="navigateContextSource($event)" (legacyEditor)="openLegacyContextEditor()" (detailsChange)="contextDetailsDraft.set($event)" (linksChange)="contextLinksDraft.set($event)" (removeResource)="removeContextResource($event)" (appendResource)="appendContextResource($event)" (pasteImage)="pasteContextImage()" (pasteResources)="pasteContextResources($event)" (save)="saveWorkspaceContext()" (cancelEdit)="resetContextDraft()" (resetDraft)="resetContextDraft()" />}
+      @if(contextApi || remoteContextApi){<rift-context-workspace [sourcesRequest]="contextSourcesRequest()" [generationApi]="contextGenerationApi" [remoteApi]="remoteContextApi" (remoteStateChange)="acceptRemoteContext($event)" [hidden]="!contextPanelOpen()" [api]="contextApi" [active]="contextPanelOpen()" [mode]="contextPanelMode()" [repositoryContextKey]="contextRepositoryKey()" [repositoryUpdatedAt]="repository()?.updatedAt ?? 0" [selectedPath]="selectedPath()" [reviewedPaths]="reviewedFiles()" [manualContext]="workspaceContext()" [detailsDraft]="contextDetailsDraft()" [linksDraft]="contextLinksDraft()" [resourcesDraft]="contextResourcesDraft()" [saveMessage]="reviewMessage()" (close)="closeContextWorkspace()" (modeChange)="contextPanelMode.set($event)" (navigate)="navigateContextSource($event)" (legacyEditor)="openLegacyContextEditor()" (detailsChange)="contextDetailsDraft.set($event)" (linksChange)="contextLinksDraft.set($event)" (removeResource)="removeContextResource($event)" (appendResource)="appendContextResource($event)" (pasteImage)="pasteContextImage()" (pasteResources)="pasteContextResources($event)" (save)="saveWorkspaceContext()" (cancelEdit)="resetContextDraft()" (resetDraft)="resetContextDraft()" />}
       <aside class="review-panel">
         <nav class="review-rails" aria-label="Workspace tools">
           @if(contextApi){<button class="review-rail context-rail" [class.active]="contextPanelOpen()" [attr.aria-expanded]="contextPanelOpen()" (click)="contextPanelOpen()?closeContextWorkspace():openContextWorkspace()" title="Context workspace" aria-label="Open context workspace"><span aria-hidden="true">C</span><small>Context</small></button>}

@@ -1,3 +1,4 @@
+import {scratch} from './scratch';
 import {createBundleReader} from '../src/main/context-generation/bundle';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
@@ -15,7 +16,7 @@ test('bundle reports excluded secrets/generated inputs without altering comparis
  const inventory=await reader.describe({scope,provider:'claude',sourceIds:[],includeBackground:false});assert.equal(reads,1);assert.equal(inventory.files[0].provenance?.revision,'a'.repeat(40));assert.deepEqual(inventory.skippedFiles?.map(f=>f.path),paths.slice(1));assert.equal(paths.length,5);
 });
 test('native scope is discovered, explicit prepare alone reads bundle; cached bodies and background are fingerprint-bound; accept persists privately',async()=>{
- const base=await fs.mkdtemp('/opt/data/cache/scratch/generation-native-'),root=join(base,'repo'),userData=join(base,'private');await fs.mkdir(root);await fs.mkdir(userData);
+ const base=await fs.mkdtemp(scratch('generation-native-')),root=join(base,'repo'),userData=join(base,'private');await fs.mkdir(root);await fs.mkdir(userData);
  const git=(...a:string[])=>execFileSync('git',a,{cwd:root,encoding:'utf8'}).trim();git('init','-q');git('config','user.email','fixture@example.invalid');git('config','user.name','Fixture');await fs.writeFile(join(root,'code.ts'),'export const value=1;\n');git('add','.');git('commit','-qm','fixture');const revision=git('rev-parse','HEAD');
  const snapshot:any={root,name:'Fixture',branch:'main',comparisonId:'commit:fixture',targetBranch:null,startRevision:revision,endRevision:revision,files:[{path:'code.ts',status:'added'}],updatedAt:1};let epoch='one',reads=0,runs=0;
  const getBinding=()=>({key:'native',epoch,snapshot});const local=await createContextService({userData,getRepository:()=>({snapshot,epoch}),chooseReference:async()=>null});const discovered=await local.discover({requestId:'fixture-discover'});assert.equal(discovered.ok,true);if(!discovered.ok)throw Error('discover');const scope=discovered.scope;

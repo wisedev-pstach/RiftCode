@@ -8,8 +8,8 @@ import {registerContextWorkspaceIpc} from '../src/main/context-ipc';
 const source=readFileSync(new URL('../src/main/index.ts',import.meta.url),'utf8');
 function fixture(){
  const ast=ts.createSourceFile('index.ts',source,ts.ScriptTarget.Latest,true);
- const functions=new Set(['contextEpoch','contextBinding','chooseContextReference','invalidateContextRenderer','beforeContextQuit','getContextManager','openRepository','queueRepositoryLoad','assertTrustedSender','registerIpc','createWindow']);
- const states=new Set(['mainWindow','snapshot','activeComparisonId','activeTargetBranch','repositoryLoadQueue','repositoryGeneration','currentRepositoryPath','contextManager','contextRendererGeneration','contextQuitting','contextQuitReady','contextQuitPending']);
+ const functions=new Set(['sameSnapshotContent','contextEpoch','contextBinding','chooseContextReference','invalidateContextRenderer','beforeContextQuit','getContextManager','openRepository','queueRepositoryLoad','assertTrustedSender','registerIpc','createWindow']);
+ const states=new Set(['pendingDevOpsReference','mainWindow','snapshot','activeComparisonId','activeTargetBranch','repositoryLoadQueue','repositoryGeneration','currentRepositoryPath','contextManager','contextRendererGeneration','contextQuitting','contextQuitReady','contextQuitPending']);
  const nodes=ast.statements.filter(n=>ts.isFunctionDeclaration(n)&&functions.has(n.name!.text)||ts.isVariableStatement(n)&&n.declarationList.declarations.some(d=>ts.isIdentifier(d.name)&&(states.has(d.name.text)||d.name.text.startsWith('context')))||ts.isExpressionStatement(n)&&n.getText(ast).startsWith('app.on("before-quit"'));
  const handlers=new Map<string,any>(),events=new Map<string,any>(),errors:unknown[][]=[];let resets=0,picks=0,creates=0,disposes=0,quitCalls=0,watchCloses=0,attachmentRemovals=0;
  let finishPick!:(v:any)=>void;let finishDiscover!:(v:any)=>void;let failDispose=false;let closeWait:Promise<void>|null=null;
@@ -19,7 +19,7 @@ function fixture(){
   isDestroyed(){return this.destroyed;} on(name:string,fn:any){this.callbacks.set(name,fn);}once(){} setMenuBarVisibility(){}loadFile(){}loadURL(){}
  }
  const value={root:'/fixture',comparisonId:'work',targetBranch:'main',startRevision:'abc',endRevision:'def',updatedAt:1,files:[],comparisons:[{id:'work'},{id:'branch'}],targetBranches:[{ref:'other'}]};
- const context=vm.createContext({ContextManager,registerContextWorkspaceIpc,BrowserWindow:Window,dialog:{showOpenDialog:async()=>{picks++;return new Promise(r=>finishPick=r);}},app:{getPath:()=>'/fixture-data',on:(name:string,fn:any)=>events.set(name,fn),quit:()=>{quitCalls++;events.get('before-quit')?.({preventDefault(){}});}},createContextService:async()=>{creates++;return {discover:async()=>new Promise(r=>finishDiscover=r),dispose:async()=>{disposes++;if(failDispose)throw Error('cleanup failed');if(closeWait)await closeWait;}};},ipcMain:{handle:(name:string,fn:any)=>handlers.set(name,fn)},terminals:{reset:()=>resets++},terminal:{checkpoints:{clear:()=>{}}},loadRepository:async()=>value,watchRepository:()=>{},refreshTimer:null,watcher:{close:()=>watchCloses++},attachmentDirectory:'/owned-attachment-fixture',rm:async()=>{attachmentRemovals++;},join:()=>'/fixture',__dirname:'/fixture',process:{platform:'linux',env:{}},console:{error:(...args:unknown[])=>errors.push(args)}});
+ const context=vm.createContext({logInfo:()=>{},resetSessions:()=>{resets++;},ContextManager,registerContextWorkspaceIpc,BrowserWindow:Window,dialog:{showOpenDialog:async()=>{picks++;return new Promise(r=>finishPick=r);}},app:{getPath:()=>'/fixture-data',on:(name:string,fn:any)=>events.set(name,fn),quit:()=>{quitCalls++;events.get('before-quit')?.({preventDefault(){}});}},createContextService:async()=>{creates++;return {discover:async()=>new Promise(r=>finishDiscover=r),dispose:async()=>{disposes++;if(failDispose)throw Error('cleanup failed');if(closeWait)await closeWait;}};},ipcMain:{handle:(name:string,fn:any)=>handlers.set(name,fn)},terminals:{reset:()=>resets++},terminal:{checkpoints:{clear:()=>{}}},loadRepository:async()=>value,watchRepository:()=>{},refreshTimer:null,watcher:{close:()=>watchCloses++},attachmentDirectory:'/owned-attachment-fixture',rm:async()=>{attachmentRemovals++;},join:()=>'/fixture',__dirname:'/fixture',process:{platform:'linux',env:{}},console:{error:(...args:unknown[])=>errors.push(args)}});
  vm.runInContext(ts.transpileModule(nodes.map(n=>n.getText(ast)).join('\n'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,context);
  const run=(code:string)=>vm.runInContext(code,context);run('snapshot='+JSON.stringify(value)+';currentRepositoryPath=snapshot.root;activeComparisonId="work";activeTargetBranch="main";');
  return {run,handlers,events,errors,context,get watchCloses(){return watchCloses;},get attachmentRemovals(){return attachmentRemovals;},get window(){return run('mainWindow');},get picks(){return picks;},get creates(){return creates;},get resets(){return resets;},get disposes(){return disposes;},get quitCalls(){return quitCalls;},pick:(path:string)=>finishPick({canceled:false,filePaths:[path]}),finish:()=>finishDiscover({ok:true}),fail:(v:boolean)=>failDispose=v,waitClose:(p:Promise<void>|null)=>closeWait=p};
@@ -58,12 +58,12 @@ test('actual comparison start rejects pending native work even on synchronous sw
  const f=fixture();f.run('createWindow();registerIpc()');const event={sender:f.window.webContents,senderFrame:f.window.webContents.mainFrame};
  const pending=f.handlers.get('context-workspace:discover')(event,{requestId:'one'});await tick();
  const epoch=f.run('contextEpoch()');const a=f.handlers.get('repository:compare')({},'branch'),b=f.handlers.get('repository:compare')({},'work');
- assert.notEqual(f.run('contextEpoch()'),epoch);f.finish();await assert.rejects(pending,/changed/);await Promise.all([a,b]);
+ assert.notEqual(f.run('contextEpoch()'),epoch);f.finish();assert.equal((await pending).code,'stale');await Promise.all([a,b]);
 });
 test('pending actual method rejects refreshed native snapshot and frame replacement',async()=>{
  for(const mutation of ['snapshot={...snapshot,updatedAt:2}','snapshot={...snapshot,startRevision:"new"}','mainWindow.webContents.mainFrame={}']){
   const f=fixture();f.run('createWindow();registerIpc()');const event={sender:f.window.webContents,senderFrame:f.window.webContents.mainFrame};
-  const pending=f.handlers.get('context-workspace:discover')(event,{requestId:'one'});await tick();f.run(mutation);f.finish();await assert.rejects(pending,/changed|Unauthorized/);assert.equal(f.resets,0);
+  const pending=f.handlers.get('context-workspace:discover')(event,{requestId:'one'});await tick();f.run(mutation);f.finish();if(mutation.startsWith('mainWindow'))await assert.rejects(pending,/Unauthorized/);else assert.equal((await pending).code,'stale');assert.equal(f.resets,0);
  }
 });
 test('native snapshot publication invalidates pending scope even with identical timestamp and revisions',async()=>{
@@ -87,4 +87,10 @@ test('native Context picker preserves literal path but never publishes across ro
   const f=fixture();f.run('createWindow()');const pending=f.run('chooseContextReference("file")');assert.equal(f.picks,1);f.run(mutation);f.pick('/literal/ [x] .md');
   if(mutation)await assert.rejects(pending,/changed/);else assert.equal(await pending,'/literal/ [x] .md');assert.equal(f.creates,0);assert.equal(f.resets,0);
  }
+});
+test('a watcher refresh that finds nothing changed keeps the published snapshot; a working-tree change republishes',async()=>{
+ const f=fixture();f.run('createWindow();registerIpc()');const refresh=f.handlers.get('repository:refresh');
+ await refresh({});const epoch=f.run('contextEpoch()');
+ await refresh({});assert.equal(f.run('contextEpoch()'),epoch);
+ f.run('contextTreeDirty=true');await refresh({});assert.notEqual(f.run('contextEpoch()'),epoch);
 });

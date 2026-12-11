@@ -1,9 +1,10 @@
+import {scratch} from './scratch';
 import {test} from 'node:test';import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,readFile,rm} from 'node:fs/promises';import {join} from 'node:path';
 import {GenerationStore} from '../src/main/context-generation/store';import {createGenerationService} from '../src/main/context-generation/service';
 const scope={repositoryToken:'r',comparisonToken:'c'};
 async function fixture(){
- const base=await mkdtemp('/opt/data/cache/scratch/stale-briefing-'),root=join(base,'repo'),data=join(base,'data');await mkdir(root);await mkdir(data);const store=await GenerationStore.open(data,root,['unchanged-key'],()=>{});
+ const base=await mkdtemp(scratch('stale-briefing-')),root=join(base,'repo'),data=join(base,'data');await mkdir(root);await mkdir(data);const store=await GenerationStore.open(data,root,['unchanged-key'],()=>{});
  let fingerprint='a'.repeat(64),sources=[{id:'provided',label:'Provided',body:'PRIVATE_SOURCE_BODY'}],general='# PRIVATE_OLD_BRANCH_BRIEFING';const inputs:string[]=[];
  const code={path:'a.ts',body:'export const a=1;',startLine:1};const codes=[code,{...code,path:'b.ts'}];
  const service=createGenerationService({

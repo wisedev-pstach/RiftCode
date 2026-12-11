@@ -6,7 +6,7 @@ test('new native namespace preserves exact arguments, rejects foreign senders an
  const {registerGenerationHandlers}=await import('../src/main/context-generation/bridge');
  const handlers=new Map<string,Function>();let acquired=0,current=true;let release:(v:unknown)=>void=()=>{};
  registerGenerationHandlers({handle:(channel,handler)=>{handlers.set(channel,handler);},authorize:event=>{if(event!=='owned')throw Error('foreign sender');return ()=>{if(!current)throw Error('stale lifetime');};},service:async()=>{acquired++;return {load:async()=>new Promise(r=>{release=r;})} as any;}});
- assert.equal(handlers.size,6);
+ assert.equal(handlers.size,7);
  const scope={repositoryToken:'r',comparisonToken:'c'};
  await assert.rejects(handlers.get('rift:context-generation:load')!('foreign',{scope}),/foreign/);assert.equal(acquired,0);
  await assert.rejects(handlers.get('rift:context-generation:load')!('owned',{scope,executable:'/arbitrary'}),/Invalid/);assert.equal(acquired,0);

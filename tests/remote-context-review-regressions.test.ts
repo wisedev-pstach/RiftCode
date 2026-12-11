@@ -1,3 +1,4 @@
+import {scratch} from './scratch';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
@@ -8,7 +9,7 @@ import {RemoteStore} from '../src/main/remote-context/store';
 import {createRemoteDriver} from '../src/main/remote-context/driver';
 
 async function fixture(){
- const dir=await fs.mkdtemp('/opt/data/cache/scratch/remote-revocation-');const root=join(dir,'repo');await fs.mkdir(root);await fs.mkdir(join(dir,'other'));await fs.mkdir(join(dir,'data'));
+ const dir=await fs.mkdtemp(scratch('remote-revocation-'));const root=join(dir,'repo');await fs.mkdir(root);await fs.mkdir(join(dir,'other'));await fs.mkdir(join(dir,'data'));
  let epoch=0;const snapshot:any={root,comparisonId:'A',targetBranch:null,startRevision:'a',endRevision:null,includeUntracked:true,updatedAt:1};
  const connection=(id:string)=>({id,label:id,originProvider:null,transport:'https',status:'connected',endpointOrigin:'https://fixture.test',detail:''} as const);
  let registry=[connection('old'),connection('unrelated')];

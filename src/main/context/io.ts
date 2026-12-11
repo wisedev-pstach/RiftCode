@@ -2,11 +2,46 @@ import * as fs from 'node:fs/promises';
 import { constants } from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-export const LIMITS = { text: 1024 * 1024, json: 128 * 1024, documents: 200, metadataBytes: 10 * 1024 * 1024, candidates: 5000, sourceBytes: 50 * 1024 * 1024, depth: 20, deadline: 10000, grants: 20 } as const;
+export const LIMITS = { text: 1024 * 1024, json: 128 * 1024, documents: 200, metadataBytes: 10 * 1024 * 1024, candidates: 5000, sourceBytes: 50 * 1024 * 1024, depth: 20, deadline: 30000, scanReuse: 15000, grants: 20 } as const;
 export class ContextFault extends Error {
     constructor(public code: 'invalid' | 'stale' | 'cancelled' | 'unavailable', message: string) { super(message); }
 }
 export const hash = (text: string) => createHash('sha256').update(text).digest('hex');
+/**
+ * Flush a directory entry after an atomic rename. Windows cannot flush a directory handle
+ * (open or fsync is refused) and makes the rename durable itself, so the refusal is ignored there only.
+ */
+/**
+ * Remove an owned temporary directory without letting cleanup fail the work it served.
+ * On Windows a directory stays locked while a just-finished child process that used it as its
+ * working directory is still exiting, so a refused removal is retried briefly, then finished in
+ * the background. Elsewhere the first attempt succeeds and nothing changes.
+ */
+export async function removeScratch(directory: string): Promise<void> {
+    try {
+        await fs.rm(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 150 });
+    }
+    catch {
+        void fs.rm(directory, { recursive: true, force: true, maxRetries: 20, retryDelay: 500 }).catch(error => {
+            console.warn(`Temporary files could not be removed and remain at ${directory}:`, error instanceof Error ? error.message : error);
+        });
+    }
+}
+export async function syncDirectory(directory: string): Promise<void> {
+    try {
+        const handle = await fs.open(directory, constants.O_RDONLY);
+        try {
+            await handle.sync();
+        }
+        finally {
+            await handle.close();
+        }
+    }
+    catch (error) {
+        if (process.platform !== 'win32' || !['EPERM', 'EISDIR', 'EACCES', 'EINVAL'].includes((error as NodeJS.ErrnoException).code ?? ''))
+            throw error;
+    }
+}
 export function inside(root: string, target: string) {
     const rel = path.relative(root, target);
     return rel === '' || (!rel.startsWith('..' + path.sep) && rel !== '..' && !path.isAbsolute(rel));
