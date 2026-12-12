@@ -26,7 +26,7 @@ export interface NativeGenerationOptions {
  background():Promise<string>;
  adapter?:NativeGenerationAdapter;
 }
-export interface NativeGenerationService extends ContextGenerationApi {dispose():Promise<void>}
+export interface NativeGenerationService extends ContextGenerationApi {dispose():Promise<void>;/** A run is in progress or its result awaits acceptance. */busy?():boolean}
 export async function createNativeGenerationService(options:NativeGenerationOptions):Promise<NativeGenerationService>{
  const binding=options.binding;let closed=false;
  // File explanations (many per minute in the background) reuse one evidence read for a few seconds;
@@ -34,7 +34,7 @@ export async function createNativeGenerationService(options:NativeGenerationOpti
  const reuse=<T,>(read:()=>Promise<T>,ms=10000)=>{let last:{at:number;value:Promise<T>}|null=null;return ()=>{if(!last||Date.now()-last.at>ms){const value=read();last={at:Date.now(),value};value.catch(()=>{last=null;});}return last.value;};};
  const fileSources=reuse(options.sources),fileBackground=reuse(options.background);
  const evidence=(selection:{purpose?:string})=>selection.purpose==='file'?{sources:fileSources,background:fileBackground}:{sources:options.sources,background:options.background};const rootIdentity=lstatSync(binding.snapshot.root);
- const guard=()=>{const current=options.getBinding();if(closed||!current||current.key!==binding.key||current.epoch!==binding.epoch)throw Error('Context generation scope is stale');const root=lstatSync(binding.snapshot.root);if(!root.isDirectory()||root.isSymbolicLink()||root.dev!==rootIdentity.dev||root.ino!==rootIdentity.ino)throw Error('Context generation repository identity changed');};
+ const guard=()=>{const current=options.getBinding();if(closed||!current||current.key!==binding.key||(binding.lifetime!==undefined?current.lifetime!==binding.lifetime:current.epoch!==binding.epoch))throw Error('Context generation scope is stale');const root=lstatSync(binding.snapshot.root);if(!root.isDirectory()||root.isSymbolicLink()||root.dev!==rootIdentity.dev||root.ino!==rootIdentity.ino)throw Error('Context generation repository identity changed');};
  guard();const local=await options.local();guard();const discovered=await local.discover({requestId:'generation-native-'+randomUUID()});guard();if(!discovered.ok)throw Error('Native Context scope unavailable');const scope=discovered.scope;
  const snapshot=structuredClone(binding.snapshot);
  const readCode=await createRevisionReader(snapshot,guard);guard();
@@ -81,5 +81,5 @@ export async function createNativeGenerationService(options:NativeGenerationOpti
  const load:typeof core.load=async input=>{const state=await core.load(input);if(state.accepted?.markdown)warm(state.accepted.provider,state.accepted.selection.model);return state;};
  const prepare:typeof core.prepare=async input=>{if(input.purpose==='file')warm(input.provider,input.model);return core.prepare(input);};
  const generate:typeof core.generate=async input=>{const value=await core.generate(input);if(value.markdown&&value.selection.purpose!=='file')warm(value.provider,value.selection.model);return value;};
- return {progress:tracked(core.progress!),load:tracked(load),prepare:tracked(prepare),generate:tracked(generate),accept:tracked(core.accept),setIncluded:tracked(core.setIncluded),cancel:tracked(core.cancel),dispose(){if(disposing)return disposing;closed=true;core.dispose();disposing=(async()=>{await options.adapter?.dispose?.();await Promise.allSettled([...pending])})();void disposing.catch(()=>{disposing=null});return disposing;}};
+ return {busy:()=>core.busy(),progress:tracked(core.progress!),load:tracked(load),prepare:tracked(prepare),generate:tracked(generate),accept:tracked(core.accept),setIncluded:tracked(core.setIncluded),cancel:tracked(core.cancel),dispose(){if(disposing)return disposing;closed=true;core.dispose();disposing=(async()=>{await options.adapter?.dispose?.();await Promise.allSettled([...pending])})();void disposing.catch(()=>{disposing=null});return disposing;}};
 }

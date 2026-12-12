@@ -562,6 +562,9 @@ function buildExplorerEntries(
   return entries;
 }
 
+/** Files Rift writes for an opened Azure DevOps PR (see main/devops/service.ts contextFile). */
+const PR_CONTEXT_FILE=/[\\/]devops-context[\\/]pull-request-(\d+)-[0-9a-f]{16}\.md$/i;
+
 @Component({
   selector: "rift-root",
   standalone: true,
@@ -599,7 +602,8 @@ export class AppComponent implements OnInit, OnDestroy {
   /** A restored DevOps session (app start, switching back to the PR branch) gets the same PR sources as opening the PR does. */
   private async restorePullRequestContext(pr:DevOpsPullRequest):Promise<void>{
     // Opening a PR adds its own context; a session that already holds this PR's description keeps it as saved.
-    if(this.devopsBusy()||this.devopsContextRestoring===pr.id||this.workspaceContext().resources.some(r=>(r.label??'').startsWith(`Azure DevOps PR ${pr.id} `)))return;
+    if(this.devopsBusy()||this.devopsContextRestoring===pr.id)return;
+    if(this.workspaceContext().resources.some(r=>(r.label??'').startsWith(`Azure DevOps PR ${pr.id} `))){void this.forgetOtherPullRequestContext(pr.id).catch(()=>{});return;}
     this.devopsContextRestoring=pr.id;
     try{await this.addPullRequestContext(pr);}catch(reason){this.devopsNotice.set(reason instanceof Error?reason.message:String(reason));}
     finally{this.devopsContextRestoring=null;}
@@ -695,14 +699,29 @@ export class AppComponent implements OnInit, OnDestroy {
       if(granted===null){this.devopsNotice.set(`The PR description could not be added to Context: ${failure}`);return;}
       path=granted;
     }
+    // Only the open PR belongs in Context: a description left from an earlier PR would be mixed into the briefing.
+    await this.forgetOtherPullRequestContext(pr.id);
     const current=this.workspaceContext();
-    const resources=[...current.resources.filter(r=>r.path!==path&&!(r.label??'').startsWith(`Azure DevOps PR ${pr.id} `)),{path,kind:'file' as const,label:result.value.label}].slice(-20);
+    const otherPr=(r:{path:string;label?:string})=>/^Azure DevOps PR \d+ /.test(r.label??'')||PR_CONTEXT_FILE.test(r.path);
+    const resources=[...current.resources.filter(r=>r.path!==path&&!otherPr(r)),{path,kind:'file' as const,label:result.value.label}].slice(-20);
     const links=[...new Set([...current.links,...result.value.links])].slice(0,24);
     this.workspaceContext.set({...current,resources,links});
     this.resetContextDraft();
     this.persistReviewSession();
   }
 
+  /** Drop grants of PR description files Rift wrote for other pull requests (kept per repository otherwise). */
+  private async forgetOtherPullRequestContext(id:number):Promise<void>{
+    const context=window.rift.context;if(!context)return;
+    for(let attempt=0;attempt<3;attempt++){
+      const found=await context.discover({requestId:crypto.randomUUID()}).catch(()=>null);
+      if(!found?.ok){await this.repositorySettled();continue;}
+      const others=found.value.sources.filter(s=>s.origin==='picked-reference'&&!!s.resource&&Number(PR_CONTEXT_FILE.exec(s.resource.path)?.[1]??id)!==id);
+      let stale=false;
+      for(const source of others){const r=await context.forgetReference({scope:found.scope,requestId:crypto.randomUUID(),referenceId:source.id}).catch(()=>null);if(r&&!r.ok&&(r.code==='stale'||/changed/i.test(r.message)))stale=true;}
+      if(!stale)return;await this.repositorySettled();
+    }
+  }
   noteIsRemote(note:ReviewNote):boolean{return note.devops?.threadId!=null;}
   noteIsDraft(note:ReviewNote):boolean{return this.devopsMode()&&!this.noteIsRemote(note);}
   pendingReplies(note:ReviewNote):number{return note.devops?.replies.filter(r=>r.pending).length??0;}

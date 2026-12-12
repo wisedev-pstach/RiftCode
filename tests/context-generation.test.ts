@@ -10,12 +10,14 @@ test('briefing acceptance rechecks selected input fingerprints and cancelled lat
  const plan=await service.prepare(selection);const preview=await service.generate({scope,planId:plan.id,requestId:'first',consent:true});assert.equal(preview.markdown,markdown);assert.equal(preview.content.files.length,0);
  await service.accept({scope,previewId:preview.id});assert.deepEqual(seen.at(-1),selection,'accept verifies selected sources/background even without structured citations');
  fingerprint='b';assert.equal((await service.load({scope})).outdated,true);
- const p=await service.prepare(selection);const v=await service.generate({scope,planId:p.id,requestId:'next',consent:true});fingerprint='c';await assert.rejects(service.accept({scope,previewId:v.id}),/stale/);assert.equal(saved.id,preview.id);
+ const p=await service.prepare(selection);const v=await service.generate({scope,planId:p.id,requestId:'next',consent:true});fingerprint='c';
+ // Code edited between the run and saving: the answer is kept with the fingerprint it was made from (loads as outdated).
+ const late=await service.accept({scope,previewId:v.id});assert.equal(saved.id,v.id);assert.equal(late.fingerprint,v.fingerprint);const lastGood=saved.id;
  let started!:()=>void;const runningBoundary=new Promise<void>(r=>started=r);
  const slow=createGenerationService({currentScope:()=>scope,describe:async()=>({scope,label:'x',fingerprint,files:[],sources:[],backgroundBytes:0}),capture:async()=>({scope,label:'x',fingerprint,files:[],sources:[],background:''}),run:async()=>{started();return new Promise(r=>release=r);},persist:async()=>{throw Error('must not write');},load:async()=>saved});
  const sp=await slow.prepare({...selection,sourceIds:[],includeBackground:false});const running=slow.generate({scope,planId:sp.id,requestId:'cancel',consent:true});const rejected=assert.rejects(running,/cancelled/);await runningBoundary;
  // Cancel acknowledges owned-run settlement. Release the deliberately abort-ignoring fixture before awaiting that acknowledgement.
- const cancelled=slow.cancel({requestId:'cancel'});release(markdown);await cancelled;await rejected;assert.equal(saved.id,preview.id);slow.dispose();service.dispose();
+ const cancelled=slow.cancel({requestId:'cancel'});release(markdown);await cancelled;await rejected;assert.equal(saved.id,lastGood);slow.dispose();service.dispose();
 });
 
 test('one generation per native service prevents overlapping paid process starts',{timeout:10000},async()=>{
