@@ -1,7 +1,8 @@
 import {spawnOwned} from '../remote-context/process-lifecycle';
+import {cliEvents,CodexRateLimitError,isCodexRateLimit} from './rate-limit';
 
 /** Main-only, bounded transport shared by capability probes and model calls. */
-export async function providerCommand(command:string,args:string[],options:{cwd:string;env:NodeJS.ProcessEnv;input:string;timeoutMs:number;phase?:string;onStarted?:()=>void;outputLimit:number},signal:AbortSignal):Promise<string>{
+export async function providerCommand(command:string,args:string[],options:{cwd:string;env:NodeJS.ProcessEnv;input:string;timeoutMs:number;phase?:string;onStarted?:()=>void;outputLimit:number;codexAnalysis?:boolean},signal:AbortSignal):Promise<string>{
  if(signal.aborted)throw Error('Generation cancelled');
  const owned=spawnOwned(command,args,{cwd:options.cwd,env:options.env,stdio:['pipe','pipe','pipe']});
  const child=owned.child;
@@ -18,7 +19,11 @@ export async function providerCommand(command:string,args:string[],options:{cwd:
   child.stdin!.on('error',()=>{});
   child.once('error',()=>finish(Error('Could not start context generator; check the native CLI executable')));
   // exit, unlike close, cannot be held hostage by inherited descendant pipes.
-  child.once('exit',code=>{if(code!==0)afterOutput(()=>finish(Error(failureReason(Buffer.concat(chunks).toString('utf8'))??(/not logged in|authentication|login required|please log in|invalid api key|unauthorized/i.test(diagnostic)?'CLI sign-in is required. Open this provider in a terminal, sign in, then retry Analyse. Rift does not read your credentials.':'Context generator failed. Check this provider CLI installation and account access, then retry Analyse; last saved context is unchanged'))));else void owned.close().then(()=>finish());});
+  child.once('exit',code=>{if(code!==0)afterOutput(()=>{
+   const stdout=Buffer.concat(chunks).toString('utf8');
+   if(options.codexAnalysis&&isCodexRateLimit(cliEvents(stdout),diagnostic)){finish(new CodexRateLimitError());return;}
+   finish(Error(failureReason(stdout)??(/not logged in|authentication|login required|please log in|invalid api key|unauthorized/i.test(diagnostic)?'CLI sign-in is required. Open this provider in a terminal, sign in, then retry Analyse. Rift does not read your credentials.':'Context generator failed. Check this provider CLI installation and account access, then retry Analyse; last saved context is unchanged')));
+  });else void owned.close().then(()=>finish());});
   child.once('spawn',()=>options.onStarted?.());
   child.stdin!.end(options.input);
  });}finally{await owned.close();}

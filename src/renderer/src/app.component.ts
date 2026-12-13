@@ -2633,7 +2633,7 @@ export class AppComponent implements OnInit, OnDestroy {
     load:async input=>{
       const epoch=this.generatedEpoch,key=this.contextRepositoryKey();
       try{
-        if(!this.generatedScope)await this.discoverGeneratedScope(epoch,key);
+        if(!this.sameGenerationScope(this.generatedScope,input.scope))await this.discoverGeneratedScope(epoch,key);
         if(epoch!==this.generatedEpoch||key!==this.contextRepositoryKey())throw Error('Saved agent context scope changed. Nothing sent.');
         // The Context panel polls for background progress: always read the saved state, never the startup copy.
         return await this.loadGeneratedContext(input.scope,true);
@@ -2664,16 +2664,17 @@ export class AppComponent implements OnInit, OnDestroy {
     const result=await window.rift.context.discover({requestId});
     if(epoch!==this.generatedEpoch||key!==this.contextRepositoryKey())throw Error('Saved agent context scope changed. Nothing sent.');
     if(!result.ok||result.requestId!==requestId)throw Error('Scope discovery failed');
+    if(!this.sameGenerationScope(this.generatedScope,result.scope))this.generatedLoad=null;
     this.generatedScope=result.scope;return result.scope;
   }
   private loadGeneratedContext(scope:ContextScope,fresh=false):Promise<GenerationState>{
     if(!this.sameGenerationScope(this.generatedScope,scope))return Promise.reject(Error('Saved agent context scope is not ready. Nothing sent.'));
-    if(this.generatedState&&!fresh)return Promise.resolve(this.generatedState);
+    if(this.generatedState&&!fresh&&this.sameGenerationScope(this.generatedState.scope,scope))return Promise.resolve(this.generatedState);
     const known=!!this.generatedState;
     if(this.generatedLoad)return this.generatedLoad;
     const epoch=this.generatedEpoch,key=this.contextRepositoryKey(),revision=this.generatedRevision;
     const load:Promise<GenerationState>=this.nativeGenerationApi!.load({scope}).then(state=>{
-      if(epoch!==this.generatedEpoch||key!==this.contextRepositoryKey())throw Error('Saved agent context scope changed. Nothing sent.');
+      if(epoch!==this.generatedEpoch||key!==this.contextRepositoryKey()||!this.sameGenerationScope(this.generatedScope,scope))throw Error('Saved agent context scope changed. Nothing sent.');
       if(!this.sameGenerationScope(state.scope,scope)||(state.accepted&&!this.sameGenerationScope(state.accepted.scope,scope)))throw Error('Saved agent context did not match this scope. Nothing sent.');
       if(revision!==this.generatedRevision)return this.generatedState!;
       this.generatedState=state;this.generatedContext.set(state.accepted);this.contextKinds.set(state.accepted?.markdown&&state.kinds&&Object.keys(state.kinds).length?state.kinds:null);

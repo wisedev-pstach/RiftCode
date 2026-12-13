@@ -2,6 +2,7 @@ import {randomUUID} from 'node:crypto';
 import {FILE_REQUEST_SEPARATOR} from './warm-session';
 import {relatedDocs,fileKind} from './participation';
 import {quickFacts} from './quick-facts';
+import {CodexRateLimitError} from './rate-limit';
 
 import type {ContextScope} from '../../shared/context-workspace';
 import {validGenerationModel,contextRoles,riskSeverities,type ContextGenerationApi,type GenerationProgress,type ContextClaim,type ContextRisk,type FileParticipation,type SemanticContext,type GenerationInventory,type GenerationSelection,type GenerationPlan,type GeneratedContext,type GenerationState,type GenerationProvider} from '../../shared/context-generation';
@@ -112,7 +113,7 @@ export function validateSemanticContext(raw:string,bundle:GenerationBundle,allow
 export function createGenerationService(authority:GenerationAuthority):ContextGenerationApi&{dispose():void;busy():boolean} {
  const plans=new Map<string,{plan:GenerationPlan;selection:GenerationSelection}>(),previews=new Map<string,GeneratedContext>(),pending=new Map<string,AbortController>();
  const settling=new Map<string,{done:Promise<void>;resolve:()=>void}>();
- const jobs=new Map<string,{scope:ContextScope;started:number;previewId?:string;value:GenerationProgress}>();
+ const jobs=new Map<string,{scope:ContextScope;started:number;focused:boolean;previewId?:string;value:GenerationProgress}>();
  const prune=()=>{for(const [id,j] of jobs)if(Date.now()-j.started>3600000&&!pending.has(id))jobs.delete(id);while(jobs.size>=8)jobs.delete(jobs.keys().next().value!);};
  let closed=false;const check=(scope:ContextScope)=>{if(closed||!same(authority.currentScope(),scope))throw Error('Context scope is stale');};
  const accepted=async(scope:ContextScope)=>{check(scope);const value=await authority.load(scope);check(scope);return value;};
@@ -140,41 +141,92 @@ export function createGenerationService(authority:GenerationAuthority):ContextGe
  const quick=new Map<string,import('../../shared/context-generation').SemanticFile[]>();
  const scopeKey=(scope:ContextScope)=>scope.repositoryToken+'\n'+scope.comparisonToken;
  const sameAgent=(a:GeneratedContext|null|undefined,b:{provider:GenerationProvider;selection:{model?:string}})=>!!a&&a.provider===b.provider&&a.selection.model===b.selection.model;
- const WORKERS=6;
  // Files the user opened while the queue runs: workers take these first and the click waits for that result.
  const priority:string[]=[];const running=new Map<string,Promise<SemanticContext>>();
  const usage=new Map<string,Record<string,FileParticipation>>();
  // Files whose background explanation failed: not retried automatically (a click still explains them).
  const failed=new Map<string,Set<string>>();
- /** After a branch briefing exists: instant local summaries for every file, then agent explanations for files
-  * that have none yet, three at a time. Saved explanations are never redone automatically when code changes. */
- const backfill=(scope:ContextScope)=>{if(!authority.backgroundFiles||background.running||closed)return;background.running=true;const signal=background.controller.signal;void (async()=>{
+ const rateLimited=new Set<string>();
+ const paused=(scope:ContextScope,value:GeneratedContext)=>value.provider==='codex'&&
+  (value.backgroundPaused===true||rateLimited.has(scopeKey(scope)));
+ /** Build local summaries, then fill missing explanations. Codex gets one outstanding background call. */
+ const backfill=(scope:ContextScope,saved:GeneratedContext)=>{
+  if(!authority.backgroundFiles||background.running||closed||!saved.markdown)return;
+  const key=scopeKey(scope);
+  const skipped=failed.get(key);
+  const remaining=saved.coverage?.files.some(({path})=>!skipped?.has(path)&&!saved.content.files.some(f=>f.path===path));
+  if(quick.has(key)&&(paused(scope,saved)||!remaining))return;
+  background.running=true;
+  const signal=background.controller.signal;void (async()=>{
   try{
-   check(scope);const saved=await authority.load(scope);if(!saved?.markdown)return;
+   check(scope);
    const base:GenerationSelection={...saved.selection,purpose:'briefing'};delete base.targetFile;
    if(!quick.has(scopeKey(scope))){const all=await authority.capture(base,signal);check(scope);quick.set(scopeKey(scope),quickFacts(all.files,saved.markdown));
     // Local "used by / uses" for every file (git grep, no model): best effort, never blocks the explanations.
     const docs=relatedDocs(all.files,all.sources.map(s=>({id:s.id,label:s.label,body:s.body})));
     if(authority.participation)void authority.participation(all.files,signal).then(value=>{for(const [path,list] of Object.entries(docs))(value[path]??={usedBy:[],uses:[]}).docs=list;if(!closed)usage.set(scopeKey(scope),value);}).catch(error=>{console.warn('Rift context: reference lookup failed',error instanceof Error?error.message:error);if(!closed)usage.set(scopeKey(scope),Object.fromEntries(Object.entries(docs).map(([path,list])=>[path,{usedBy:[],uses:[],docs:list}])));});}
-   const skip=failed.get(scopeKey(scope))??new Set<string>();failed.set(scopeKey(scope),skip);
+   if(paused(scope,saved)||!remaining)return;
+   const skip=failed.get(key)??new Set<string>();failed.set(key,skip);
    const claimed=new Set<string>(skip);
    const worker=async()=>{for(let round=0;round<1024&&!closed&&!signal.aborted;round++){
     check(scope);const latest=await authority.load(scope);if(!latest?.markdown||!sameAgent(latest,saved))return;
-    const open=(p:string)=>!claimed.has(p)&&!latest.content.files.some(f=>f.path===p)&&(latest.coverage?.files??[]).some(f=>f.path===p);
+    if(paused(scope,latest))return;
+    const open=(p:string)=>!claimed.has(p)&&!skip.has(p)&&!latest.content.files.some(f=>f.path===p)&&(latest.coverage?.files??[]).some(f=>f.path===p);
     const path=priority.find(open)??(latest.coverage?.files??[]).map(f=>f.path).find(open);if(!path)return;claimed.add(path);const at=priority.indexOf(path);if(at>=0)priority.splice(at,1);
     try{const selection:GenerationSelection={...base,purpose:'file',targetFile:path};
      const bundle=await authority.capture(selection,signal);check(scope);
      const work=explain(selection,bundle,path,excerpt(latest.markdown,false),signal);running.set(path,work);let parsed:SemanticContext;try{parsed=await work;}finally{running.delete(path);}check(scope);
      await serial(async()=>{const current=await authority.load(scope);check(scope);if(!current||!sameAgent(current,saved)||current.content.files.some(f=>f.path===path))return;
       await authority.persist({...current,content:{...current.content,files:[...current.content.files,...parsed.files]}},()=>check(scope));});
-    }catch(error){if(signal.aborted||closed)return;/* Skip this file; it still explains on demand. */skip.add(path);console.warn('Rift context: background explanation skipped',path,error instanceof Error?error.message:error);}
+    }catch(error){
+     if(signal.aborted||closed)return;
+     if(error instanceof CodexRateLimitError){
+      rateLimited.add(key);
+      console.warn('Rift context: background explanations paused after Codex rate limit');
+      await serial(async()=>{
+       const current=await accepted(scope);
+       if(current&&sameAgent(current,saved))await authority.persist({...current,backgroundPaused:true},()=>check(scope));
+      });
+      return;
+     }
+     skip.add(path);
+     console.warn('Rift context: background explanation skipped',path,error instanceof Error?error.message:error);
+    }
    }};
-   await Promise.all(Array.from({length:WORKERS},worker));
+   await Promise.all(Array.from({length:saved.provider==='codex'?1:6},worker));
   }catch(error){/* Best effort: a clicked file still explains on demand. */if(!closed)console.warn('Rift context: background queue stopped',error instanceof Error?error.message:error);}finally{background.running=false;}
  })();};
  return {
  async progress({scope,requestId}){check(scope);prune();const job=jobs.get(requestId);if(!job||!same(job.scope,scope))throw Error('Generation progress unavailable');return structuredClone({...job.value,elapsedMs:Date.now()-job.started});},
- async load({scope}){const value=await accepted(scope);if(value?.markdown)backfill(scope);const quickFiles=quick.get(scopeKey(scope));let outdated=false;if(value){if(authority.loadedOutdated){outdated=authority.loadedOutdated();}else{try{const inventory=await authority.describe(value.selection);check(scope);outdated=inventory.fingerprint!==value.fingerprint;}catch{check(scope);outdated=true;}}}return {scope,accepted:value,outdated,providers:authority.providers??[],...(quickFiles?{quickFiles:structuredClone(quickFiles)}:{}),...(usage.has(scopeKey(scope))?{participation:structuredClone(usage.get(scopeKey(scope))!)}:{}),...(value?.markdown&&value.coverage?{kinds:Object.fromEntries(value.coverage.files.map(f=>[f.path,fileKind(f.path,(value.content.files.find(v=>v.path===f.path)??quickFiles?.find(v=>v.path===f.path))?.role)]))}:{}),...(value?.markdown&&authority.backgroundFiles&&value.coverage?{background:{done:value.coverage.files.filter(f=>value.content.files.some(v=>v.path===f.path)).length,total:value.coverage.files.length,running:background.running}}:{})};},
+ async load({scope}){
+  const value=await accepted(scope);
+  if(value?.markdown)backfill(scope,value);
+  const quickFiles=quick.get(scopeKey(scope));let outdated=false;
+  if(value){if(authority.loadedOutdated){outdated=authority.loadedOutdated();}else{try{const inventory=await authority.describe(value.selection);check(scope);outdated=inventory.fingerprint!==value.fingerprint;}catch{check(scope);outdated=true;}}}
+  const coverage=value?.markdown?value.coverage:undefined;
+  const backgroundState=value&&coverage&&authority.backgroundFiles?{
+   done:coverage.files.filter(f=>value.content.files.some(v=>v.path===f.path)).length,
+   total:coverage.files.length,
+   running:background.running,
+   ...(paused(scope,value)?{rateLimited:true as const}:{})
+  }:undefined;
+  return {scope,accepted:value,outdated,providers:authority.providers??[],...(quickFiles?{quickFiles:structuredClone(quickFiles)}:{}),...(usage.has(scopeKey(scope))?{participation:structuredClone(usage.get(scopeKey(scope))!)}:{}),...(value&&coverage?{kinds:Object.fromEntries(coverage.files.map(f=>[f.path,fileKind(f.path,(value.content.files.find(v=>v.path===f.path)??quickFiles?.find(v=>v.path===f.path))?.role)]))}:{}),...(backgroundState?{background:backgroundState}:{})};
+ },
+ async resumeBackground({scope,consent}){
+  check(scope);
+  if(consent!==true)throw Error('Explicit generation consent required');
+  await serial(async()=>{
+   const value=await accepted(scope);
+   if(!value?.markdown||!authority.backgroundFiles||background.running||!paused(scope,value))return;
+   const {backgroundPaused:_paused,...resumed}=value;
+   await authority.persist(resumed,()=>check(scope));
+   check(scope);
+   const key=scopeKey(scope);
+   rateLimited.delete(key);
+   failed.delete(key);
+   backfill(scope,resumed);
+  });
+ },
  async prepare(selection){check(selection.scope);if(selection.model!==undefined&&!validGenerationModel(selection.model))throw Error('Invalid analysis model');if(!['claude','codex','opencode'].includes(selection.provider)||!Array.isArray(selection.sourceIds)||selection.sourceIds.length>24||new Set(selection.sourceIds).size!==selection.sourceIds.length||selection.sourceIds.some(s=>!text(s,256))||typeof selection.includeBackground!=='boolean')throw Error('Invalid generation selection');
   const inventory=await authority.describe(selection);check(selection.scope);if(!same(inventory.scope,selection.scope)||inventory.files.length>1024||inventory.sources.length>24||inventory.files.some(f=>!pathOk(f.path)))throw Error('Invalid authorized inventory');
   if(selection.purpose!==undefined&&!['briefing','file'].includes(selection.purpose)||selection.purpose==='file'&&(!selection.targetFile||!pathOk(selection.targetFile)||!inventory.files.some(f=>f.path===selection.targetFile))||selection.purpose!=='file'&&selection.targetFile!==undefined)throw Error('Select a valid authorized comparison file');
@@ -183,7 +235,7 @@ export function createGenerationService(authority:GenerationAuthority):ContextGe
   const plan:GenerationPlan={...structuredClone(inventory),id:randomUUID(),provider:selection.provider,...(selection.model?{model:selection.model}:{}),callCount:1,batchCount:1,sourceIds:[...selection.sourceIds],includeBackground:selection.includeBackground,expiresAt:Date.now()+600000};if(plans.size>=8)plans.delete(plans.keys().next().value!);plans.set(plan.id,{plan,selection:structuredClone(selection)});return structuredClone(plan);},
  async generate(input){check(input.scope);if(input.consent!==true)throw Error('Explicit generation consent required');if(pending.size)throw Error('Context generation is already in progress');const entry=plans.get(input.planId);if(!entry||!same(entry.plan.scope,input.scope)||entry.plan.expiresAt<Date.now())throw Error('Generation consent plan expired');plans.delete(input.planId);if(!text(input.requestId,160)||pending.has(input.requestId))throw Error('Invalid request ID');
   if(jobs.has(input.requestId))throw Error('Generation request ID already used');prune();
-  const counts={callCount:1,batchCount:1};const job={scope:structuredClone(input.scope),started:Date.now(),previewId:undefined as string|undefined,value:{requestId:input.requestId,phase:'preparing',elapsedMs:0,completedCalls:0,totalCalls:counts.callCount,completedBatches:0,totalBatches:counts.batchCount,completedFiles:0,totalFiles:entry.plan.files.length} as GenerationProgress};jobs.set(input.requestId,job);
+  const counts={callCount:1,batchCount:1};const job={scope:structuredClone(input.scope),started:Date.now(),focused:entry.selection.purpose==='file',previewId:undefined as string|undefined,value:{requestId:input.requestId,phase:'preparing',elapsedMs:0,completedCalls:0,totalCalls:counts.callCount,completedBatches:0,totalBatches:counts.batchCount,completedFiles:0,totalFiles:entry.plan.files.length} as GenerationProgress};jobs.set(input.requestId,job);
   const note=(message:string)=>{job.value.status=message;const events=job.value.activity??=[];events.push({elapsedMs:Date.now()-job.started,message});if(events.length>24)events.shift();};note('Preparing authorised sources and code');
   const controller=new AbortController();let resolve!:()=>void;const done=new Promise<void>(r=>resolve=r);settling.set(input.requestId,{done,resolve});pending.set(input.requestId,controller);const fence=()=>{check(input.scope);if(controller.signal.aborted)throw Error('Generation cancelled');};
   try{const bundle=await authority.capture(entry.selection,controller.signal);fence();// Consent covers which files and sources are sent (checked below); bytes edited since the plan are expected.
@@ -191,7 +243,7 @@ export function createGenerationService(authority:GenerationAuthority):ContextGe
    if(bundle.files.length!==entry.plan.files.length||bundle.files.some(f=>!pathOk(f.path)||!entry.plan.files.some(i=>i.path===f.path)||f.startLine!==1)||bundle.sources.length!==entry.selection.sourceIds.length||bundle.sources.some(s=>!entry.selection.sourceIds.includes(s.id))||(!entry.selection.includeBackground&&bundle.background))throw Error('Captured inputs differ from consent');
    const previous=await authority.load(input.scope);fence();
    const matching=previous?.fingerprint===bundle.fingerprint&&previous.provider===entry.selection.provider&&previous.selection.model===entry.selection.model;
-   const focused=entry.selection.purpose==='file';
+   const focused=job.focused;
    // Saved file explanations survive code changes; only an explicit Recreate replaces one.
    const keep=sameAgent(previous,{provider:entry.selection.provider,selection:entry.selection});
    const prior=keep&&focused?previous!.content.files.find(f=>f.path===entry.selection.targetFile):undefined;
@@ -208,7 +260,7 @@ export function createGenerationService(authority:GenerationAuthority):ContextGe
      const target=entry.selection.targetFile!;
      const queued=async():Promise<SemanticContext|null>=>{
       // Let a running background worker take this file next instead of starting another cold session.
-      if(entry.selection.refresh||!authority.backgroundFiles)return null;
+      if(entry.selection.refresh||!authority.backgroundFiles||!sameAgent(previous,{provider:entry.selection.provider,selection:entry.selection}))return null;
       const savedNow=async()=>{const saved=await authority.load(input.scope);const done=saved&&sameAgent(saved,entry.selection.provider?{provider:entry.selection.provider,selection:entry.selection}:saved)?saved.content.files.find(f=>f.path===target):undefined;return done?{purpose:saved!.content.purpose,priorities:[],files:[done]}:null;};
       // The background may have finished this file after the click was planned.
       const early=running.get(target)??await savedNow();if(early)return early;if(!background.running)return null;
@@ -217,7 +269,7 @@ export function createGenerationService(authority:GenerationAuthority):ContextGe
        const done=await savedNow();if(done)return done;
        await new Promise(r=>setTimeout(r,250));}
       return running.get(target)??await savedNow();};
-     const work=queued().then(result=>result??explain(entry.selection,bundle,target,excerpt(markdown,briefingStale),controller.signal,activity,entry.selection.refresh?prior:undefined));
+     const work=queued().then(result=>{fence();return result??explain(entry.selection,bundle,target,excerpt(markdown,briefingStale),controller.signal,activity,entry.selection.refresh?prior:undefined);});
      const parsed=await Promise.race([work,new Promise<never>((_,reject)=>{if(controller.signal.aborted)reject(Error('Generation cancelled'));controller.signal.addEventListener('abort',()=>reject(Error('Generation cancelled')),{once:true});})]);fence();
      // The branch-level summary belongs to the briefing; a file explanation never replaces it.
      content={...parsed,...(keep&&previous?{purpose:structuredClone(previous.content.purpose),priorities:structuredClone(previous.content.priorities)}:{}),files:[...(keep?previous!.content.files.filter(f=>f.path!==entry.selection.targetFile):[]),...parsed.files]};
@@ -246,8 +298,9 @@ export function createGenerationService(authority:GenerationAuthority):ContextGe
  async accept({scope,previewId}){check(scope);const value=previews.get(previewId);if(!value||!same(value.scope,scope))throw Error('Preview unavailable');const job=[...jobs.values()].find(j=>j.previewId===previewId);if(!job)throw Error('Preview unavailable');job.value.phase='saving';job.value.status='Checking and saving locally';job.value.activity?.push({elapsedMs:Date.now()-job.started,message:'Checking and saving locally'});if((job.value.activity?.length??0)>24)job.value.activity?.shift();const valid=()=>{check(scope);if(![...jobs.values()].includes(job))throw Error('Generation cancelled');};await authority.describe(value.selection).catch(()=>null);valid();const saved=await serial(async()=>{const latest=await authority.load(scope);valid();
    // Keep file explanations saved in the background meanwhile for the same comparison, provider and model.
    const extra=latest&&sameAgent(latest,value)?latest.content.files.filter(f=>!value.content.files.some(v=>v.path===f.path)):[];
-   const merged:GeneratedContext=extra.length?{...value,content:{...value.content,files:[...value.content.files,...structuredClone(extra)]}}:value;
-   await authority.persist(structuredClone(merged),valid);return merged;});valid();previews.delete(previewId);if(!value.selection.targetFile)failed.delete(scopeKey(scope));if(saved.markdown&&!saved.briefingStale)backfill(scope);job.value.phase='ready';job.value.status='Results saved locally';job.value.activity?.push({elapsedMs:Date.now()-job.started,message:'Results saved locally'});if((job.value.activity?.length??0)>24)job.value.activity?.shift();return structuredClone(saved);},
+   const merged:GeneratedContext={...value,...(extra.length?{content:{...value.content,files:[...value.content.files,...structuredClone(extra)]}}:{}),
+    ...(value.markdown&&value.provider==='codex'&&latest&&paused(scope,latest)?{backgroundPaused:true}:{})};
+   await authority.persist(structuredClone(merged),valid);return merged;});valid();previews.delete(previewId);if(!job.focused)failed.delete(scopeKey(scope));if(saved.markdown&&!saved.briefingStale)backfill(scope,saved);job.value.phase='ready';job.value.status='Results saved locally';job.value.activity?.push({elapsedMs:Date.now()-job.started,message:'Results saved locally'});if((job.value.activity?.length??0)>24)job.value.activity?.shift();return structuredClone(saved);},
  async setIncluded({scope,included}){if(typeof included!=='boolean')throw Error('Invalid inclusion');const value=await accepted(scope);if(!value)throw Error('No accepted context');if(included){if(value.briefingStale)throw Error('Saved branch briefing is stale; refresh the general briefing before future-prompt inclusion');const latest=await authority.describe(value.selection);check(scope);if(latest.fingerprint!==value.fingerprint)throw Error('Saved context is stale; refresh before inclusion');}const next=await serial(async()=>{const fresh=await authority.load(scope);check(scope);const base=fresh&&fresh.id===value.id?fresh:value;const updated={...base,included};await authority.persist(updated);return updated;});check(scope);return next;},
  async cancel({requestId}){pending.get(requestId)?.abort();const job=jobs.get(requestId);if(job?.previewId)previews.delete(job.previewId);jobs.delete(requestId);await settling.get(requestId)?.done;},
  busy(){return pending.size>0||[...previews.values()].some(p=>Date.now()-p.createdAt<120000);},

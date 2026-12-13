@@ -23,7 +23,8 @@ test('actual renderer and quit hooks await generation cleanup; failed quit retai
 });
 test('unchanged preload forwards every closed generation method and original payload to actual main registration',async()=>{
  const calls:any[]=[];const service=Object.fromEntries(generation.generationMethods.map(method=>[method,async(input:any)=>{calls.push({method,input});return input}]));const f=nativeMainFixture(service);const scope={repositoryToken:'repo',comparisonToken:'comparison'};
- const inputs:any={load:{scope},prepare:{scope,provider:'claude',sourceIds:[],includeBackground:false},generate:{scope,planId:'plan',requestId:'request',consent:true},accept:{scope,previewId:'preview'},setIncluded:{scope,included:true},cancel:{requestId:'request'},progress:{scope,requestId:'request'}};
+ const inputs:any={load:{scope},resumeBackground:{scope,consent:true},prepare:{scope,provider:'claude',sourceIds:[],includeBackground:false},generate:{scope,planId:'plan',requestId:'request',consent:true},accept:{scope,previewId:'preview'},setIncluded:{scope,included:true},cancel:{requestId:'request'},progress:{scope,requestId:'request'}};
+ await assert.rejects(f.api.resumeBackground({scope}),/Invalid context generation request/);
  for(const method of generation.generationMethods){const input=inputs[method];assert.equal(await f.api[method](input),input);assert.deepEqual(calls.at(-1),{method,input});}
 });
 test('actual native factory reads only cached remote load and native-key saved v4 background; neither grants paths',async()=>{

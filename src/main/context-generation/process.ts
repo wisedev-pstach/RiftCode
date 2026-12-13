@@ -3,6 +3,7 @@ import {homedir} from 'node:os';
 import {join,isAbsolute} from 'node:path';
 import type {GenerationProvider,GenerationState} from '../../shared/context-generation';
 import {providerCommand} from './provider-command';
+import {cliEvents,CodexRateLimitError,isCodexRateLimit} from './rate-limit';
 import {validGenerationModel} from '../../shared/context-generation';
 import {createHash} from 'node:crypto';
 import {removeScratch} from '../context/io';
@@ -115,17 +116,15 @@ export async function runTextGeneration(options:TextGenerationOptions,input:stri
   if(options.prewarm)return '';
   input=joinFileRequest(input);
   options.onActivity?.('sending');
-  const stdout=await providerCommand(executable,args,{cwd,env,input,timeoutMs,phase:'provider response',onStarted:()=>options.onActivity?.('waiting'),outputLimit:180000},signal);
+  const stdout=await providerCommand(executable,args,{cwd,env,input,timeoutMs,phase:'provider response',onStarted:()=>options.onActivity?.('waiting'),outputLimit:180000,codexAnalysis:options.provider==='codex'},signal);
   options.onActivity?.('validating');
   return decodeProviderOutput(options.provider,stdout,!!options.jsonSchema);
  }finally{await removeScratch(root);}
 }
 
-/** JSON lines only: CLIs may print warnings or update notices around their JSON output. */
-function jsonLines(stdout:string):any[]{const out:any[]=[];for(const line of stdout.split(/\r?\n/)){const t=line.trim();if(!t.startsWith('{'))continue;try{out.push(JSON.parse(t));}catch{}}return out;}
 export function decodeProviderOutput(provider:GenerationProvider,stdout:string,structured=false):string{
  if(provider==='claude'){
-  let r:any;try{r=JSON.parse(stdout);}catch{r=jsonLines(stdout).reverse().find(e=>e?.type==='result');}
+  let r:any;try{r=JSON.parse(stdout);}catch{r=cliEvents(stdout).reverse().find(e=>e?.type==='result');}
   if(!r)throw Error('Claude returned no readable result. Check that `claude` works in a terminal (signed in, not rate limited) and retry; last saved context is unchanged.');
   if(r?.permission_denials?.length&&(r.subtype!=='success'||typeof r.result!=='string'||!r.result.trim()))throw Error('Context generation requires approval; action needed in the provider CLI. Nothing was accepted.');
   if(r.subtype==='error_max_turns')throw Error('The agent used all its allowed steps before writing the result. Retry, or add fewer sources; last saved context is unchanged.');
@@ -133,13 +132,17 @@ export function decodeProviderOutput(provider:GenerationProvider,stdout:string,s
   if(structured){if(!r.structured_output||typeof r.structured_output!=='object'||Array.isArray(r.structured_output))throw Error('Claude did not return the requested structured file explanation. Retry this file; last saved context is unchanged.');return JSON.stringify(r.structured_output);}
   if(typeof r.result!=='string')throw Error('Claude returned no text. Retry; last saved context is unchanged.');return r.result;
  }
- const events=jsonLines(stdout);
+ const events=cliEvents(stdout);
  if(events.some(e=>e.type==='permission.asked'))throw Error('Context generator requires approval; action needed in the provider CLI. Nothing was accepted.');
- const fatal=events.find(e=>e.type==='error'||e.type==='turn.failed');
+ const completed=provider==='codex'&&events.some(e=>e.type==='turn.completed');
+ const lastEvents=provider==='codex'?[...events].reverse():events;
+ const fatal=lastEvents.find(e=>e.type==='turn.failed')??lastEvents.find(e=>e.type==='error'&&
+  !(completed&&/^Reconnecting\.\.\./i.test(e.message??e.error?.message??'')));
+ if(provider==='codex'&&(!completed||fatal)&&isCodexRateLimit(events))throw new CodexRateLimitError();
  if(fatal){const detail=String(fatal.error?.message??fatal.message??fatal.error??'').slice(0,300);throw Error(`${provider==='codex'?'Codex':'OpenCode'} failed${detail?`: ${detail}`:''}. Check the CLI login and retry; nothing was accepted.`);}
  if(provider==='codex'){
   const messages=events.filter(e=>e.type==='item.completed'&&e.item?.type==='agent_message'&&typeof e.item.text==='string');const result=messages.at(-1)?.item.text;
-  if(!events.some(e=>e.type==='turn.completed')||typeof result!=='string')throw Error('Codex ended without an answer. Retry; last saved context is unchanged.');return result;
+  if(!completed||typeof result!=='string')throw Error('Codex ended without an answer. Retry; last saved context is unchanged.');return result;
  }
  // A failed tool call is recoverable for the agent; only the answer after the last tool use is the result.
  if(!events.some(e=>e.type==='step_finish'&&e.part?.reason==='stop'))throw Error('OpenCode ended without an answer. Retry; last saved context is unchanged.');

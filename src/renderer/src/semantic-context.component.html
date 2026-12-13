@@ -3,9 +3,20 @@
   <div class="progress-heading"><span class="loader" aria-hidden="true"></span><strong role="status" aria-live="polite" aria-atomic="true">{{pendingPurposeLabel()}}</strong><span class="muted" aria-live="off">{{elapsed()}}</span><button aria-label="Cancel analysis" (click)="decline()">Cancel</button></div>
   @if(pendingKind()==='briefing'){<ol class="steps" aria-label="Context creation steps"><li [class.current]="preparing()" [class.done]="!preparing()">Read code &amp; sources</li><li [class.current]="busy()">Write branch briefing <span class="muted">· usually 15–60s</span></li><li>Explain each file in the background</li></ol><div class="indeterminate" aria-hidden="true"><span></span></div>}
  </div>}
- @if(!(preparing() && pendingKind()==='briefing') && backgroundProgress();as bg){@if(bg.done < bg.total){
- <div class="background-progress" role="status" aria-live="polite"><div class="progress-heading"><span class="loader" [class.paused]="!bg.running" aria-hidden="true"></span><strong>{{bg.running ? 'Explaining files in the background' : 'Files waiting for an explanation'}}</strong><span class="muted">{{bg.done}} / {{bg.total}}</span></div>
-  <progress [value]="bg.done" [max]="bg.total" aria-label="Files explained"></progress><p class="muted">Explained files open instantly; others show a quick code summary meanwhile.</p></div>}}
+ @if(!(preparing() && pendingKind()==='briefing') && backgroundProgress();as bg){@if(bg.total > 0){
+ <div class="background-progress">
+  <div class="progress-heading" role="status" aria-live="polite">
+   @if(bg.running && !bg.rateLimited){<span class="loader" aria-hidden="true"></span>}
+   <strong>{{bg.done === bg.total ? 'File explanations complete' : bg.rateLimited ? 'Codex rate limit reached' : bg.running ? 'Explaining files in the background' : 'File explanations incomplete'}}</strong>
+   <span class="muted">{{bg.done}} / {{bg.total}}</span>
+  </div>
+  <progress [value]="bg.done" [max]="bg.total" aria-label="Files explained"></progress>
+  @if(bg.rateLimited && bg.done < bg.total){
+   <p class="muted">Background analysis is paused. Resume after your Codex limit resets.</p>
+   @if(canResumeBackground()){<button [disabled]="bg.running || resumingBackground()" (click)="resumeBackground()">Resume file explanations</button>}
+  }
+  @if(backgroundError()){<p role="status">{{backgroundError()}}</p>}
+ </div>}}
 
 @if(!displayed() && error()){<p class="notice" role="status">{{error()}}</p>}
 @if(displayed();as context){@if(!(view==='file' && (busy() || preparing()) && !selectedQuickFile() && !selectedAgentFile())){
@@ -40,7 +51,7 @@
  <div class="actions"><button (click)="addSources.emit()" [disabled]="busy() || preparing()">Add sources</button>@if(!busy() && !preparing()){<button class="primary" [disabled]="!apiValue() || !scopeValue() || providerInfo()?.available===false" (click)="analyse()">{{displayed()?'Refresh analysis':'Analyse'}}</button>}</div>
  @if(!apiValue()){<p class="notice">Native analysis is unavailable in this build. Sources and code review still work.</p>}
  @if(providerInfo()?.available===false){<p class="notice">{{providerInfo()?.reason}}</p>}
- <details><summary>Analysis details & provided evidence</summary><p class="muted">A single branch/selected comparison Markdown briefing is created first. Per-file explanations are generated only in the active This file view, not upfront. The agent reports its actual inspection scope, not whole-repository coverage. Binary, generated or oversized code omissions are listed. Sources are never fetched by analysis: saved links remain reference-only until explicitly retrieved. Unread, ungranted or partial attachments must be fixed or removed in Sources; nothing provided is silently dropped.</p>
+ <details><summary>Analysis details & provided evidence</summary><p class="muted">Rift creates a branch briefing, then explains eligible changed files in the background. Codex explains one file at a time and pauses if it reaches a provider limit. The agent reports its actual inspection scope. Binary, generated or oversized code omissions are listed. Saved links remain reference-only until retrieved. Fix or remove unread, ungranted or partial attachments in Sources.</p>
  @if(providerInfo();as info){<p class="muted">{{info.reason}}</p>}
  <p class="muted">Provider-managed read-only/plan permissions may allow additional repository reads; managed settings apply. This is not a strict OS sandbox. Existing terminal conversations are not included.</p>
  @for(source of sources;track source.id){<p class="muted">{{source.label}}</p>}@if(hasBackground){<p class="muted">Saved manual background included.</p>}

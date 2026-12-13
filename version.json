@@ -1,10 +1,8 @@
 {
-  "version": "0.9.1",
+  "version": "0.9.2",
   "releaseNotes": [
-    "Context briefings now finish while you keep working: edits, saves and agent changes during a run no longer cancel it. A briefing made from code that changed meanwhile is saved and marked outdated.",
-    "Short interruptions (the repository refreshing while Context starts or saves) are retried automatically instead of showing an error.",
-    "Opening an Azure DevOps PR keeps only that PR's description in Context; descriptions of PRs you opened earlier are no longer mixed into the briefing.",
-    "Briefings no longer start with the agent's narration (\"I've read the key files…\"), and stray control characters or an oversized answer no longer fail a finished run.",
-    "Clearer errors when a provider stops early (out of steps, usage limits, sign-in), and newer Codex and OpenCode releases are accepted."
+    "Context keeps the per-file progress count visible alongside the saved briefing, including after the file queue finishes.",
+    "Codex explains files one at a time in the background. When a Codex limit is reached, Rift pauses the queue and saves your progress.",
+    "Resume file explanations in Context after the limit resets. Rift keeps the briefing and the file explanations it already saved."
   ]
 }

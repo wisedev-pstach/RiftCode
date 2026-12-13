@@ -36,7 +36,7 @@ test('provider output survives notices around JSON and reports why a run failed'
  assert.throws(()=>decodeProviderOutput('claude','not json'),/no readable result/);
  const codex=['warning: something',JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'draft'}}),JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'final'}}),JSON.stringify({type:'turn.completed'})].join('\n');
  assert.equal(decodeProviderOutput('codex',codex),'final');
- assert.throws(()=>decodeProviderOutput('codex',JSON.stringify({type:'turn.failed',error:{message:'usage limit reached'}})),/usage limit reached/);
+ assert.throws(()=>decodeProviderOutput('codex',JSON.stringify({type:'turn.failed',error:{message:'usage limit reached'}})),/has reached a usage limit/);
  const opencode=[{type:'text',part:{text:'Let me look.'}},{type:'tool_use',part:{state:{status:'error'}}},{type:'text',part:{text:'**Intent.** Z'}},{type:'step_finish',part:{reason:'stop'}}].map(e=>JSON.stringify(e)).join('\n');
  assert.equal(decodeProviderOutput('opencode',opencode),'**Intent.** Z');
 });

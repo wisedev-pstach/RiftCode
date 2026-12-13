@@ -19,6 +19,7 @@ const api: RiftApi = {
   contextGeneration: Object.freeze({
     progress: input => ipcRenderer.invoke('rift:context-generation:progress',input),
     load: input => ipcRenderer.invoke('rift:context-generation:load',input),
+    resumeBackground: input => ipcRenderer.invoke('rift:context-generation:resumeBackground',input),
     prepare: input => ipcRenderer.invoke('rift:context-generation:prepare',input),
     generate: input => ipcRenderer.invoke('rift:context-generation:generate',input),
     accept: input => ipcRenderer.invoke('rift:context-generation:accept',input),
