@@ -28,7 +28,7 @@ export async function nativeMainFixture(target='origin/main'){
  assertTrustedSender:(e:any)=>{if(e.sender!==wc||e.senderFrame!==wc.mainFrame)throw Error('Unauthorized');},ipcMain:{handle:(c:string,h:Function)=>handlers.set(c,h)}};
  state.activeComparisonId=state.snapshot.comparisonId;state.activeTargetBranch=state.snapshot.targetBranch??'auto';
  const source=readFileSync(repo+'/src/main/index.ts','utf8'),tree=ts.createSourceFile('index.ts',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
- const names=['sameSnapshotContent','contextEpoch','contextBinding','queueRepositoryLoad','gitWorkspaceBinding','gitWorkspaceBusyReason','assertGitWorkspaceIdle','getGitWorkspaceService','registerGitIpc'];
+ const names=['sameSnapshotContent','contextEpoch','contextLifetime','contextBinding','queueRepositoryLoad','gitWorkspaceBinding','gitWorkspaceBusyReason','assertGitWorkspaceIdle','getGitWorkspaceService','registerGitIpc'];
  const declarations=names.map(name=>{const n=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text===name);if(!n)throw Error('Missing production '+name);return n.getText(tree);});
  const register=tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text==='registerIpc') as ts.FunctionDeclaration;
  const refresh=(register.body!.statements as any).find((n:any)=>n.getText(tree).startsWith('ipcMain.handle("repository:refresh"'));if(!refresh)throw Error('Missing production refresh handler');
