@@ -8,7 +8,7 @@ import {registerContextWorkspaceIpc} from '../src/main/context-ipc';
 const source=readFileSync(new URL('../src/main/index.ts',import.meta.url),'utf8');
 function fixture(){
  const ast=ts.createSourceFile('index.ts',source,ts.ScriptTarget.Latest,true);
- const functions=new Set(['sameSnapshotContent','contextEpoch','contextBinding','chooseContextReference','invalidateContextRenderer','beforeContextQuit','getContextManager','openRepository','queueRepositoryLoad','assertTrustedSender','registerIpc','createWindow']);
+ const functions=new Set(['sameSnapshotContent','contextEpoch','contextLifetime','contextBinding','chooseContextReference','invalidateContextRenderer','beforeContextQuit','getContextManager','openRepository','queueRepositoryLoad','assertTrustedSender','registerIpc','createWindow']);
  const states=new Set(['pendingDevOpsReference','mainWindow','snapshot','activeComparisonId','activeTargetBranch','repositoryLoadQueue','repositoryGeneration','currentRepositoryPath','contextManager','contextRendererGeneration','contextQuitting','contextQuitReady','contextQuitPending']);
  const nodes=ast.statements.filter(n=>ts.isFunctionDeclaration(n)&&functions.has(n.name!.text)||ts.isVariableStatement(n)&&n.declarationList.declarations.some(d=>ts.isIdentifier(d.name)&&(states.has(d.name.text)||d.name.text.startsWith('context')))||ts.isExpressionStatement(n)&&n.getText(ast).startsWith('app.on("before-quit"'));
  const handlers=new Map<string,any>(),events=new Map<string,any>(),errors:unknown[][]=[];let resets=0,picks=0,creates=0,disposes=0,quitCalls=0,watchCloses=0,attachmentRemovals=0;

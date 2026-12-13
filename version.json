@@ -1,12 +1,10 @@
 {
-  "version": "0.9.0",
+  "version": "0.9.1",
   "releaseNotes": [
-    "Azure DevOps pull requests: pick an open PR (with author and draft label), Rift checks it out, compares against its target and loads the PR description and work items as Context.",
-    "PR comments appear as Comments; reply or add new ones locally and push to Azure DevOps only after you confirm.",
-    "Review is now a clean conversation instead of a terminal: live steps, readable findings with clickable file references, follow-ups and PR comment proposals.",
-    "Filter Changes and Explorer by file kind (services, controllers, tests…) once Context exists; counts follow the filter.",
-    "Context briefing reads better: numbered flows, reference chips, requirement badges and a sources list.",
-    "Explicit Confluence and Azure DevOps work-item/wiki context retrieval, shared with Agent/Review only after you include it.",
-    "Compact Git controls for branch switching, selected-file commits, recent commits, fetch, push and fast-forward merges."
+    "Context briefings now finish while you keep working: edits, saves and agent changes during a run no longer cancel it. A briefing made from code that changed meanwhile is saved and marked outdated.",
+    "Short interruptions (the repository refreshing while Context starts or saves) are retried automatically instead of showing an error.",
+    "Opening an Azure DevOps PR keeps only that PR's description in Context; descriptions of PRs you opened earlier are no longer mixed into the briefing.",
+    "Briefings no longer start with the agent's narration (\"I've read the key files…\"), and stray control characters or an oversized answer no longer fail a finished run.",
+    "Clearer errors when a provider stops early (out of steps, usage limits, sign-in), and newer Codex and OpenCode releases are accepted."
   ]
 }

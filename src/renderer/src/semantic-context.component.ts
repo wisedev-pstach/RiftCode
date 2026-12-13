@@ -62,7 +62,13 @@ export class SemanticContextComponent implements OnDestroy {
  private readonly backgroundPoll=setInterval(()=>{const api=this.apiValue(),scope=this.scopeValue();const bg=this.state()?.background;const waitingForFile=this.viewValue()==='file'&&!this.selectedAgentFile();const briefing=this.pendingKind()==='briefing'&&(this.busy()||this.preparing());if(this.disposed||!api||!scope||!this.activeValue()||briefing||this.preview()||!this.hasBriefing()||!(waitingForFile||!this.state()?.quickFiles||bg&&!this.state()?.participation||bg&&bg.done<bg.total))return;
   // Keeps the file count and quick summaries current, also while the selected file is being explained.
   void api.load({scope}).then(fresh=>{if(this.disposed||this.preview()||this.pendingKind()==='briefing'&&(this.busy()||this.preparing()))return;this.state.set(fresh);if(fresh.accepted)this.acceptedChange.emit(fresh.accepted);}).catch(()=>{});},2500);
- constructor(){try{const last=JSON.parse(localStorage.getItem('rift:context-analysis-selection')??'null');if(last&&['claude','codex','opencode'].includes(last.provider)){this.provider.set(last.provider);if(validGenerationModel(last.model))this.model.set(last.model);}}catch{}effect(()=>{this.activeValue();this.viewValue();this.pathValue();this.autoFiles();this.hasBriefing();this.provider();this.model();this.apiValue();this.scopeValue();untracked(()=>void this.fileIntent());});effect(()=>this.progressChange.emit(this.preparing()||this.busy()?this.stage():''));effect(()=>{const api=this.apiValue(),scope=this.scopeValue();this.invalidate();this.state.set(null);this.preview.set(null);this.plan.set(null);this.error.set('');this.acceptedChange.emit(null);if(api&&scope)void this.reload();});}
+ constructor(){try{const last=JSON.parse(localStorage.getItem('rift:context-analysis-selection')??'null');if(last&&['claude','codex','opencode'].includes(last.provider)){this.provider.set(last.provider);if(validGenerationModel(last.model))this.model.set(last.model);}}catch{}effect(()=>{this.activeValue();this.viewValue();this.pathValue();this.autoFiles();this.hasBriefing();this.provider();this.model();this.apiValue();this.scopeValue();untracked(()=>void this.fileIntent());});effect(()=>this.progressChange.emit(this.preparing()||this.busy()?this.stage():''));effect(()=>{const api=this.apiValue(),scope=this.scopeValue();
+  // A working-tree refresh issues a new scope while a briefing runs; let the run finish (main keeps it alive) and reload after.
+  if(this.pendingPurpose==='briefing'&&api&&api===this.runningApi){this.scopeChanged=true;return;}
+  this.invalidate();this.state.set(null);this.preview.set(null);this.plan.set(null);this.error.set('');this.acceptedChange.emit(null);if(api&&scope)void this.reload();});}
+ private runningApi:ContextGenerationApi|null=null;private scopeChanged=false;
+ /** Failures caused by the repository refreshing under a run, not by the agent: worth a quiet retry. */
+ private transient(message:string){return /stale|lifetime changed|workspace changed|inputs changed|evidence changed|Preview (?:is stale|unavailable)|consent plan expired|Too many active Context requests/i.test(message);}
  private invalidate(){this.stopped.set(false);this.stopProgress();this.stopPolling();this.resultReady.set(false);this.epoch++;if(this.pending)void this.apiValue()?.cancel({requestId:this.pending}).catch(()=>{});this.pending=null;this.busy.set(false);this.preparing.set(false);}
  /** A repository refresh during startup makes the first load stale; wait for it to settle and retry before reporting. */
  async reload(attempt=0){const api=this.apiValue(),scope=this.scopeValue(),epoch=this.epoch,revision=this.acceptedRevision;if(!api||!scope)return;try{const state=await api.load({scope});if(this.disposed||epoch!==this.epoch||revision!==this.acceptedRevision)return;this.state.set(state);this.acceptedChange.emit(state.accepted);}catch(e){if(epoch!==this.epoch||revision!==this.acceptedRevision)return;if(attempt<5&&/stale|changed/i.test(e instanceof Error?e.message:String(e))){setTimeout(()=>{if(!this.disposed&&epoch===this.epoch&&revision===this.acceptedRevision)void this.reload(attempt+1);},500*(attempt+1));return;}this.error.set('Saved agent context is unavailable. Your manual Sources and code review are unchanged.');}}
@@ -71,11 +77,12 @@ export class SemanticContextComponent implements OnDestroy {
  changeProvider(value:GenerationProvider){this.changeConfiguration();this.provider.set(value);this.model.set('');}
  changeModel(value:string){this.changeConfiguration();this.model.set(value);}
  recreate(){void this.analyse('file',true);}
- async analyse(purpose:'briefing'|'file'=this.view==='file'?'file':'briefing',refresh=false){
+ async analyse(purpose:'briefing'|'file'=this.view==='file'?'file':'briefing',refresh=false,attempt=0){
   const api=this.apiValue(),scope=this.scopeValue();if(!api||!scope||this.preparing()||this.busy())return;
   if(this.model()&&!validGenerationModel(this.model())){this.error.set('Enter a model ID or alias, or leave blank for the CLI default.');return;}
   if(purpose==='file'&&(!this.activeValue()||this.view!=='file'||!this.selectedPath))return;
   ++this.intent;this.checkingCache.set(false);this.cacheStale.set(false);this.pendingPurpose=purpose;this.pendingKind.set(purpose);const targetFile=this.selectedPath;const epoch=this.epoch;this.acceptedRevision++;this.startProgress();this.preparing.set(true);this.error.set('');
+  let retry=false;this.runningApi=api;this.scopeChanged=false;
   try{
    try{localStorage.setItem('rift:context-analysis-selection',JSON.stringify({provider:this.provider(),model:this.model()}));}catch{}
    const plan=await api.prepare({scope,purpose,...(purpose==='file'?{targetFile:targetFile!,...(refresh?{refresh:true as const}:{})}:{}),provider:this.provider(),...(this.model()?{model:this.model()}:{}),allSources:true,sourceIds:[],includeBackground:true});
@@ -87,8 +94,18 @@ export class SemanticContextComponent implements OnDestroy {
    // Analyse authorizes local persistence, never future prompt inclusion.
    const accepted=await api.accept({scope,previewId:result.id});
    if(epoch!==this.epoch)return;this.acceptedRevision++;this.preview.set(null);this.state.update(s=>({...(s??{}),scope,accepted,outdated:false,providers:s?.providers??[]}));this.acceptedChange.emit(accepted);void this.reload();if(api.progress){try{const final=await api.progress({scope,requestId:id});if(epoch!==this.epoch)return;this.nativeProgress.set(final);}catch{}}this.settingsOpen.set(false);this.resultReady.set(true);
-  }catch(e){if(epoch===this.epoch){this.stopped.set(true);const message=e instanceof Error?e.message:'Analysis failed. Check your CLI login and retry.';this.error.set(message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/,'').slice(0,700));}}
-  finally{if(epoch===this.epoch){this.pendingPurpose=null;this.stopProgress();this.stopPolling();if(this.pending)void api.cancel({requestId:this.pending}).catch(()=>{});this.pending=null;this.busy.set(false);this.preparing.set(false);}}
+  }catch(e){if(epoch===this.epoch){const message=(e instanceof Error?e.message:'Analysis failed. Check your CLI login and retry.').replace(/^Error invoking remote method '[^']+': (?:Error: )?/,'');
+   if(attempt<3&&this.transient(message)&&!/cancelled/i.test(message))retry=true;else{this.stopped.set(true);this.error.set(message.slice(0,700));}}}
+  finally{if(epoch===this.epoch){this.pendingPurpose=null;this.stopProgress();this.stopPolling();if(this.pending)void api.cancel({requestId:this.pending}).catch(()=>{});this.pending=null;this.busy.set(false);this.preparing.set(false);}
+   this.runningApi=null;const changed=this.scopeChanged;this.scopeChanged=false;
+   if(epoch===this.epoch&&!this.disposed){
+    // The scope moved on during the run: pick up the fresh scope (the saved result loads, marked outdated if code changed).
+    if(changed&&!retry)void this.reload();
+    if(retry){await new Promise(r=>setTimeout(r,1500*(attempt+1)));
+     // Wait for the refreshed scope to arrive before starting again.
+     for(let i=0;i<40&&!this.scopeValue()&&!this.disposed;i++)await new Promise(r=>setTimeout(r,250));
+     if(epoch===this.epoch&&!this.disposed&&!this.busy()&&!this.preparing()){if(this.scopeValue())void this.analyse(purpose,refresh,attempt+1);else{this.stopped.set(true);this.error.set('The repository kept changing while Context was starting. Retry when it settles.');}}}
+   }}
  }
  async include(event:Event){const box=event.target as HTMLInputElement,included=box.checked;box.checked=this.state()?.accepted?.included??false;const api=this.apiValue(),scope=this.scopeValue(),epoch=this.epoch;if(!api||!scope)return;try{const accepted=await api.setIncluded({scope,included});if(epoch!==this.epoch)return;this.acceptedRevision++;this.state.update(s=>s?{...s,accepted}:s);this.acceptedChange.emit(accepted);}catch{if(epoch===this.epoch)this.error.set('Future-prompt inclusion was not saved. Nothing changed.');}}
  timestamp(time:number){return new Date(time).toLocaleString();}

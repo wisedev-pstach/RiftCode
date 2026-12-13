@@ -1,7 +1,10 @@
 import type {ContextApi} from '../shared/context-workspace';
 import type {RepositorySnapshot} from '../shared/contracts';
 export interface ManagedContextService extends ContextApi {generationEvidence?:import('./context/service').ContextService['generationEvidence'];dispose():Promise<void>}
-export interface ContextBinding {key:string;epoch:string;snapshot:RepositorySnapshot}
+export interface ContextBinding {key:string;epoch:string;snapshot:RepositorySnapshot;
+ /** Like epoch, but unchanged by working-tree refreshes of the same repository and comparison.
+  * Long Context analyses are fenced on this so an edit during a run does not discard it. */
+ lifetime?:string}
 export interface ContextFactoryOptions {
  userData:string;
  getRepository:()=>{snapshot:RepositorySnapshot;epoch:string};

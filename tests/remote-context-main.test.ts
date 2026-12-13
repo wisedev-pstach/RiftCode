@@ -26,7 +26,7 @@ test('ready entrypoint registers all namespaces before creating a window',()=>{
  for(const name of ['registerGenerationIpc','registerIpc','registerRemoteIpc','registerGitIpc'])assert.ok(calls.indexOf(name)>=0&&calls.indexOf(name)<windowIndex,name);
 });
 function fixture(){
- const ast=ts.createSourceFile('index.ts',source,ts.ScriptTarget.Latest,true);const names=new Set(['contextEpoch','contextBinding','getRemoteContextManager','chooseRemoteConfig','confirmRemoteStart','openRemoteAuthorization','invalidateContextRenderer','beforeContextQuit','openRepository','registerIpc','registerRemoteIpc','assertTrustedSender']);
+ const ast=ts.createSourceFile('index.ts',source,ts.ScriptTarget.Latest,true);const names=new Set(['contextEpoch','contextLifetime','contextBinding','getRemoteContextManager','chooseRemoteConfig','confirmRemoteStart','openRemoteAuthorization','invalidateContextRenderer','beforeContextQuit','openRepository','registerIpc','registerRemoteIpc','assertTrustedSender']);
  const states=new Set(['mainWindow','snapshot','activeComparisonId','activeTargetBranch','repositoryGeneration','currentRepositoryPath']);
  const nodes=ast.statements.filter(n=>ts.isFunctionDeclaration(n)&&names.has(n.name!.text)||ts.isVariableStatement(n)&&n.declarationList.declarations.some(d=>ts.isIdentifier(d.name)&&(states.has(d.name.text)||d.name.text.startsWith('context'))));
  const handlers=new Map<string,any>();let starts=0,disposes=0,localDisposes=0,quit=0;let fail=false;let pick!:(v:any)=>void;let consent!:(v:any)=>void;const opens:string[]=[];const dialogs:any[]=[];

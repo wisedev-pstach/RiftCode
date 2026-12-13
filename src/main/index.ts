@@ -134,12 +134,19 @@ function contextEpoch(): string {
     snapshot?.endRevision, snapshot?.updatedAt, contextSnapshotGeneration, contextQuitting]);
 }
 
+/** The epoch without snapshot refresh marks: same repository, comparison, renderer and window. */
+function contextLifetime(): string {
+  contextEpoch();
+  return JSON.stringify([repositoryGeneration, contextComparisonGeneration, contextRendererGeneration, contextFrameGeneration,
+    currentRepositoryPath, activeComparisonId, activeTargetBranch, contextQuitting]);
+}
+
 function contextBinding(): ContextBinding | null {
   if (contextQuitting || contextRootPending !== null || !mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()
     || !snapshot || snapshot.root !== currentRepositoryPath
     || snapshot.comparisonId !== activeComparisonId || (snapshot.targetBranch ?? 'auto') !== activeTargetBranch) return null;
   const epoch = contextEpoch();
-  return {key: JSON.stringify([snapshot.root, repositoryGeneration, contextRendererGeneration, contextFrameGeneration]), epoch, snapshot};
+  return {key: JSON.stringify([snapshot.root, repositoryGeneration, contextRendererGeneration, contextFrameGeneration]), epoch, snapshot, lifetime: contextLifetime()};
 }
 
 function getContextManager(): ContextManager {
@@ -1080,7 +1087,8 @@ async function savedGenerationContext(s: RepositorySnapshot, check:()=>void) {
 
 function getGenerationManager(): GenerationManager {
   contextGenerationManager ??= new GenerationManager({getBinding: contextBinding, create: async binding => {
-    const check = () => { if (contextBinding()?.epoch !== binding.epoch) throw new Error('Context generation lifetime changed'); };
+    // Working-tree refreshes during a run are expected (agents keep editing); only a real workspace change stops it.
+    const check = () => { if (contextBinding()?.lifetime !== binding.lifetime) throw new Error('Context generation lifetime changed'); };
     return createNativeGenerationService({userData: app.getPath('userData'), binding, getBinding: contextBinding,
       adapter: await createProviderManagedAdapter({root: binding.snapshot.root, scratch: app.getPath('userData'), resolve: resolveCommand, remoteDocs: true}),
       local: () => getContextManager().current(),
@@ -1107,8 +1115,8 @@ function getGenerationManager(): GenerationManager {
 function registerGenerationIpc(): void {
   registerGenerationHandlers({handle: (channel, handler) => ipcMain.handle(channel, handler),
     authorize: raw => {
-      const event = raw as IpcMainInvokeEvent; assertTrustedSender(event); const epoch = contextEpoch();
-      const check = () => { assertTrustedSender(event); if (!mainWindow || mainWindow.isDestroyed() || event.sender.isDestroyed() || !contextBinding() || contextEpoch() !== epoch) throw new Error('Context generation lifetime changed'); };
+      const event = raw as IpcMainInvokeEvent; assertTrustedSender(event); const lifetime = contextLifetime();
+      const check = () => { assertTrustedSender(event); if (!mainWindow || mainWindow.isDestroyed() || event.sender.isDestroyed() || !contextBinding() || contextLifetime() !== lifetime) throw new Error('Context generation lifetime changed'); };
       check(); return check;
     }, progressService: () => contextGenerationManager?.existing() ?? Promise.reject(Error('Generation progress unavailable')), service: () => getGenerationManager().current()});
 }

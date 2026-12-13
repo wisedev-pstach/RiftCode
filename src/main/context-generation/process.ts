@@ -12,6 +12,12 @@ export const claudeRequiredFlags=['--safe-mode','--print','--permission-mode','-
 export const reviewedClaudeVersion='2.1.340';
 export const reviewedProviderVersions={claude:['2.1.339',reviewedClaudeVersion],codex:['0.175.0'],opencode:['2.5.0']} as const;
 export const providerBoundaries:GenerationState['providers']=(['claude','codex','opencode'] as const).map(id=>({id,available:true,reason:'Uses your existing CLI login for a new provider-managed read-only/plan session. Selected code and chosen fetched sources are sent to the provider and may incur account usage charges. CLI controls may permit additional repository reads/tools; this is not a strict bundle or OS sandbox. Trusted managed settings/hooks/plugins may still apply. CLI session/cache writes outside the checkout may occur. Approval requests fail; Rift never auto-approves writes or escalates.'}));
+/** Reviewed release or a later one with the same major version: the read-only flags Rift passes are stable within a major. */
+export function supportedProviderVersion(provider:'codex'|'opencode',version:string):boolean{
+ const parse=(v:string)=>v.split('.').map(Number);const [major,minor,patch]=parse(version);const [rMajor,rMinor,rPatch]=parse(reviewedProviderVersions[provider][0]);
+ if([major,minor,patch].some(n=>!Number.isInteger(n)))return false;
+ return major===rMajor&&(minor>rMinor||minor===rMinor&&patch>=rPatch);
+}
 /** The model the user's own Claude Code sessions use: only the `model` field of their user settings
  * (analysis runs with --setting-sources '' so it would otherwise silently fall back to the CLI default). */
 export async function userClaudeModel(env:NodeJS.ProcessEnv=process.env):Promise<string|undefined>{
@@ -56,8 +62,8 @@ export async function runTextGeneration(options:TextGenerationOptions,input:stri
    const advertised=(flag:string)=>new RegExp(`(?:^|[\\s,])${flag}(?=[\\s,=<]|$)`,'m').test(help);
    caps={effort:advertised('--effort'),streamJson:advertised('--input-format')&&advertised('--verbose')};
   }else{
-   const expected=options.provider==='codex'?reviewedProviderVersions.codex.map(v=>`codex-cli ${v}`):[...reviewedProviderVersions.opencode];
-   if(!expected.includes(version.trim()))throw Error(`Unsupported ${options.provider} CLI version; reviewed release ${reviewedProviderVersions[options.provider].join(' or ')} is required. Nothing was sent to a model.`);
+   const detected=(options.provider==='codex'?/^codex-cli (\d+\.\d+\.\d+)$/:/^(?:opencode )?v?(\d+\.\d+\.\d+)$/).exec(version.trim())?.[1];
+   if(!detected||!supportedProviderVersion(options.provider,detected))throw Error(`Unsupported ${options.provider} CLI version ${detected??version.trim().slice(0,40)} for Context: version ${reviewedProviderVersions[options.provider][0]} or a later ${reviewedProviderVersions[options.provider][0].split('.')[0]}.x release is required, because older releases do not enforce the read-only settings Rift relies on. Update it (or pick another provider) and retry. Nothing was sent to a model.`);
   }
   probed.set(probeKey,caps);
   }
@@ -115,18 +121,30 @@ export async function runTextGeneration(options:TextGenerationOptions,input:stri
  }finally{await removeScratch(root);}
 }
 
-function decodeProviderOutput(provider:GenerationProvider,stdout:string,structured=false):string{
+/** JSON lines only: CLIs may print warnings or update notices around their JSON output. */
+function jsonLines(stdout:string):any[]{const out:any[]=[];for(const line of stdout.split(/\r?\n/)){const t=line.trim();if(!t.startsWith('{'))continue;try{out.push(JSON.parse(t));}catch{}}return out;}
+export function decodeProviderOutput(provider:GenerationProvider,stdout:string,structured=false):string{
  if(provider==='claude'){
-  const r=JSON.parse(stdout);if(r?.permission_denials?.length)throw Error('Context generation requires approval; action needed in the provider CLI. Nothing was accepted.');
-  if(r?.type!=='result'||r.subtype!=='success'||r.is_error===true||!structured&&typeof r.result!=='string')throw Error('Invalid generator result');if(structured){if(!r.structured_output||typeof r.structured_output!=='object'||Array.isArray(r.structured_output))throw Error('Claude did not return the requested structured file explanation. Retry this file; last saved context is unchanged.');return JSON.stringify(r.structured_output);}return r.result;
+  let r:any;try{r=JSON.parse(stdout);}catch{r=jsonLines(stdout).reverse().find(e=>e?.type==='result');}
+  if(!r)throw Error('Claude returned no readable result. Check that `claude` works in a terminal (signed in, not rate limited) and retry; last saved context is unchanged.');
+  if(r?.permission_denials?.length&&(r.subtype!=='success'||typeof r.result!=='string'||!r.result.trim()))throw Error('Context generation requires approval; action needed in the provider CLI. Nothing was accepted.');
+  if(r.subtype==='error_max_turns')throw Error('The agent used all its allowed steps before writing the result. Retry, or add fewer sources; last saved context is unchanged.');
+  if(r?.type!=='result'||r.subtype!=='success'||r.is_error===true){const detail=typeof r?.result==='string'?r.result.trim().slice(0,300):'';throw Error(`Claude did not finish the analysis${detail?`: ${detail}`:''}. Retry; last saved context is unchanged.`);}
+  if(structured){if(!r.structured_output||typeof r.structured_output!=='object'||Array.isArray(r.structured_output))throw Error('Claude did not return the requested structured file explanation. Retry this file; last saved context is unchanged.');return JSON.stringify(r.structured_output);}
+  if(typeof r.result!=='string')throw Error('Claude returned no text. Retry; last saved context is unchanged.');return r.result;
  }
- const events=stdout.trim().split(/\r?\n/).map(line=>JSON.parse(line));
- if(events.some(e=>e.type==='error'||e.type==='turn.failed'||e.type==='permission.asked'||e.error||e.item?.type==='error'||e.part?.error||e.part?.state?.status==='error'))throw Error('Context generator failed or requires approval; action needed in the provider CLI. Nothing was accepted.');
+ const events=jsonLines(stdout);
+ if(events.some(e=>e.type==='permission.asked'))throw Error('Context generator requires approval; action needed in the provider CLI. Nothing was accepted.');
+ const fatal=events.find(e=>e.type==='error'||e.type==='turn.failed');
+ if(fatal){const detail=String(fatal.error?.message??fatal.message??fatal.error??'').slice(0,300);throw Error(`${provider==='codex'?'Codex':'OpenCode'} failed${detail?`: ${detail}`:''}. Check the CLI login and retry; nothing was accepted.`);}
  if(provider==='codex'){
-  if(!events.some(e=>e.type==='turn.completed'))throw Error('Invalid generator result');
-  const messages=events.filter(e=>e.type==='item.completed'&&e.item?.type==='agent_message');const result=messages.at(-1)?.item.text;
-  if(typeof result!=='string')throw Error('Invalid generator result');return result;
+  const messages=events.filter(e=>e.type==='item.completed'&&e.item?.type==='agent_message'&&typeof e.item.text==='string');const result=messages.at(-1)?.item.text;
+  if(!events.some(e=>e.type==='turn.completed')||typeof result!=='string')throw Error('Codex ended without an answer. Retry; last saved context is unchanged.');return result;
  }
- if(!events.some(e=>e.type==='step_finish'&&e.part?.reason==='stop'))throw Error('Invalid generator result');
- const text=events.filter(e=>e.type==='text').map(e=>e.part?.text);if(!text.length||text.some(t=>typeof t!=='string'))throw Error('Invalid generator result');return text.join('');
+ // A failed tool call is recoverable for the agent; only the answer after the last tool use is the result.
+ if(!events.some(e=>e.type==='step_finish'&&e.part?.reason==='stop'))throw Error('OpenCode ended without an answer. Retry; last saved context is unchanged.');
+ const lastTool=events.map(e=>e.type).lastIndexOf('tool_use');
+ const text=events.slice(lastTool+1).filter(e=>e.type==='text'&&typeof e.part?.text==='string').map(e=>e.part.text);
+ const all=text.length?text:events.filter(e=>e.type==='text'&&typeof e.part?.text==='string').map(e=>e.part.text);
+ if(!all.length)throw Error('OpenCode returned no text. Retry; last saved context is unchanged.');return all.join('');
 }

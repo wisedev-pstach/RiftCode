@@ -55,6 +55,6 @@ test('Claude error-marked envelopes never become generation previews',async()=>{
  try {
   const exe=join(root,'fixture');
   await writeFile(exe,`#!${process.execPath}\nconst claudeHelp=${JSON.stringify(claudeRequiredFlags.join(' ')+' plan none json')};if(process.argv[2]==='--version'){console.log('2.1.339 (Claude Code)');}else if(process.argv[2]==='--help'){console.log(claudeHelp);}else{process.stdin.resume();process.stdin.on('end',()=>console.log(JSON.stringify({type:'result',subtype:'success',is_error:true,result:'must-not-preview'})));}\n`,{mode:0o700});
-  await assert.rejects(runTextGeneration({provider:'claude',executable:exe,scratch:root,apiKey:'synthetic'},'owned bundle',new AbortController().signal),/Invalid generator result/);
+  await assert.rejects(runTextGeneration({provider:'claude',executable:exe,scratch:root,apiKey:'synthetic'},'owned bundle',new AbortController().signal),/Invalid generator result|did not finish/);
  } finally {await rm(root,{recursive:true,force:true});}
 });

@@ -173,10 +173,11 @@ test('OpenCode 2.5.0 version gate is fresh and rejects old/future/wrong identiti
   await writeFile(exe,`#!${process.execPath}\nconst fs=require('node:fs');fs.appendFileSync(${JSON.stringify(calls)},JSON.stringify(process.argv.slice(2))+'\\n');if(process.argv[2]==='--version'){console.log(fs.readFileSync(${JSON.stringify(versionFile)},'utf8'));process.exit(0)}process.stdin.resume();process.stdin.on('end',()=>{console.log(JSON.stringify({type:'text',part:{text:'fixed'}}));console.log(JSON.stringify({type:'step_finish',part:{reason:'stop'}}));});`,{mode:0o700});
   const options={provider:'opencode' as const,executable:exe,root,scratch:root};
   await writeFile(versionFile,'2.5.0');assert.equal(await runTextGeneration(options,'FIXED_ONLY',new AbortController().signal),'fixed');
-  for(const version of ['2.4.0','2.5.1','2.5.0 (Other CLI)','2.5.0\nextra']){
+  await writeFile(versionFile,'2.6.1');assert.equal(await runTextGeneration(options,'FIXED_ONLY',new AbortController().signal),'fixed');
+  for(const version of ['2.4.0','3.0.0','2.5.0 (Other CLI)','2.5.0\nextra']){
    await writeFile(versionFile,version);await assert.rejects(runTextGeneration(options,'MUST_NOT_SEND',new AbortController().signal),/Unsupported opencode CLI version/);
   }
   const argv=(await readFile(calls,'utf8')).trim().split('\n').map(line=>JSON.parse(line));
-  assert.equal(argv.filter(args=>args[0]==='--version').length,5);assert.equal(argv.filter(args=>args[0]==='run').length,1);
+  assert.equal(argv.filter(args=>args[0]==='--version').length,6);assert.equal(argv.filter(args=>args[0]==='run').length,2);
  }finally{await rm(root,{recursive:true,force:true})}
 });
