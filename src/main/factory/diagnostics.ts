@@ -28,8 +28,10 @@ export function exitDetail(exitCode:unknown,output?:unknown):string|undefined{
  if(typeof output!=='string'||!output)return status;
  const code=/\berror\s+((?:CS|MSB|NETSDK|NU|TS)\d{3,5})\b/i.exec(output)?.[1];
  const config=/expected a section in the config with name ['"]([\w.-]{1,48})['"]/i.exec(output)?.[1];
+ const pythonError=/^\s*(KeyError|FileNotFoundError|ModuleNotFoundError|ImportError|TypeError|ValueError|AssertionError|SyntaxError|PermissionError):/m.exec(output)?.[1];
  const cause=code?'build error '+code.toUpperCase():
   config?'missing configuration section '+config:
+  pythonError?'Python '+pythonError:
   /\b(?:permission denied|operation not permitted|not authorized)\b/i.test(output)?'access denied':
   /\b(?:command not found|executable file not found)\b/i.test(output)?'command unavailable':
   /\b(?:no such file or directory|file not found)\b/i.test(output)?'file or directory missing':

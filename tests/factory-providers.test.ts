@@ -50,6 +50,28 @@ test('Codex can recover a command failure in an implementation turn but permissi
   assert.equal(result({type:'mcp_tool_call',status:'failed',error:{message:'Tool unavailable'}}).status,'candidate');
   assert.equal(result({type:'mcp_tool_call',status:'failed',error:{message:'Permission denied'}}).status,'blocked');
 });
+test('Codex tool and logger diagnostics do not replace the completed turn or the actual failure reason',()=>{
+  const toolError={type:'item.completed',item:{type:'command_execution',command:'python3 render.py',
+    status:'failed',exit_code:1,error:{message:'Command exited unsuccessfully'},aggregated_output:"KeyError: 'SchemaName'"}};
+  const advisory={type:'error',message:'A previous command was cancelled.'};
+  const stderr='2026-12-14T19:45:42Z ERROR codex_core::tools: write_stdin failed because stdin is closed\n'+
+    '2026-12-14T19:45:43Z ERROR codex_core::mcp: Optional tool endpoint returned unauthorized';
+  const capture={stdout:jsonl(...codexStart,toolError,advisory,...codexEnd),stderr,exitCode:0};
+  assert.equal(parseFactoryProviderOutput('codex',capture).status,'candidate');
+
+  const failed=parseFactoryProviderOutput('codex',{...capture,stdout:jsonl(...codexStart,toolError,
+    {type:'turn.failed',error:{message:'Model stopped'}})});
+  assert.equal(failed.status,'failed');
+  assert.equal(failed.reason,'Codex reported that its turn failed.');
+
+  const nonzero=parseFactoryProviderOutput('codex',{...capture,exitCode:2});
+  assert.equal(nonzero.status,'failed');
+  assert.match(nonzero.reason,/provider exited unsuccessfully \(exit code 2\)/i);
+
+  const unfinished=parseFactoryProviderOutput('codex',{...capture,stdout:jsonl(...codexStart,toolError,advisory)});
+  assert.equal(unfinished.status,'blocked');
+  assert.match(unfinished.reason,/python3 failed.*did not finish/);
+});
 test('Codex read-only planning can recover from a search with no matches',()=>{
   const search={id:'search',type:'command_execution',command:'rg --files -g "*.csproj"',status:'failed',exit_code:1,aggregated_output:''};
   const capture=(item:object,end=codexEnd)=>({stdout:jsonl(...codexStart,{type:'item.completed',item},...end),exitCode:0});
