@@ -29,5 +29,10 @@ test('forgotten-source Markdown stays display-only across later matching file fi
   const old=await f.run('briefing');f.forget();const file=await f.run('file');assert.equal(file.markdown,old.markdown);assert.equal(file.briefingStale,true);assert.ok(!f.inputs[1].includes(old.markdown!));assert.ok(!f.inputs[1].includes('PRIVATE_SOURCE_BODY'));
   const second=await f.run('file','b.ts');assert.equal(second.briefingStale,true);assert.ok(!f.inputs[2].includes(old.markdown!),'even a matching fingerprint must not send retained stale Markdown');assert.ok(!f.inputs[2].includes('PRIVATE_SOURCE_BODY'));
   const cached=await f.run('file');assert.equal(cached.briefingStale,true);assert.equal(cached.included,false);assert.equal(f.inputs.length,3,'matching current file remains reusable without provider call');await assert.rejects(f.service.setIncluded({scope,included:true}),/stale/i);assert.equal((await f.store.read(scope,()=>{}))?.briefingStale,true);
+  f.freshGeneral();const refreshed=await f.run('briefing');
+  assert.doesNotMatch(f.inputs[3],/PRIVATE_OLD_BRANCH_BRIEFING|PRIVATE_SOURCE_BODY|PREVIOUS BRIEFING|RECENT AGENT CONVERSATION/);
+  assert.equal(refreshed.markdown,'# FRESH_BRANCH_BRIEFING');
+  assert.deepEqual(refreshed.coverage?.sources,[]);
+  assert.deepEqual(refreshed.content.files,[]);
  }finally{await f.close();}
 });

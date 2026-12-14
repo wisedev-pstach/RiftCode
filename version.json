@@ -1,7 +1,6 @@
 {
-  "version": "0.9.21",
+  "version": "0.9.3",
   "releaseNotes": [
-    "Rift restores read access to a cached Azure DevOps pull request when macOS assigns the same file a new filesystem device ID.",
-    "Background file explanations resume from saved progress after recovery."
+    "Refreshing a branch briefing or recreating a file explanation uses the current comparison and its provided sources."
   ]
 }
