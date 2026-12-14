@@ -22,6 +22,7 @@ export interface ContextServiceOptions {
     chooseReference: (kind: 'file' | 'directory') => Promise<string | null>;
     isCurrent?: () => boolean;
 }
+const attachmentBlockers = new Set(['limit', 'unsafe-source', 'document-read', 'reference-unavailable']);
 const id = () => randomUUID();
 function object(value: unknown, keys: string[]) {
     if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(k => !keys.includes(k)) || keys.some(k => !Object.hasOwn(value, k)))
@@ -203,16 +204,27 @@ export async function createContextService(options: ContextServiceOptions): Prom
         return value;
     }
     const service: ContextService = {
-        generationEvidence(input) { return run(input,['scope','requestId'],async({snapshot,scope,check,issues})=>{
-            const loaded=await data(snapshot,scope,check,issues);
-            const attached=loaded.catalog.sources.filter(s=>s.origin==='picked-reference'&&s.resource);
-            const ids=new Set(attached.map(s=>s.id));
-            if(attached.some(s=>s.state!=='readable')||attached.length>0&&issues.some(i=>['limit','unsafe-source','document-read','reference-unavailable'].includes(i.code)&&(!i.sourceId||ids.has(i.sourceId))))throw new ContextFault('unavailable','Attached local evidence is unavailable, unsupported or partial. Refresh, re-pick or remove it in Sources before analysis.');
-            const docs=loaded.docs.filter(d=>ids.has(d.sourceId));
-            if(docs.some(d=>/(^|[/.])(?:secrets?|credentials?|tokens?|private[-_]?keys?|id_rsa|id_ed25519)([/.]|$)/i.test(d.rel)))throw new ContextFault('unavailable','Sensitive/credential-named local evidence cannot be sent to analysis. Remove it from Sources.');
-            if(attached.some(s=>!docs.some(d=>d.sourceId===s.id)))throw new ContextFault('unavailable','An attached resource has no readable documents. Pick supported text files or remove it before analysis.');
-            return {sources:docs.map(d=>({id:d.id,label:'Local attached content · '+d.label,body:d.text})),resources:attached.flatMap(s=>s.resource?[s.resource]:[])};
-        }); },
+        generationEvidence(input) {
+            return run(input, ['scope', 'requestId'], async ({ snapshot, scope, check, issues }) => {
+                const loaded = await data(snapshot, scope, check, issues);
+                const attached = loaded.catalog.sources.filter(source => source.origin === 'picked-reference' && source.resource);
+                const ids = new Set(attached.map(source => source.id));
+                const docs = loaded.docs.filter(doc => ids.has(doc.sourceId));
+                for (const source of attached) {
+                    const issue = issues.find(issue => issue.sourceId === source.id && attachmentBlockers.has(issue.code));
+                    if (source.state !== 'readable' || issue)
+                        throw new ContextFault('unavailable', `Attached local evidence is unavailable, unsupported or partial. ${source.label}: ${issue?.message ?? source.detail} Refresh, re-pick or remove it in Sources before analysis.`);
+                    if (!docs.some(doc => doc.sourceId === source.id))
+                        throw new ContextFault('unavailable', `The attachment "${source.label}" has no readable documents. Pick supported text files or remove it before analysis.`);
+                }
+                if (docs.some(doc => /(^|[/.])(?:secrets?|credentials?|tokens?|private[-_]?keys?|id_rsa|id_ed25519)([/.]|$)/i.test(doc.rel)))
+                    throw new ContextFault('unavailable', 'Sensitive/credential-named local evidence cannot be sent to analysis. Remove it from Sources.');
+                return {
+                    sources: docs.map(doc => ({ id: doc.id, label: 'Local attached content · ' + doc.label, body: doc.text })),
+                    resources: attached.flatMap(source => source.resource ? [source.resource] : [])
+                };
+            });
+        },
         discover(input) { return run(input, ['requestId'], async ({ snapshot, scope, check, issues }) => (await data(snapshot, scope, check, issues)).catalog, true); },
         refresh(input) { return run(input, ['scope', 'requestId'], async ({ snapshot, scope, check, issues }) => (await data(snapshot, scope, check, issues, true)).catalog); },
         briefing(input) {

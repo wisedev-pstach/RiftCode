@@ -2,7 +2,7 @@ import * as fs from 'node:fs/promises';
 import { constants } from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-export const LIMITS = { text: 1024 * 1024, json: 128 * 1024, documents: 200, metadataBytes: 10 * 1024 * 1024, candidates: 5000, sourceBytes: 50 * 1024 * 1024, depth: 20, deadline: 30000, scanReuse: 15000, grants: 20 } as const;
+export const LIMITS = { text: 1024 * 1024, json: 128 * 1024, documents: 200, metadataBytes: 10 * 1024 * 1024, candidates: 10000, sourceBytes: 50 * 1024 * 1024, depth: 20, deadline: 30000, scanReuse: 15000, grants: 20 } as const;
 export class ContextFault extends Error {
     constructor(public code: 'invalid' | 'stale' | 'cancelled' | 'unavailable', message: string) { super(message); }
 }

@@ -43,13 +43,15 @@ export function featureDto(f: FeatureData | null): C.ContextFeature | null { ret
 export async function load(roots: AuthorizedRoot[], snapshot: RepositorySnapshot, scope: C.ContextScope, check: () => void): Promise<Loaded> {
     const docs: Doc[] = [], features: FeatureData[] = [], sources: C.ContextSource[] = [], issues: C.ContextIssue[] = [];
     const sourceFiles = new Map<string, string>();
-    const budget = { candidates: 0, bytes: 0 };
-    let metadataBytes = 0, sourceBytes = 0;
-    let metadataCount = 0;
+    const scanBudget = () => ({ walk: { candidates: 0, bytes: 0 }, metadataBytes: 0, metadataCount: 0 });
+    const repositoryBudget = scanBudget();
+    const attachmentBudget = scanBudget();
+    let sourceBytes = 0;
     let active: string | null = null;
     for (const root of roots) {
         check();
-        const scan = root.file ? { files: [root.file], limited: false, issues: [] } : await walk(root.root, check, budget);
+        const budget = root.origin === 'repository' ? repositoryBudget : attachmentBudget;
+        const scan = root.file ? { files: [root.file], limited: false, issues: [] } : await walk(root.root, check, budget.walk);
         check();
         if (scan.limited)
             issues.push({ code: 'limit', message: 'Discovery is partial: candidate, byte or depth limit reached.', sourceId: root.id });
@@ -63,15 +65,15 @@ export async function load(roots: AuthorizedRoot[], snapshot: RepositorySnapshot
         }>();
         for (const rel of scan.files) {
             check();
-            if ((documentExtension(rel) || /state\.json$/.test(rel) || rel === ".fer/ACTIVE") && (metadataCount >= LIMITS.documents || metadataBytes >= LIMITS.metadataBytes)) {
-                issues.push({ code: 'limit', message: 'Metadata count or byte limit reached; discovery is partial.' });
+            if ((documentExtension(rel) || /state\.json$/.test(rel) || rel === ".fer/ACTIVE") && (budget.metadataCount >= LIMITS.documents || budget.metadataBytes >= LIMITS.metadataBytes)) {
+                issues.push({ code: 'limit', message: 'Metadata count or byte limit reached; discovery is partial.', sourceId: root.id });
                 break;
             }
             if (rel === '.fer/ACTIVE') {
-                metadataCount++;
+                budget.metadataCount++;
                 try {
-                    const r = await readText(root.root, rel, Math.min(LIMITS.json, LIMITS.metadataBytes - metadataBytes), check, root.identity);
-                    metadataBytes += r.size;
+                    const r = await readText(root.root, rel, Math.min(LIMITS.json, LIMITS.metadataBytes - budget.metadataBytes), check, root.identity);
+                    budget.metadataBytes += r.size;
                     if (/^[\w.-]{1,128}\s*$/.test(r.text))
                         active = hash(JSON.stringify([scope, root.id, `.fer/${r.text.trim()}`]));
                     else
@@ -84,11 +86,11 @@ export async function load(roots: AuthorizedRoot[], snapshot: RepositorySnapshot
                 continue;
             }
             if (/^\.fer\/[^/]+\/state\.json$/.test(rel)) {
-                metadataCount++;
+                budget.metadataCount++;
                 try {
-                    const r = await readText(root.root, rel, Math.min(LIMITS.json, LIMITS.metadataBytes - metadataBytes), check, root.identity);
-                    metadataBytes += r.size;
-                    if (metadataBytes > LIMITS.metadataBytes)
+                    const r = await readText(root.root, rel, Math.min(LIMITS.json, LIMITS.metadataBytes - budget.metadataBytes), check, root.identity);
+                    budget.metadataBytes += r.size;
+                    if (budget.metadataBytes > LIMITS.metadataBytes)
                         throw new ContextFault('unavailable', 'Metadata byte limit.');
                     const state: unknown = JSON.parse(r.text);
                     if (!state || typeof state !== 'object' || Array.isArray(state) || Object.entries(state).some(([k, v]) => !['feature', 'title', 'branch', 'specDir', 'fo'].includes(k) || typeof v !== 'string' || v.length > 1024))
@@ -114,7 +116,7 @@ export async function load(roots: AuthorizedRoot[], snapshot: RepositorySnapshot
                         const r = await readText(root.root, rel, undefined, check, root.identity);
                         sourceBytes += r.size;
                         if (sourceBytes > LIMITS.sourceBytes) {
-                            issues.push({ code: 'limit', message: 'Static reference index byte limit reached.' });
+                            issues.push({ code: 'limit', message: 'Static reference index byte limit reached.', sourceId: root.id });
                             break;
                         }
                         sourceFiles.set(rel, r.text);
@@ -126,18 +128,18 @@ export async function load(roots: AuthorizedRoot[], snapshot: RepositorySnapshot
                 }
                 continue;
             }
-            if (metadataCount >= LIMITS.documents) {
-                issues.push({ code: 'limit', message: 'Document count limit reached; documents are partial.' });
+            if (budget.metadataCount >= LIMITS.documents) {
+                issues.push({ code: 'limit', message: 'Document count limit reached; documents are partial.', sourceId: root.id });
                 break;
             }
             try {
-                const r = await readText(root.root, rel, Math.min(LIMITS.text, LIMITS.metadataBytes - metadataBytes), check, root.identity);
-                if (metadataBytes + r.size > LIMITS.metadataBytes) {
-                    issues.push({ code: 'limit', message: 'Metadata byte limit reached; documents are partial.' });
+                const r = await readText(root.root, rel, Math.min(LIMITS.text, LIMITS.metadataBytes - budget.metadataBytes), check, root.identity);
+                if (budget.metadataBytes + r.size > LIMITS.metadataBytes) {
+                    issues.push({ code: 'limit', message: 'Metadata byte limit reached; documents are partial.', sourceId: root.id });
                     break;
                 }
-                metadataBytes += r.size;
-                metadataCount++;
+                budget.metadataBytes += r.size;
+                budget.metadataCount++;
                 const d: Doc = { id: hash(JSON.stringify([scope, root.id, rel, r.fingerprint])), label: root.origin === 'repository' ? rel : `${root.label}${root.file ? '' : ` / ${rel}`}`, root: root.root, rel, text: r.text, fingerprint: r.fingerprint, identity: root.identity, sourceId: root.id };
                 const adapterText = parserText(d.text);
                 if ((path.posix.basename(d.rel) === 'tasks.md' && parseTasks(adapterText).limited) || parseSpec(adapterText).limited)
