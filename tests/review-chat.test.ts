@@ -55,6 +55,26 @@ test('Codex and OpenCode events become the same chat items', () => {
   assert.equal(open.finished,true);
 });
 
+test('a Codex project instruction budget warning does not end the conversation',()=>{
+  const warning='Loaded only 32768 of 85774 bytes from `/repo/AGENTS.md` in environment `local` under the 32768-byte project instruction budget. Trim your project instructions to fit the budget.';
+  const log=new ChatLog('/repo');
+  log.event('codex',JSON.stringify({type:'error',message:warning}));
+  log.event('codex',JSON.stringify({type:'item.completed',item:{type:'error',id:'warning',message:warning}}));
+  assert.equal(log.finished,false);
+  assert.equal(log.failed,false);
+  assert.deepEqual(log.items,[]);
+  log.event('codex',JSON.stringify({type:'item.completed',item:{type:'agent_message',id:'reply',text:'Here is the draft.'}}));
+  log.event('codex',JSON.stringify({type:'turn.completed'}));
+  assert.equal(log.finished,true);
+  assert.equal(log.failed,false);
+  assert.deepEqual(log.items.map(item=>item.kind),['assistant']);
+
+  log.beginTurn();
+  log.event('codex',JSON.stringify({type:'turn.failed',error:{message:'Authentication failed.'}}));
+  assert.equal(log.failed,true);
+  assert.deepEqual(log.items.at(-1),{id:2,kind:'notice',tone:'error',text:'Authentication failed.'});
+});
+
 test('turn arguments stay read-only, continue the conversation and keep the prompt off the command line', () => {
   const claude=reviewTurnArgs('claude','9b01c225-aa2a-4af0-9258-8807d95a30b1');
   assert.deepEqual(claude.slice(0,4),['-p','--output-format','stream-json','--verbose']);

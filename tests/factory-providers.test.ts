@@ -53,6 +53,22 @@ test('Codex read-only planning can recover from a search with no matches',()=>{
   assert.equal(parseFactoryProviderOutput('codex',capture({...search,permission_denials:[{tool:'command'}]}),'planning').status,'blocked');
   assert.equal(parseFactoryProviderOutput('codex',capture({...search,error:{message:'tool transport failed'}}),'planning').status,'failed');
 });
+test('Codex planning separates startup warnings and repository prose from permission failures',()=>{
+  const warning='Loaded only 32768 of 85774 bytes from `/repo/AGENTS.md` in environment `local` under the 32768-byte project instruction budget.';
+  const result={type:'item.completed',item:{type:'agent_message',text:JSON.stringify({blockedReason:'Specify how the deferred send queue handles permission denied receipts.'})}};
+  const stdout=jsonl(...codexStart,
+    {type:'error',message:warning},
+    {type:'item.completed',item:{type:'command_execution',status:'completed',exit_code:0,aggregated_output:'class PermissionDeniedDeferredJob {}'}},
+    result,{type:'turn.completed'});
+  const capture={stdout,exitCode:0,stderr:'WARN deferred tools initialized'};
+  const parsed=parseFactoryProviderOutput('codex',capture,'planning');
+  assert.equal(parsed.status,'candidate');
+  assert.equal(parsed.text,result.item.text);
+  assert.equal(parseFactoryProviderOutput('codex',{...capture,stderr:'permission denied'},'planning').status,'blocked');
+  assert.equal(parseFactoryProviderOutput('codex',{...capture,stderr:'Authentication failed'},'planning').status,'failed');
+  const denied={type:'item.completed',item:{type:'command_execution',status:'denied',exit_code:1}};
+  assert.equal(parseFactoryProviderOutput('codex',{...capture,stdout:jsonl(...codexStart,denied,result,{type:'turn.completed'})},'planning').status,'blocked');
+});
 
 
 const verification:FactoryCapabilityVerification={version:'0.130.0',source:'synthetic fixture; NOT real provider acceptance',features:['codex-exec-json-stdin','codex-workspace-write','codex-approval-on-request','codex-output-schema-file']};

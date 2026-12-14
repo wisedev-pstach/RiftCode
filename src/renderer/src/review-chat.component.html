@@ -11,7 +11,7 @@
     <option value="claude">Claude Code</option><option value="codex">Codex</option><option value="opencode">OpenCode</option>
    </select>
   }
-  @if(chatApi && latestContext()){<button class="primary-button" [disabled]="attaching" (click)="useAsContext.emit(latestContext())">{{attaching?'Saving…':'Use as context'}}</button>}
+  @if(chatApi && latestContext()){<button class="rc-ghost rc-use-context" [disabled]="attaching" (click)="useAsContext.emit(latestContext())">{{attaching?'Saving…':'Use as context'}}</button>}
   @if (started() && !working()) {<button class="rc-ghost" [disabled]="attaching" (click)="newConversation()" title="Forget this conversation and start fresh">New conversation</button>}
   @if (working()) {<button class="rc-stop" (click)="stop()" aria-label="Stop session">Stop</button>}
   <button class="rc-ghost" (click)="back.emit()" [disabled]="attaching" [attr.aria-label]="chatApi?'Back to brief':'Back to code'">{{chatApi?'← Brief':'← Code'}}</button>
@@ -147,13 +147,15 @@
    }
   }
  }
- @if (working()) {
+ @if (working() && !chatApi) {
   <div class="rc-thinking" [attr.aria-label]="chatApi?'Agent is working':'Reviewer is working'"><span></span><span></span><span></span><em>{{ elapsed() }}</em></div>
  }
 </div>
 
 @if (error()) {
  <div class="rc-error" role="alert"><p>{{ error() }}</p><button class="rc-ghost" (click)="error.set('')" aria-label="Dismiss review error">Dismiss</button></div>
+}@else if(chatApi && contextTurnError()){
+ <p class="rc-error" role="alert">{{ contextTurnError() }}</p>
 }
 @if (!available) {<p class="rc-error" role="alert">Review needs the Rift desktop app to run a provider CLI.</p>}
 

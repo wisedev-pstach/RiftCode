@@ -44,6 +44,7 @@ export function implementationPlanSpec(request:PlanRequest, tools:Map<string,str
     : 'Plan the first working version of this new project. Start small and keep its implementation and verification runnable in the current repository.';
   return {
     goal:scope,
+    brief:'Draft a plan from the written brief or selected context. Either can supply the requirements. The user reviews and approves the plan before execution. Record assumptions and open decisions in the approach when a useful plan can still be drafted.',
     taskLimit:request.keepTasks?'Keep the user-edited task IDs, titles and order exactly. Complete the descriptions, acceptance criteria, paths, dependencies and verification for every task.':'Return one to five implementation tasks. Prefer two to four, and combine related work.',
     preservedTaskIds:request.keepTasks?draft.tasks.map(task=>task.id):[],
     installedVerificationTools:[...tools.keys()],

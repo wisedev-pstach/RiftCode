@@ -1,5 +1,6 @@
 import type {ReviewChatItem} from '../../shared/review-chat';
 import type {TerminalProvider} from '../../shared/terminal';
+import {isCodexProjectInstructionWarning} from '../codex-diagnostics';
 
 const MAX_TEXT=400_000;
 const MAX_ITEMS=2_000;
@@ -112,7 +113,11 @@ export class ChatLog {
  private codex(e:any){
   if(e.type==='thread.started'&&typeof e.thread_id==='string')this.conversation=e.thread_id;
   if(e.type==='turn.completed'){this.finished=true;return;}
-  if(e.type==='turn.failed'||e.type==='error'){this.finished=true;this.failed=true;this.push({kind:'notice',tone:'error',text:oneLine(e.error?.message??e.message??'The provider reported an error.',400)});return;}
+  if(e.type==='turn.failed'||e.type==='error'){
+   const message=e.error?.message??e.message;
+   if(e.type==='error'&&isCodexProjectInstructionWarning(message))return;
+   this.finished=true;this.failed=true;this.push({kind:'notice',tone:'error',text:oneLine(message??'The provider reported an error.',400)});return;
+  }
   const item=e.item;if(!item||typeof item.id!=='string')return;
   const done=e.type==='item.completed';
   if(item.type==='agent_message'&&done&&typeof item.text==='string')this.push({kind:'assistant',text:clip(item.text,MAX_TEXT)});
@@ -122,7 +127,7 @@ export class ChatLog {
   }
   else if(item.type==='mcp_tool_call')this.tool(item.id,String(item.tool??'Tool'),oneLine(item.server??''),done?(item.status==='failed'?'failed':'done'):'running');
   else if(item.type==='web_search')this.tool(item.id,'Web search',oneLine(item.query),done?'done':'running');
-  else if(item.type==='error'&&done)this.push({kind:'notice',tone:'error',text:oneLine(item.message,400)});
+  else if(item.type==='error'&&done&&!isCodexProjectInstructionWarning(item.message))this.push({kind:'notice',tone:'error',text:oneLine(item.message,400)});
  }
 
  private opencode(e:any){

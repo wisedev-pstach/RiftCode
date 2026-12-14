@@ -16,7 +16,14 @@ type Block=
 const PROVIDERS:Record<TerminalProvider,string>={claude:'Claude Code',opencode:'OpenCode',codex:'Codex'};
 
 /** The Review tab: a read-only reviewer conversation shown as chat, never a terminal. */
-@Component({selector:'rift-review-chat',standalone:true,templateUrl:'./review-chat.component.html',host:{role:'region','[attr.aria-label]':'chatApi ? "Feature context chat" : "Code review workbench"'},styles:[`:host{position:relative;display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden} :host([hidden]){display:none}.context-chat-intro{max-width:680px;margin:12px auto;color:var(--ws-muted)}.context-provider{max-width:9rem;padding:4px 8px}`]})
+@Component({selector:'rift-review-chat',standalone:true,templateUrl:'./review-chat.component.html',host:{role:'region','[attr.aria-label]':'chatApi ? "Feature context chat" : "Code review workbench"'},styles:[`
+:host{position:relative;display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden}
+:host([hidden]){display:none}
+.context-chat-intro{max-width:680px;margin:12px auto;color:var(--ws-muted)}
+.context-provider{max-width:9rem;padding:4px 8px}
+.rc-use-context{border-color:var(--ws-line);color:var(--ws-text)}
+.rc-use-context:disabled{opacity:.55;cursor:default}
+`]})
 export class ReviewChatComponent implements OnInit,OnDestroy{
  @Input() reviewContext:ReviewContext|null=null;
  @Input() prepareReviewContext:(()=>ReviewContext)|undefined;
@@ -74,6 +81,16 @@ export class ReviewChatComponent implements OnInit,OnDestroy{
   }
   return '';
  });
+ readonly contextTurnError=computed(()=>{
+  if(this.working()||this.sending())return '';
+  const items=this.items();
+  for(let i=items.length-1;i>=0;i--){
+   const item=items[i];
+   if(item.kind==='user')break;
+   if(item.kind==='notice'&&item.tone==='error')return item.text;
+  }
+  return '';
+ });
  readonly elapsed=computed(()=>{const at=this.state()?.startedAt;if(!at)return '';const s=Math.max(0,Math.round((this.now()-at)/1000));return s<60?`${s}s`:`${Math.floor(s/60)}m ${s%60}s`;});
  /** The tab rail's activity outline, in the shape terminal sessions report it. */
  readonly starting=computed(()=>this.sending()&&!this.working());
@@ -89,6 +106,7 @@ export class ReviewChatComponent implements OnInit,OnDestroy{
  readonly blocks=computed<Block[]>(()=>{
   const out:Block[]=[];const paths=this.paths(),root=this.root();
   for(const item of this.items()){
+   if(this.chatApi&&(item.kind==='tool'||item.kind==='notice'))continue;
    if(item.kind==='tool'){
     const last=out.at(-1);
     if(last?.kind==='tools'){last.items.push(item);continue;}

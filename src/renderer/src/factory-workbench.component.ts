@@ -40,6 +40,10 @@ nav button.advanced-toggle{border-color:var(--fw-line)}
 .planning-actions{display:flex;align-items:flex-end;justify-content:space-between;gap:12px;flex-wrap:wrap}
 .planning-actions label{margin:0;min-width:170px}
 .planning-actions button{min-height:37px}
+.plan-button{display:inline-flex;align-items:center;justify-content:center;gap:7px}
+.plan-button[aria-busy=true]::before{content:'';width:11px;height:11px;border:1.5px solid currentColor;border-right-color:transparent;border-radius:50%;animation:planning-spin .8s linear infinite}
+@keyframes planning-spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.plan-button[aria-busy=true]::before{animation:none}}
 .planning-note,.plan-title{margin:12px 0 0;color:var(--fw-muted)}
 .context-sources{margin:0 0 18px;padding:12px 0 14px;border-block:1px solid var(--fw-line)}
 .context-sources h2{margin-bottom:3px}
@@ -249,8 +253,9 @@ export class FactoryWorkbench implements OnDestroy {
   return seconds<5?'just now':`${seconds}s ago`;
  }
  showPlanningFeedback():boolean{
-  return this.planningStep()===this.step()&&(this.planningSince()!==null||!!this.planningError());
+  return this.planningOnCurrentStep()||(this.planningStep()===this.step()&&!!this.planningError());
  }
+ planningOnCurrentStep():boolean{return this.planningStep()===this.step()&&this.planningSince()!==null;}
  private resetPlanning():void{
   this.stopPlanningProgress();
   this.planningError.set('');

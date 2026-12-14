@@ -1,6 +1,7 @@
 import {posix,win32} from 'node:path';
 import type {FactoryExecutable, FactoryProvider, FactoryProviderCapability, FactoryProviderPlan, FactoryProviderPlanInput, FactoryProviderCapture, FactoryProviderOutput, FactoryProviderEvent, FactoryProviderIntent} from '../../shared/factory-provider';
 import {factoryPlanningConsents} from '../../shared/factory-provider';
+import {isCodexProjectInstructionWarning} from '../codex-diagnostics';
 
 export function factoryProviderCapability(provider:FactoryProvider):FactoryProviderCapability {
   const common={provider,mayExecuteProviderConfiguration:true as const,autonomousCompletionGuaranteed:false as const};
@@ -77,9 +78,10 @@ type JsonRecord=Record<string,unknown>;
 function record(value:unknown):JsonRecord {return value!==null&&typeof value==='object'&&!Array.isArray(value)?value as JsonRecord:{};}
 function populated(value:unknown):boolean {return value!==undefined&&value!==null&&value!==false&&value!==''&&!(Array.isArray(value)&&value.length===0);}
 const BLOCKED_DIAGNOSTIC=/permission[_ -]?(denied|denial|request|required)|approval[_ -]?(required|denied|request)|not authorized|operation not permitted|requires? (?:user )?(?:approval|permission)|command (?:was )?declined|deferred|blocked_reason/i;
+const PERMISSION_DIAGNOSTIC=/\b(?:permission[_ -]+(?:denied|denial|required)|approval[_ -]+(?:required|denied)|not authorized|operation not permitted|requires? (?:user )?(?:approval|permission)|command (?:was )?declined)\b/i;
 const AUTH_TRUST_DIAGNOSTIC=/\b(?:(?:authentication|login|log[ -]?in)[_ -]+required|(?:workspace|folder|directory) (?:is )?(?:not trusted|untrusted)|untrusted (?:workspace|folder|directory)|trust this (?:workspace|folder|directory))\b/i;
 const diagnosticText=(text:string):string=>text.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g,'');
-const ERROR_DIAGNOSTIC=/\b(?:authentication failed|not logged in|unauthorized|invalid api key|billing error|fatal error|error)\b/i;
+const ERROR_DIAGNOSTIC=/\b(?:authentication failed|not logged in|unauthorized|invalid api key|billing error|fatal error)\b/i;
 /** Parse a bounded, closed capture. Provider output is untrusted; never a test receipt. */
 export function parseFactoryProviderOutput(provider:FactoryProvider,capture:FactoryProviderCapture,intent:FactoryProviderIntent='implementation'):FactoryProviderOutput {
   factoryProviderCapability(provider);
@@ -87,10 +89,12 @@ export function parseFactoryProviderOutput(provider:FactoryProvider,capture:Fact
   let sessionId:string|undefined,text='',terminal=false,blocked=false,failed=false,malformed=false;
   let turnStarted=false,messageSeen=false;
   const finish=(status:FactoryProviderOutput['status'],reason:string):FactoryProviderOutput=>({status,reason,sessionId,events,text});
+  const codexPlanning=provider==='codex'&&intent==='planning';
+  const stderr=diagnosticText(capture.stderr??'');
   if(capture.truncated||Buffer.byteLength(capture.stdout)>16*1024*1024||Buffer.byteLength(capture.stderr??'')>1024*1024)return finish('blocked','Incomplete or oversized protocol capture.');
   if(capture.cancelled||capture.timedOut||capture.exitCode===null)return finish('blocked','Process did not complete normally.');
-  if(BLOCKED_DIAGNOSTIC.test(capture.stderr??'')||AUTH_TRUST_DIAGNOSTIC.test(diagnosticText(capture.stderr??'')))blocked=true;
-  if(ERROR_DIAGNOSTIC.test(capture.stderr??''))failed=true;
+  if((codexPlanning?PERMISSION_DIAGNOSTIC:BLOCKED_DIAGNOSTIC).test(stderr)||AUTH_TRUST_DIAGNOSTIC.test(stderr))blocked=true;
+  if(ERROR_DIAGNOSTIC.test(stderr)||(!codexPlanning&&/\berror\b/i.test(stderr)))failed=true;
   const lines=capture.stdout.split(/\r?\n/).filter(line=>line.trim());
   if(lines.length>50000)return finish('blocked','Protocol event limit exceeded.');
   for(const line of lines){
@@ -98,10 +102,20 @@ export function parseFactoryProviderOutput(provider:FactoryProvider,capture:Fact
     try{const value:unknown=JSON.parse(line);e=record(value);if(typeof e.type!=='string')throw new Error('Missing event type.');}catch{malformed=true;continue;}
     const type=e.type as string;
     const blockedBefore=blocked,failedBefore=failed;
+    const item=record(e.item);
+    if(codexPlanning){
+      const notice=record(e.error).message??e.message;
+      if(type==='error'&&isCodexProjectInstructionWarning(notice))continue;
+      if(type==='item.completed'&&item.type==='error'&&isCodexProjectInstructionWarning(item.message))continue;
+      // Agent replies, reasoning, and successful file reads are data, not permission diagnostics.
+      const diagnostics=type==='error'||type==='turn.failed'||type==='system'?[notice]:
+        item.type==='error'?[item.message]:item.type==='command_execution'&&type==='item.completed'&&item.exit_code!==0?[item.aggregated_output]:[];
+      if(diagnostics.some(value=>typeof value==='string'&&(PERMISSION_DIAGNOSTIC.test(value)||AUTH_TRUST_DIAGNOSTIC.test(value))))blocked=true;
+    }
     let kind:FactoryProviderEvent['kind']='progress';
     // Scan values, not keys (an empty permission_denials array is not a refusal).
     // Conservative diagnostic matches can block quoted examples: prefer manual review to false autonomy.
-    const values:unknown[]=[e];let visited=0;
+    const values:unknown[]=codexPlanning?[]:[e];let visited=0;
     while(values.length){
       if(++visited>100000){malformed=true;break;}
       const value=values.pop();
@@ -137,7 +151,6 @@ export function parseFactoryProviderOutput(provider:FactoryProvider,capture:Fact
     }else if(provider==='codex'){
       if(type==='turn.started'){turnStarted=true;terminal=false;messageSeen=false;kind='started';}
       if(type==='turn.failed'){failed=true;kind='error';}
-      const item=record(e.item);
       if(type.startsWith('item.')){
         kind=item.type==='agent_message'?'message':'tool';
         if(item.type==='agent_message'&&type==='item.completed'&&typeof item.text==='string'&&item.text.trim()){text=item.text;messageSeen=true;}
@@ -147,7 +160,7 @@ export function parseFactoryProviderOutput(provider:FactoryProvider,capture:Fact
         if(['declined','denied','blocked','deferred'].includes(String(item.status))||
           populated(item.permission_denials)||populated(item.blocked_reason)||populated(item.deferred_reason)||
           !planningCommandExit&&(item.status==='failed'||commandFailed)){blocked=true;kind='blocked';}
-        if(populated(item.error)){failed=true;kind='error';}
+        if(populated(item.error)||codexPlanning&&item.type==='error'){failed=true;kind='error';}
       }
       if(type==='turn.completed'){terminal=turnStarted&&messageSeen&&!!sessionId;kind='terminal';turnStarted=false;}
     }else{

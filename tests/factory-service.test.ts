@@ -34,7 +34,8 @@ test('guided feature plan proposes checks, preserves edited tasks, and executes 
   const argv=process.argv.slice(2);
   let result;
   if(c.taskSpec.stage==='implementation-plan'){
-   if(argv[argv.indexOf('--permission-mode')+1]!=='plan'||!c.taskSpec.goal.includes('existing repository')||!c.taskSpec.installedVerificationTools.includes('node')||!c.taskSpec.providedSources?.markdown?.[0]?.text.includes('Add an export action'))process.exit(3);
+   if(argv[argv.indexOf('--permission-mode')+1]!=='plan'||!c.taskSpec.goal.includes('existing repository')||!c.taskSpec.installedVerificationTools.includes('node'))process.exit(3);
+   if(!c.acceptedRequirements.includes('Add an export action')||c.taskSpec.providedSources?.markdown)process.exit(5);
    if(c.taskSpec.instruction==='Wrong repository' || c.taskSpec.instruction==='Empty plan'){
     const reason='Open the backend repository that contains the report service.';
     result=c.taskSpec.instruction==='Wrong repository'?{blockedReason:reason}:{title:'Export',architecture:reason,diagram:'',tasks:[],commands:[]};

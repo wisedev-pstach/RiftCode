@@ -70,9 +70,13 @@ test('existing repository starts with feature context and generates an editable 
  await expect(progress.getByRole('status')).toHaveText('Waiting for Codex');
  await page.evaluate(()=>{(window as any).guidedFactory.progress.lastOutputAt=Date.now();});
  await expect(progress.getByText('Last activity just now')).toBeVisible();
- await expect(brief.getByRole('button',{name:'Generating plan…'})).toBeDisabled();
+ const generating=brief.getByRole('button',{name:'Generating plan…'});
+ await expect(generating).toBeDisabled();
+ await expect(generating).toHaveAttribute('aria-busy','true');
+ expect(await generating.evaluate(button=>getComputedStyle(button,'::before').animationName)).toContain('planning-spin');
  await page.evaluate(()=>(window as any).guidedFactory.finish(true));
  await expect(brief.getByRole('alert')).toHaveText('Open the backend repository to plan this feature.');
+ await expect(brief.getByRole('button',{name:'Generate plan',exact:true})).not.toHaveAttribute('aria-busy','true');
  await expect(page.getByRole('alert')).toHaveCount(1);
  await expect(progress).toHaveCount(0);
  await expect(page.getByRole('textbox',{name:'Feature context',exact:true})).toHaveValue('Add an export action to the existing report.');
@@ -140,9 +144,11 @@ test('Creation drafts context through Agent chat and attaches the Markdown to an
     read:async(last:number)=>last===chat.revision?null:chat,
     send:async(input:any)=>{
      w.featureContextRequests.push(input);
-     chat={...chat,provider:input.provider,revision:chat.revision+1,items:[...chat.items,
-      {id:chat.items.length+1,kind:'user',text:input.text},
-      {id:chat.items.length+2,kind:'assistant',text:chat.items.length?'# CSV export\nExport the filtered report.':'Should the export keep the current filters?'}]};
+     const id=chat.items.length, user={id:id+1,kind:'user',text:input.text};
+     const response=input.text==='Try again'?{id:id+3,kind:'notice',tone:'error',text:'The provider could not complete the message.'}:
+      {id:id+3,kind:'assistant',text:id?'# CSV export\nExport the filtered report.':'Should the export keep the current filters?'};
+     chat={...chat,provider:input.provider,revision:chat.revision+1,items:[...chat.items,user,
+      {id:id+2,kind:'tool',name:'Run',detail:'git status',status:'done'},response]};
     }
    },
    saveContextDocument:async(input:any)=>{
@@ -162,16 +168,25 @@ test('Creation drafts context through Agent chat and attaches the Markdown to an
  await message.fill('I want to add CSV export.');
  await chat.getByRole('button',{name:'Send message'}).click();
  await expect(chat.getByText('Should the export keep the current filters?')).toBeVisible();
+ await message.fill('Try again');
+ await chat.getByRole('button',{name:'Send message'}).click();
+ await expect(chat.getByRole('alert')).toHaveText('The provider could not complete the message.');
+ await expect(chat.locator('.rc-thread').getByRole('alert')).toHaveCount(0);
+ await expect(chat.getByRole('button',{name:'Use as context'})).toHaveCount(0);
  await message.fill('Yes, preserve them and draft the brief.');
  await chat.getByRole('button',{name:'Send message'}).click();
  await expect(chat.getByRole('heading',{name:'CSV export'})).toBeVisible();
- await chat.getByRole('button',{name:'Use as context'}).click();
+ await expect(chat.locator('.rc-tools')).toHaveCount(0);
+ await expect(chat.getByRole('alert')).toHaveCount(0);
+ const attach=chat.getByRole('button',{name:'Use as context'});
+ await expect(attach).toHaveCSS('background-color','rgba(0, 0, 0, 0)');
+ await attach.click();
  await expect(page.getByText('Feature context.md',{exact:true})).toBeVisible();
  await expect(page.getByRole('textbox',{name:'Feature context',exact:true})).toHaveValue('');
  await expect(page.getByRole('button',{name:'Generate plan',exact:true})).toBeEnabled();
  const requests=await page.evaluate(()=>(window as any).featureContextRequests);
  expect(requests[0]).toEqual({provider:'codex',text:'I want to add CSV export.'});
- expect(requests[2]).toMatchObject({draftRevision:1,markdown:'# CSV export\nExport the filtered report.'});
+ expect(requests[3]).toMatchObject({draftRevision:1,markdown:'# CSV export\nExport the filtered report.'});
 });
 
 test('Creation asks before discarding worktree changes and refreshes the branch after checkout',async({page})=>{

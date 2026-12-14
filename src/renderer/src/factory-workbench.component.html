@@ -79,7 +79,7 @@
       @if(provider()==='opencode'){<option value="opencode" disabled>OpenCode · planning unavailable</option>}
      </select>
     </label>
-    <button class="primary" [disabled]="!canGeneratePlan()" (click)="generatePlan()">{{pending()==='Drafting the implementation plan'?'Generating plan…':draft().tasks.length?'Regenerate plan':'Generate plan'}}</button>
+    <button class="primary plan-button" [attr.aria-busy]="planningOnCurrentStep()?true:null" [disabled]="!canGeneratePlan()" (click)="generatePlan()">{{planningOnCurrentStep()?'Generating plan…':draft().tasks.length?'Regenerate plan':'Generate plan'}}</button>
    </div>
    <div class="planning-note">
     @if(showPlanningFeedback()){<ng-container *ngTemplateOutlet="planningFeedback"></ng-container>}
@@ -127,7 +127,7 @@
   </form>
   @if(draft().tasks.length){
    <div class="plan-completion">
-    <button [disabled]="!canGeneratePlan()" (click)="generatePlan(true)">Complete plan details</button>
+    <button class="plan-button" [attr.aria-busy]="planningOnCurrentStep()?true:null" [disabled]="!canGeneratePlan()" (click)="generatePlan(true)">Complete plan details</button>
     @if(showPlanningFeedback()){<ng-container *ngTemplateOutlet="planningFeedback"></ng-container>}
     @else{<small>Generate steps and checks for your edited tasks.</small>}
    </div>
@@ -260,7 +260,7 @@ stdout bytes: {{receipt.process.stdoutBytes}} · stderr bytes: {{receipt.process
 <p class="muted">Provider execution may incur model usage charges, run installed provider configuration, and use native tools, the OS and network. No blanket tool approval. Native trust and permission prompts remain yours to answer.</p>
 @for(consent of requiredConsents();track consent){<label class="check"><input type="checkbox" [checked]="consents().includes(consent)" (change)="toggleConsent(consent,$event)" [disabled]="!!pending() || running()">{{consentLabels[consent]}}</label>}
 <label class="check"><input type="checkbox" [checked]="contextConsent()" (change)="contextConsent.set(check($event))" [disabled]="!!pending() || running()">Execution context and exact commands</label><small>I authorize this repository, scope and exact saved command definitions. Commands are native OS execution, not a sandbox; network and dependency changes are not silently approved by Rift.</small>
-<label>Generation instruction<textarea [value]="instruction()" (input)="instruction.set(text($event))" [disabled]="!!pending() || running()"></textarea></label><button [disabled]="!consentReady() || dirty() || !!pending() || running()" (click)="generate()">Generate {{step()}}</button>
+<label>Generation instruction<textarea [value]="instruction()" (input)="instruction.set(text($event))" [disabled]="!!pending() || running()"></textarea></label><button class="plan-button" [attr.aria-busy]="planningOnCurrentStep()?true:null" [disabled]="!consentReady() || dirty() || !!pending() || running()" (click)="generate()">Generate {{step()}}</button>
 <div class="planning-note">
  @if(showPlanningFeedback()){<ng-container *ngTemplateOutlet="planningFeedback"></ng-container>}
  @else{<small>Save manual edits before generating.</small>}
