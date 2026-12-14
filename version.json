@@ -8,6 +8,7 @@
     "Queue immutable task-by-task code reviews with app-owned verification evidence and bounded execution loops.",
     "Portable workflow skills and capability-gated provider adapters; unsupported toolchains and approvals remain explicitly blocked.",
     "Rift restores read access to a cached Azure DevOps pull request when macOS assigns the same file a new filesystem device ID.",
-    "Background file explanations resume from saved progress after recovery."
+    "Background file explanations resume from saved progress after recovery.",
+    "Refreshing a branch briefing or recreating a file explanation uses the current comparison and its provided sources."
   ]
 }

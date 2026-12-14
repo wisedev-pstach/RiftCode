@@ -30,3 +30,48 @@ test('121-file inventory uses one briefing call with all supplied evidence; file
  const focused=await service.prepare({...selection,purpose:'file',targetFile:paths[0]});const file=await service.generate({scope,planId:focused.id,requestId:'focused',consent:true});await service.accept({scope,previewId:file.id});assert.equal(file.markdown,markdown);assert.equal(file.content.files.length,1);assert.equal(calls.length,2);
  const cachePlan=await service.prepare({...selection,purpose:'file',targetFile:paths[0]});const cached=await service.generate({scope,planId:cachePlan.id,requestId:'cached',consent:true});assert.equal(cached.content.files.length,1);assert.equal(calls.length,2,'matching focused cache adds no provider call');service.dispose();
 });
+
+test('refresh rebuilds background explanations from current sources and drops a late result from the old briefing',{timeout:10000},async()=>{
+ const path='src/feature.ts';
+ let source={id:'old',label:'Old resource',body:'OLD_SOURCE_BODY'};
+ const reader=createBundleReader({current:()=>({scope,label:'Branch comparison',paths:[path]}),readCode:async()=> 'export const feature = true;',sources:()=>[source],background:()=>''});
+ let saved:import('../src/shared/context-generation').GeneratedContext|null=null;
+ let oldSignal:AbortSignal|undefined,oldStarted!:()=>void,releaseOld!:()=>void,freshSaved!:()=>void;
+ const started=new Promise<void>(resolve=>{oldStarted=resolve;});
+ const late=new Promise<void>(resolve=>{releaseOld=resolve;});
+ const refreshedFile=new Promise<void>(resolve=>{freshSaved=resolve;});
+ const published:string[]=[];
+ const service=createGenerationService({
+  currentScope:()=>scope,...reader,backgroundFiles:true,load:async()=>saved,
+  persist:async value=>{saved=value;const text=value.content.files[0]?.what.text;if(text){published.push(text);if(text==='Fresh file')freshSaved();}},
+  run:async(_provider,input,signal)=>{
+   if(!input.includes('compact JSON object')){
+    if(input.includes('NEW_SOURCE_BODY')){
+     assert.doesNotMatch(input,/OLD_SOURCE_BODY|Old briefing/);
+     return '# Fresh briefing';
+    }
+    return '# Old briefing';
+   }
+   const old=input.includes('OLD_SOURCE_BODY');
+   if(old){oldSignal=signal;oldStarted();await late;}
+   else{assert.match(input,/NEW_SOURCE_BODY/);assert.match(input,/# Fresh briefing/);assert.doesNotMatch(input,/# Old briefing/);}
+   const c={...claim(path),text:old?'Late old file':'Fresh file'};
+   return JSON.stringify({purpose:c,priorities:[],files:[{...fileResult(path),what:c}]});
+  }
+ });
+ const refresh=async(requestId:string)=>{
+  const plan=await service.prepare({scope,provider:'codex',purpose:'briefing',sourceIds:[],allSources:true,includeBackground:true});
+  const preview=await service.generate({scope,planId:plan.id,requestId,consent:true});
+  return service.accept({scope,previewId:preview.id});
+ };
+ try{
+  await refresh('initial');await started;
+  source={id:'new',label:'Current resource',body:'NEW_SOURCE_BODY'};
+  const result=await refresh('refresh');
+  assert.equal(result.markdown,'# Fresh briefing');
+  assert.deepEqual(result.selection.sourceIds,['new']);
+  assert.ok(oldSignal?.aborted);
+  releaseOld();await refreshedFile;
+  assert.deepEqual(published,['Fresh file']);
+ }finally{releaseOld();service.dispose();}
+});

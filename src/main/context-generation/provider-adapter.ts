@@ -13,11 +13,11 @@ export async function createProviderManagedAdapter(options:{root:string;scratch:
  let closed=false;const active=new Set<{controller:AbortController;work:Promise<string>}>();const warm=new WarmSessionPool();
  return {
   providers:providerBoundaries.map(p=>({...p,available:commands.has(p.id),reason:commands.has(p.id)?p.reason:'CLI executable unavailable. Install/sign in with this provider in its normal CLI, then retry. No credential cache is read by Rift.'})),
-  async run(provider,input,signal,model,onActivity,nativeRoot,jsonSchema,fast){
+  async run(provider,input,signal,model,onActivity,nativeRoot,jsonSchema,fast,freshSession){
    if(closed)throw Error('Context generator disposed');const executable=commands.get(provider);if(!executable)throw Error('Provider CLI unavailable');
    const controller=new AbortController(),abort=()=>controller.abort();signal.addEventListener('abort',abort,{once:true});if(signal.aborted)abort();
    const remoteDocs=!fast&&provider==='claude'&&options.remoteDocs?await remoteDocsFor(executable):null;
-   const work=runTextGeneration({provider,model,onActivity,jsonSchema,...(remoteDocs?{remoteDocs}:{}),...(fast?{fast:true as const,warm}:{}),executable,root:nativeRoot??options.root,...(nativeRoot?{privateComparisonRoot:true as const}:{}),scratch:options.scratch},input,controller.signal);const entry={controller,work};active.add(entry);
+   const work=runTextGeneration({provider,model,onActivity,jsonSchema,...(remoteDocs?{remoteDocs}:{}),...(fast?{fast:true as const,warm:freshSession?undefined:warm}:{}),executable,root:nativeRoot??options.root,...(nativeRoot?{privateComparisonRoot:true as const}:{}),scratch:options.scratch},input,controller.signal);const entry={controller,work};active.add(entry);
    try{return await work}finally{active.delete(entry);signal.removeEventListener('abort',abort)}
   },
   /** Start the reusable file-explanation session ahead of the first request. Sends nothing to a model. */

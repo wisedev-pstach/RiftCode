@@ -23,7 +23,7 @@ test('production updater recognizes the candidate above old release and preview'
  assert.equal(newer(version,'0.8.0'),true);
  assert.equal(newer(version,'0.8.1'),true);
  assert.equal(newer(version,'0.8.2'),true);
- for(const prior of ['0.8.3','0.8.5','0.9.0','0.9.1','0.9.2','0.9.21','0.10.0']) {
+ for(const prior of ['0.8.3','0.8.5','0.9.0','0.9.1','0.9.2','0.9.3','0.9.21','0.9.30','0.10.0']) {
   assert.equal(newer(version,prior),true,`${prior} must upgrade to ${version}`);
   assert.equal(newer(prior,version),false,`${version} must not downgrade to ${prior}`);
  }

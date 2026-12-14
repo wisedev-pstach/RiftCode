@@ -26,5 +26,7 @@ test('one Markdown briefing call, all evidence, focused cached files and stale i
  await assert.rejects(service.prepare({...selection,purpose:'file',targetFile:'../foreign.ts'}),/file|path/i);
  fingerprint='b';await assert.rejects(service.setIncluded({scope,included:true}),/stale|changed/i);assert.equal(saved.included,false);
  await run({purpose:'file',targetFile:'f0.ts'},'stale');assert.equal(runs,2,'a saved explanation is kept when code changes');
- await run({purpose:'file',targetFile:'f0.ts',refresh:true},'recreate');assert.equal(runs,3,'only an explicit Recreate calls the provider again');assert.match(inputs[2],/RECREATE[\s\S]*PREVIOUS EXPLANATION/);
+ await run({purpose:'file',targetFile:'f0.ts',refresh:true},'recreate');assert.equal(runs,3,'only an explicit Recreate calls the provider again');
+ assert.match(inputs[2],/ALL NOTES/);
+ assert.doesNotMatch(inputs[2],/A value|Branch briefing|PREVIOUS EXPLANATION|RECENT AGENT CONVERSATION/);
 });
