@@ -5,7 +5,7 @@ import {quickFacts} from './quick-facts';
 import {CodexRateLimitError} from './rate-limit';
 
 import type {ContextScope} from '../../shared/context-workspace';
-import {validGenerationModel,contextRoles,riskSeverities,type ContextGenerationApi,type GenerationProgress,type ContextClaim,type ContextRisk,type FileParticipation,type SemanticContext,type GenerationInventory,type GenerationSelection,type GenerationPlan,type GeneratedContext,type GenerationState,type GenerationProvider} from '../../shared/context-generation';
+import {validGenerationModel,contextRoles,riskSeverities,type ContextGenerationApi,type GenerationProgress,type ContextClaim,type ContextRisk,type FileParticipation,type SemanticContext,type SemanticFile,type GenerationInventory,type GenerationSelection,type GenerationPlan,type GeneratedContext,type GenerationState,type GenerationProvider} from '../../shared/context-generation';
 export interface GenerationBundle {skippedFiles?:{path:string;reason:string}[];scope:ContextScope;fingerprint:string;label:string;files:{path:string;body:string;startLine:number;provenance?:{revision:string|null;side:"preimage"|"end"|"working-tree"}}[];sources:{id:string;label:string;body:string}[];background:string}
 export interface GenerationAuthority {
  currentScope():ContextScope|null;
@@ -33,6 +33,28 @@ const same=(a:ContextScope|null,b:ContextScope)=>a?.repositoryToken===b.reposito
 const pathOk=(p:string)=>!!p&&p.length<512&&!p.startsWith('/')&&!p.includes('\\')&&!p.includes(':')&&!p.split('/').some(v=>v==='..'||v==='.'||!v)&&!/[\x00-\x1f]/.test(p);
 const text=(x:unknown,max=2400):x is string=>typeof x==='string'&&!!x.trim()&&x.length<=max;
 function keys(x:unknown,allowed:string[],at='$'):asserts x is Record<string,any>{if(!x||typeof x!=='object'||Array.isArray(x)||Object.keys(x).some(k=>!allowed.includes(k)))throw Error(`Invalid generated context shape at ${at}; expected fields: ${allowed.join(', ')}. Retry this file; last saved context is unchanged.`);}
+
+/** Reopened comparisons can assign new IDs to live sources. A saved briefing can only carry citations to its own sources. */
+function fileForSavedBriefing(file: SemanticFile, selection: GenerationSelection): SemanticFile {
+ const ids = new Set(selection.sourceIds);
+ if (selection.includeBackground) ids.add('manual-background');
+ const retainCitations = <T extends ContextClaim>(claim: T): T => {
+  const evidence = claim.evidence.filter(ref => !ref.sourceId || ids.has(ref.sourceId));
+  if (evidence.length === claim.evidence.length) return claim;
+  return {...claim, evidence, uncertainty: claim.uncertainty ?? 'Some source citations are unavailable in the saved briefing.'};
+ };
+ return {
+  ...file,
+  what: retainCitations(file.what),
+  purpose: retainCitations(file.purpose),
+  placement: retainCitations(file.placement),
+  watchFor: retainCitations(file.watchFor),
+  ...(file.flows && {flows: file.flows.map(retainCitations)}),
+  ...(file.risks && {risks: file.risks.map(retainCitations)}),
+  ...(file.requirements && {requirements: file.requirements.map(retainCitations)})
+ };
+}
+
 /** Source bodies are untrusted quoted data; they never grant actions or reads. */
 /** Shared Context (sent once per warm session) + per-file request. Sources and code are untrusted quoted data. */
 function filePrompt(bundle:GenerationBundle,briefing:string,previous?:import('../../shared/context-generation').SemanticFile,conversation?:string|null):string {
@@ -177,7 +199,8 @@ export function createGenerationService(authority:GenerationAuthority):ContextGe
      const bundle=await authority.capture(selection,signal);check(scope);
      const work=explain(selection,bundle,path,excerpt(latest.markdown,false),signal);running.set(path,work);let parsed:SemanticContext;try{parsed=await work;}finally{running.delete(path);}check(scope);
      await serial(async()=>{const current=await authority.load(scope);check(scope);if(!current||!sameAgent(current,saved)||current.content.files.some(f=>f.path===path))return;
-      await authority.persist({...current,content:{...current.content,files:[...current.content.files,...parsed.files]}},()=>check(scope));});
+      const file=fileForSavedBriefing(parsed.files[0],current.selection);
+      await authority.persist({...current,content:{...current.content,files:[...current.content.files,file]}},()=>check(scope));});
     }catch(error){
      if(signal.aborted||closed)return;
      if(error instanceof CodexRateLimitError){

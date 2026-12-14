@@ -11,6 +11,29 @@ export interface Grant {
     ino: number;
     label: string;
 }
+
+const DEVOPS_CACHE_FILE = /^pull-request-\d+-[a-f0-9]{16}\.md$/;
+
+/** macOS can assign a different device number after rebooting with the same cache files. */
+async function repairDevOpsGrant(grant: Grant, directory: string, device: number, uid: number): Promise<Grant> {
+    if (grant.dev === device || grant.kind !== 'file' || !DEVOPS_CACHE_FILE.test(grant.label) ||
+        grant.path !== path.join(directory, grant.label))
+        return grant;
+    try {
+        const target = await noLinks(directory, grant.label);
+        const cache = await fs.lstat(directory);
+        const file = await fs.lstat(target);
+        if (cache.isDirectory() && cache.uid === uid && cache.dev === device && (cache.mode & 0o077) === 0 &&
+            file.isFile() && file.uid === uid && file.dev === device && file.ino === grant.ino &&
+            file.nlink === 1 && (file.mode & 0o077) === 0)
+            return { ...grant, dev: device };
+    }
+    catch {
+        // A missing or unsafe cache file still requires user action.
+    }
+    return grant;
+}
+
 export class GrantStore {
     private grants: Grant[] = [];
     private serial = Promise.resolve();
@@ -77,6 +100,14 @@ export class GrantStore {
                 throw new ContextFault('unavailable', 'Context grant store is unsafe or malformed.');
         }
         check();
+        const uid = process.getuid?.();
+        if (uid !== undefined) {
+            const cacheDirectory = path.join(target, 'devops-context');
+            const repaired = await Promise.all(store.grants.map(grant => repairDevOpsGrant(grant, cacheDirectory, stat.dev, uid)));
+            check();
+            if (repaired.some((grant, index) => grant !== store.grants[index]))
+                await store.write(repaired, check);
+        }
         return store;
     }
     async assert(check: () => void) {

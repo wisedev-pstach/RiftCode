@@ -2,6 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
+import { GrantStore } from '../src/main/context/grants';
+import { hash } from '../src/main/context/io';
 import { createContextService } from '../src/main/context/service';
 import { fixture } from './context-fixture.test';
 test('native file grants persist, read current contents, revoke and never authorize renderer paths', async () => {
@@ -56,6 +58,41 @@ test('userData inside checkout is rejected without artifacts', async () => {
     try {
         await assert.rejects(createContextService({ userData: path.join(f.root, 'private'), getRepository: () => ({ snapshot: f.snapshot, epoch: 'one' }), chooseReference: async () => null }));
         assert.equal(await fs.stat(path.join(f.root, 'private')).then(() => true, () => false), false);
+    }
+    finally {
+        await f.close();
+    }
+});
+
+test('PR grant repair leaves external, replaced and linked files unavailable', {skip: process.getuid === undefined}, async () => {
+    const f = await fixture();
+    try {
+        await f.service.dispose();
+        const userData = path.join(f.base, 'data');
+        const cache = path.join(userData, 'devops-context');
+        const external = path.join(f.base, 'pull-request-41-0123456789abcdef.md');
+        const replaced = path.join(cache, 'pull-request-42-0123456789abcdef.md');
+        const linked = path.join(cache, 'pull-request-43-0123456789abcdef.md');
+        await fs.mkdir(cache, {mode: 0o700});
+        for (const file of [external, replaced, linked])
+            await fs.writeFile(file, 'Originally granted evidence', {mode: 0o600});
+        const check = () => {};
+        const store = await GrantStore.open(userData, f.root, check);
+        const grants = [];
+        for (const file of [external, replaced, linked]) {
+            const grant = await store.add(file, 'file', check);
+            grants.push({...grant, dev: grant.dev + 1});
+        }
+        const manifest = path.join(userData, 'context-local', `grants-${hash(f.root)}.json`);
+        await fs.writeFile(manifest, JSON.stringify(grants));
+        await fs.rename(replaced, replaced + '.old');
+        await fs.writeFile(replaced, 'Replacement evidence', {mode: 0o600});
+        await fs.link(linked, linked + '.alias');
+
+        const reopened = await GrantStore.open(userData, f.root, check);
+        assert.deepEqual(await reopened.roots(check), []);
+        assert.deepEqual(reopened.list(), grants);
+        assert.deepEqual(JSON.parse(await fs.readFile(manifest, 'utf8')), grants);
     }
     finally {
         await f.close();

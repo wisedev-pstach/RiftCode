@@ -1,6 +1,9 @@
 import {test} from 'node:test';import assert from 'node:assert/strict';
-import {mkdtemp,mkdir,writeFile,rm} from 'node:fs/promises';import {join} from 'node:path';import {tmpdir} from 'node:os';import {realpathSync} from 'node:fs';import {execFileSync} from 'node:child_process';
-import {createContextService} from '../src/main/context/service';import {createNativeGenerationService} from '../src/main/context-generation/native';import {createProviderManagedAdapter} from '../src/main/context-generation/provider-adapter';import {claudeRequiredFlags} from '../src/main/context-generation/process';
+import {lstat,mkdtemp,mkdir,readFile,writeFile,rm} from 'node:fs/promises';import {join} from 'node:path';import {tmpdir} from 'node:os';import {realpathSync} from 'node:fs';import {execFileSync} from 'node:child_process';
+import {createContextService,type ContextService} from '../src/main/context/service';import {createNativeGenerationService,type NativeGenerationAdapter,type NativeGenerationService} from '../src/main/context-generation/native';import {createProviderManagedAdapter} from '../src/main/context-generation/provider-adapter';import {claudeRequiredFlags} from '../src/main/context-generation/process';
+import {hash} from '../src/main/context/io';
+import type {Grant} from '../src/main/context/grants';
+import type {RepositorySnapshot} from '../src/shared/contracts';
 
 // End to end through the native service and a warm stream-json CLI fixture: after a briefing, the
 // background queue must explain and save every remaining file without any click.
@@ -28,4 +31,117 @@ else{let input='';process.stdin.on('data',x=>input+=x);process.stdin.on('end',()
  assert.ok(state.accepted.content.files.every((f:any)=>Array.isArray(f.risks)));
  assert.ok(state.quickFiles?.length===paths.length);assert.ok(state.participation);
  }finally{await native?.dispose?.();await adapter?.dispose?.();await local?.dispose?.();await rm(base,{recursive:true,force:true});}
+});
+
+test('reopening after a device renumbering repairs the PR grant and resumes only unfinished files',
+ {skip: process.getuid === undefined}, async () => {
+ const base = await mkdtemp(join(realpathSync(tmpdir()), 'background-pr-restart-'));
+ let native: NativeGenerationService | undefined;
+ let local: ContextService | undefined;
+ try {
+  const repo = join(base, 'repo');
+  const cache = join(base, 'devops-context');
+  const prPath = join(cache, 'pull-request-42-0123456789abcdef.md');
+  const paths = ['first.ts', 'second.ts'];
+  await mkdir(repo);
+  execFileSync('git', ['init', '-q'], {cwd: repo, env: {...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1'}});
+  await mkdir(cache, {mode: 0o700});
+  await writeFile(prPath, '# Pull request 42: Example requirement\n', {mode: 0o600});
+  for (const path of paths) await writeFile(join(repo, path), 'export const count = 1;\n');
+  const snapshot = {
+   root: repo, name: 'Fixture', branch: 'main', comparisonId: 'working-tree', targetBranch: null,
+   startRevision: null, endRevision: null, files: paths.map(path => ({path, status: 'modified'})), updatedAt: 1
+  } as RepositorySnapshot;
+  const binding = {key: 'owned', epoch: 'one', snapshot};
+  const localOptions = {
+   userData: base, getRepository: () => ({snapshot, epoch: 'one'}), chooseReference: async () => prPath
+  };
+  let reopened = false;
+  const calls: string[] = [];
+  const adapter: NativeGenerationAdapter = {
+   providers: [{id: 'codex', available: true}],
+   async run(_provider, input, signal) {
+    const request = /FILE "([^"]+)"/.exec(input);
+    if (!request) {
+     calls.push('briefing');
+     return 'Example branch briefing';
+    }
+    const [, path] = request;
+    calls.push(path);
+    const source = /"id":"([a-f0-9]{64})","label":"Local attached content/.exec(input);
+    assert.ok(source);
+    assert.match(input, /Example requirement/);
+    if (!reopened && path === paths[1]) {
+     return new Promise((_, reject) => {
+      if (signal.aborted) reject(new Error('Cancelled for restart'));
+      else signal.addEventListener('abort', () => reject(new Error('Cancelled for restart')), {once: true});
+     });
+    }
+    const claim = {t: 'Implements the example requirement.', l: [1], s: [source[1]]};
+    return JSON.stringify({role: 'Model', what: claim, why: claim, flow: [claim], risks: []});
+   }
+  };
+  const openNative = (service: ContextService) => createNativeGenerationService({
+   userData: base, binding, getBinding: () => binding, local: async () => service, adapter,
+   async sources() {
+    const found = await service.discover({requestId: 'evidence-discovery'});
+    assert.ok(found.ok);
+    const evidence = await service.generationEvidence({scope: found.scope, requestId: 'generation-evidence'});
+    assert.ok(evidence.ok, !evidence.ok ? evidence.message : '');
+    return evidence.value.sources;
+   },
+   background: async () => ''
+  });
+  local = await createContextService(localOptions);
+  const initial = await local.discover({requestId: 'initial'});
+  assert.ok(initial.ok);
+  const picked = await local.chooseReference({scope: initial.scope, requestId: 'pick', kind: 'file'});
+  assert.ok(picked.ok && picked.value);
+  native = await openNative(local);
+  const scope = initial.scope;
+  const plan = await native.prepare({scope, provider: 'codex', purpose: 'briefing', allSources: true, sourceIds: [], includeBackground: true});
+  const preview = await native.generate({scope, planId: plan.id, requestId: 'brief', consent: true});
+  await native.accept({scope, previewId: preview.id});
+  let state = await native.load({scope});
+  for (let attempt = 0; state.background?.done !== 1 && attempt < 100; attempt++) {
+   await new Promise(resolve => setTimeout(resolve, 20));
+   state = await native.load({scope});
+  }
+  assert.equal(state.background?.done, 1);
+  const saved = state.accepted?.content.files[0];
+  assert.equal(saved?.path, paths[0]);
+  assert.deepEqual(saved?.what.evidence, [{path: paths[0], line: 1}, {sourceId: plan.sourceIds[0]}]);
+  await native.dispose();
+  await local.dispose();
+
+  const grantPath = join(base, 'context-local', `grants-${hash(repo)}.json`);
+  const [grant]: Grant[] = JSON.parse(await readFile(grantPath, 'utf8'));
+  await writeFile(grantPath, JSON.stringify([{...grant, dev: grant.dev + 1}]));
+  reopened = true;
+  calls.length = 0;
+  local = await createContextService(localOptions);
+  const next = await local.discover({requestId: 'reopened'});
+  assert.ok(next.ok);
+  assert.notDeepEqual(next.scope, scope);
+  assert.equal(next.value.sources.find(source => source.id === picked.value!.referenceId)?.state, 'readable');
+  const [repaired]: Grant[] = JSON.parse(await readFile(grantPath, 'utf8'));
+  assert.deepEqual(repaired, {...grant, dev: (await lstat(prPath)).dev});
+
+  native = await openNative(local);
+  state = await native.load({scope: next.scope});
+  for (let attempt = 0; state.background?.done !== 2 && attempt < 100; attempt++) {
+   await new Promise(resolve => setTimeout(resolve, 20));
+   state = await native.load({scope: next.scope});
+  }
+  assert.equal(state.background?.done, 2);
+  assert.equal(state.accepted?.id, preview.id);
+  assert.deepEqual(state.accepted?.content.files[0], saved);
+  assert.deepEqual(state.accepted?.content.files[1].what.evidence, [{path: paths[1], line: 1}]);
+  assert.match(state.accepted?.content.files[1].what.uncertainty ?? '', /source citations are unavailable/);
+  assert.deepEqual(calls, [paths[1]]);
+ } finally {
+  await native?.dispose();
+  await local?.dispose();
+  await rm(base, {recursive: true, force: true});
+ }
 });
