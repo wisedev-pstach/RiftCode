@@ -4,7 +4,7 @@ import * as fs from 'node:fs/promises';
 import * as sync from 'node:fs';
 import path from 'node:path';
 import { createContextService } from '../src/main/context/service';
-import { readText, ContextFault, walk, relativePath } from '../src/main/context/io';
+import { LIMITS, readText, ContextFault, walk, relativePath } from '../src/main/context/io';
 import { fixture } from './context-fixture.test';
 test('root replacement before descriptor reading rejects even when replacement text is identical', async () => {
     const f = await fixture();
@@ -54,10 +54,10 @@ test('candidate and depth budgets stop scans with explicit partial evidence', as
         await fs.mkdir(path.join(f.root, 'many'));
         await Promise.all(Array.from({ length: 12 }, (_, i) => fs.writeFile(path.join(f.root, 'many', `${i}.ts`), '')));
         // Model a shared request budget already consumed by earlier authorized roots.
-        const budget = { candidates: 4990, bytes: 0 };
+        const budget = { candidates: LIMITS.candidates - 10, bytes: 0 };
         const scan = await walk(f.root, () => { }, budget);
         assert(scan.limited);
-        assert(budget.candidates <= 5000);
+        assert(budget.candidates <= LIMITS.candidates);
         assert(scan.files.length < 12);
         let nested = f.root;
         for (let i = 0; i < 22; i++) {
