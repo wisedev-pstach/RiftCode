@@ -1,5 +1,5 @@
 import {posix,win32} from 'node:path';
-import type {FactoryExecutable, FactoryProvider, FactoryProviderCapability, FactoryProviderPlan, FactoryProviderPlanInput, FactoryProviderCapture, FactoryProviderOutput, FactoryProviderEvent} from '../../shared/factory-provider';
+import type {FactoryExecutable, FactoryProvider, FactoryProviderCapability, FactoryProviderPlan, FactoryProviderPlanInput, FactoryProviderCapture, FactoryProviderOutput, FactoryProviderEvent, FactoryProviderIntent} from '../../shared/factory-provider';
 import {factoryPlanningConsents} from '../../shared/factory-provider';
 
 export function factoryProviderCapability(provider:FactoryProvider):FactoryProviderCapability {
@@ -76,12 +76,12 @@ export function planFactoryProvider(input:FactoryProviderPlanInput):FactoryProvi
 type JsonRecord=Record<string,unknown>;
 function record(value:unknown):JsonRecord {return value!==null&&typeof value==='object'&&!Array.isArray(value)?value as JsonRecord:{};}
 function populated(value:unknown):boolean {return value!==undefined&&value!==null&&value!==false&&value!==''&&!(Array.isArray(value)&&value.length===0);}
-const BLOCKED_DIAGNOSTIC=/permission[_ -]?(denied|denial|request|required)|approval[_ -]?(required|denied|request)|not authorized|requires? (?:user )?(?:approval|permission)|command (?:was )?declined|deferred|blocked_reason/i;
+const BLOCKED_DIAGNOSTIC=/permission[_ -]?(denied|denial|request|required)|approval[_ -]?(required|denied|request)|not authorized|operation not permitted|requires? (?:user )?(?:approval|permission)|command (?:was )?declined|deferred|blocked_reason/i;
 const AUTH_TRUST_DIAGNOSTIC=/\b(?:(?:authentication|login|log[ -]?in)[_ -]+required|(?:workspace|folder|directory) (?:is )?(?:not trusted|untrusted)|untrusted (?:workspace|folder|directory)|trust this (?:workspace|folder|directory))\b/i;
 const diagnosticText=(text:string):string=>text.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g,'');
 const ERROR_DIAGNOSTIC=/\b(?:authentication failed|not logged in|unauthorized|invalid api key|billing error|fatal error|error)\b/i;
 /** Parse a bounded, closed capture. Provider output is untrusted; never a test receipt. */
-export function parseFactoryProviderOutput(provider:FactoryProvider,capture:FactoryProviderCapture):FactoryProviderOutput {
+export function parseFactoryProviderOutput(provider:FactoryProvider,capture:FactoryProviderCapture,intent:FactoryProviderIntent='implementation'):FactoryProviderOutput {
   factoryProviderCapability(provider);
   const events:FactoryProviderEvent[]=[];
   let sessionId:string|undefined,text='',terminal=false,blocked=false,failed=false,malformed=false;
@@ -141,7 +141,12 @@ export function parseFactoryProviderOutput(provider:FactoryProvider,capture:Fact
       if(type.startsWith('item.')){
         kind=item.type==='agent_message'?'message':'tool';
         if(item.type==='agent_message'&&type==='item.completed'&&typeof item.text==='string'&&item.text.trim()){text=item.text;messageSeen=true;}
-        if(['failed','declined','denied','blocked'].includes(String(item.status))||item.type==='command_execution'&&typeof item.exit_code==='number'&&item.exit_code!==0){blocked=true;kind='blocked';}
+        const commandFailed=item.type==='command_execution'&&typeof item.exit_code==='number'&&item.exit_code!==0;
+        // A read-only probe can miss and the planner can continue to a valid terminal result.
+        const planningCommandExit=intent==='planning'&&type==='item.completed'&&commandFailed&&['completed','failed'].includes(String(item.status));
+        if(['declined','denied','blocked','deferred'].includes(String(item.status))||
+          populated(item.permission_denials)||populated(item.blocked_reason)||populated(item.deferred_reason)||
+          !planningCommandExit&&(item.status==='failed'||commandFailed)){blocked=true;kind='blocked';}
         if(populated(item.error)){failed=true;kind='error';}
       }
       if(type==='turn.completed'){terminal=turnStarted&&messageSeen&&!!sessionId;kind='terminal';turnStarted=false;}

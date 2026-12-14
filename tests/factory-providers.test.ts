@@ -43,6 +43,16 @@ test('synthetic Codex failed or declined command blocks even after a zero-exit c
     assert.equal(parseFactoryProviderOutput('codex',{stdout:jsonl(...codexStart,{type:'item.completed',item:{type:'command_execution',status,exit_code:1}},...codexEnd),exitCode:0}).status,'blocked');
   }
 });
+test('Codex read-only planning can recover from a search with no matches',()=>{
+  const search={id:'search',type:'command_execution',command:'rg --files -g "*.csproj"',status:'failed',exit_code:1,aggregated_output:''};
+  const capture=(item:object,end=codexEnd)=>({stdout:jsonl(...codexStart,{type:'item.completed',item},...end),exitCode:0});
+  assert.equal(parseFactoryProviderOutput('codex',capture(search),'planning').status,'candidate');
+  assert.equal(parseFactoryProviderOutput('codex',capture(search,[]),'planning').status,'blocked');
+  assert.equal(parseFactoryProviderOutput('codex',capture({...search,status:'declined'}),'planning').status,'blocked');
+  assert.equal(parseFactoryProviderOutput('codex',capture({...search,aggregated_output:'Operation not permitted'}),'planning').status,'blocked');
+  assert.equal(parseFactoryProviderOutput('codex',capture({...search,permission_denials:[{tool:'command'}]}),'planning').status,'blocked');
+  assert.equal(parseFactoryProviderOutput('codex',capture({...search,error:{message:'tool transport failed'}}),'planning').status,'failed');
+});
 
 
 const verification:FactoryCapabilityVerification={version:'0.130.0',source:'synthetic fixture; NOT real provider acceptance',features:['codex-exec-json-stdin','codex-workspace-write','codex-approval-on-request','codex-output-schema-file']};

@@ -25,11 +25,15 @@ test('existing repository starts with feature context and generates an editable 
     calls.push(input.keepTasks?'complete':'plan');w.guidedFactory.generation=input;
     if(!input.keepTasks){
      w.guidedFactory.progress={stage:'checking-provider',lastOutputAt:null};
-     await new Promise<void>(resolve=>{w.guidedFactory.finish=resolve;});
+     const blocked=await new Promise<boolean>(resolve=>{w.guidedFactory.finish=resolve;});
+     if(blocked){
+      state={...state,runState:'blocked',message:'Open the backend repository to plan this feature.'};
+      return copy();
+     }
     }
     const makeTask=(id:string,title:string)=>({id,title,description:'Implement '+title,acceptanceCriteria:['The focused check passes'],dependencies:[],pathScope:['src/'],testCommandIds:['check']});
     const tasks=input.keepTasks?state.draft.tasks.map((task:any)=>({...makeTask(task.id,task.title),comment:task.comment})): [makeTask('csv','Add CSV export'),makeTask('docs','Update help text')];
-    state={...state,draftRevision:state.draftRevision+1,draft:{...state.draft,title:'Report export',architecture:'Extend the existing report.',tasks,
+    state={...state,runState:'idle',message:'',draftRevision:state.draftRevision+1,draft:{...state.draft,title:'Report export',architecture:'Extend the existing report.',tasks,
      commands:[{commandId:'check',executable:'/usr/bin/node',args:['--test','test/export.test.js'],cwdRelative:'.',timeoutMs:1000,stdoutBytes:4096,stderrBytes:4096,environmentKeys:[]}]}};
     return copy();
    },
@@ -57,13 +61,27 @@ test('existing repository starts with feature context and generates an editable 
  await page.getByRole('button',{name:'Add folder',exact:true}).click();
  await expect(page.getByText('Project specs',{exact:true})).toBeVisible();
  await page.getByRole('button',{name:'Generate plan',exact:true}).click();
- const progress=page.getByRole('region',{name:'Planning progress'});
+ const progress=page.getByRole('dialog',{name:'Generating plan'});
+ await expect(progress).toBeVisible();
+ expect(await progress.evaluate(dialog=>dialog.matches(':modal'))).toBe(true);
  await expect(progress.getByRole('status')).toHaveText('Checking the planning provider');
  await expect(progress.getByText(/Elapsed \d+:\d+/)).toBeVisible();
  await page.evaluate(()=>{(window as any).guidedFactory.progress={stage:'drafting',lastOutputAt:null};});
  await expect(progress.getByText('Waiting for Codex to respond')).toBeVisible();
  await page.evaluate(()=>{(window as any).guidedFactory.progress.lastOutputAt=Date.now();});
  await expect(progress.getByText('Codex is working · last activity just now')).toBeVisible();
+ await page.keyboard.press('Escape');
+ await expect(progress).toHaveCount(0);
+ await page.getByRole('button',{name:'View progress'}).click();
+ await expect(progress).toBeVisible();
+ await page.evaluate(()=>(window as any).guidedFactory.finish(true));
+ const blocker=page.getByRole('dialog',{name:'Plan needs attention'});
+ await expect(blocker.getByRole('alert')).toHaveText('Open the backend repository to plan this feature.');
+ await blocker.getByRole('button',{name:'Close',exact:true}).click();
+ await expect(page.getByRole('alert')).toHaveText('Open the backend repository to plan this feature.');
+ await expect(page.getByRole('textbox',{name:'Feature context',exact:true})).toHaveValue('Add an export action to the existing report.');
+ await page.getByRole('button',{name:'Generate plan',exact:true}).click();
+ await expect(progress.getByRole('status')).toHaveText('Checking the planning provider');
  await page.evaluate(()=>(window as any).guidedFactory.finish());
  await expect(page.getByRole('heading',{name:'Implementation plan',exact:true})).toBeVisible();
  await expect(progress).toHaveCount(0);
@@ -85,7 +103,7 @@ test('existing repository starts with feature context and generates an editable 
  await page.getByRole('checkbox',{name:/I approve Codex editing/}).check();
  await page.getByRole('button',{name:'Approve plan',exact:true}).click();
  await expect(page.getByRole('button',{name:'Start run',exact:true})).toBeEnabled();
- expect(await page.evaluate(()=>(window as any).guidedFactory.calls)).toEqual(['save','plan','save','complete','approve']);
+ expect(await page.evaluate(()=>(window as any).guidedFactory.calls)).toEqual(['save','plan','plan','save','complete','approve']);
  const plan=await page.evaluate(()=>(window as any).guidedFactory.read().draft);
  expect(plan.tasks.map((task:any)=>task.title)).toEqual(['Add CSV export','Cover CSV escaping']);
  expect(plan.tasks[0].comment).toBe('Preserve the report filters.');

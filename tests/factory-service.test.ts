@@ -35,6 +35,12 @@ test('guided feature plan proposes checks, preserves edited tasks, and executes 
   let result;
   if(c.taskSpec.stage==='implementation-plan'){
    if(argv[argv.indexOf('--permission-mode')+1]!=='plan'||!c.taskSpec.goal.includes('existing repository')||!c.taskSpec.installedVerificationTools.includes('node'))process.exit(3);
+   if(c.taskSpec.instruction==='Wrong repository' || c.taskSpec.instruction==='Empty plan'){
+    const reason='Open the backend repository that contains the report service.';
+    result=c.taskSpec.instruction==='Wrong repository'?{blockedReason:reason}:{title:'Export',architecture:reason,diagram:'',tasks:[],commands:[]};
+    console.log(JSON.stringify({type:'result',subtype:'success',is_error:false,session_id:'guided-fixture',result:JSON.stringify(result)}));
+    return;
+   }
    const ids=c.taskSpec.preservedTaskIds.length?c.taskSpec.preservedTaskIds:['export','tests'];
    result={title:'Export the report',architecture:'Keep the existing report pipeline.',diagram:'',
     tasks:ids.map((id,index)=>({id,title:'Task '+id,description:'Implement '+id,acceptanceCriteria:['The check verifies output'],dependencies:index?[ids[index-1]]:[],pathScope:['work.txt'],testCommandIds:['check']})),
@@ -52,6 +58,13 @@ test('guided feature plan proposes checks, preserves edited tasks, and executes 
  try{
   const brief=await service.saveDraft({title:'',requirements:'Add an export action to the existing report.',architecture:'',diagram:'',tasks:[],commands:[]});
   const request={stage:'implementation-plan' as const,kind:'feature' as const,instruction:'Plan the feature.',provider:'claude' as const,consents:[...consent]};
+  for(const instruction of ['Wrong repository','Empty plan']){
+   const blocked=await service.generate({...request,instruction,keepTasks:false,draftRevision:brief.draftRevision});
+   assert.equal(blocked.runState,'blocked');
+   assert.equal(blocked.message,'Open the backend repository that contains the report service.');
+   assert.equal(blocked.draftRevision,brief.draftRevision);
+   assert.deepEqual(blocked.draft,brief.draft);
+  }
   const plan=await service.generate({...request,keepTasks:false,draftRevision:brief.draftRevision});
   assert.equal(plan.runState,'idle',plan.message);
   assert.equal(plan.draft.title,'Export the report');

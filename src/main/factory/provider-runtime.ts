@@ -84,7 +84,7 @@ export function createProviderRuntime(options:ProviderRuntimeOptions){
     return {status:'blocked',reason:`Planning timed out after ${duration}. Try a shorter brief or fewer sources, then generate the plan again.`,text:'',events:[]};
    }
    if(receipt.reason!=='success')return {status:receipt.reason==='nonzero'?'failed':'blocked',reason:`Provider process ${receipt.reason}; no verified completion.`,text:'',events:[]};
-   return parseFactoryProviderOutput(resolved.provider,{stdout:receipt.stdout,stderr:receipt.stderr,exitCode:receipt.exitCode,truncated:false,cancelled:signal.aborted});
+   return parseFactoryProviderOutput(resolved.provider,{stdout:receipt.stdout,stderr:receipt.stderr,exitCode:receipt.exitCode,truncated:false,cancelled:signal.aborted},intent);
   },
   cleanupFailure(){return cleanupFailure;},
   stop(){for(const runner of active)runner.stop();},

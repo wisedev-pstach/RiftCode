@@ -223,7 +223,7 @@ async function createPlanService(options:FactoryServiceOptions,checkParent:()=>P
      ?await readImplementationPlan(value,s.draft,generation,tools,root,options.environment)
      :validateDraft({...s.draft,...exact(value,keys)});
     if(s.draftRevision>=1000000)throw new Error('Draft revision limit exceeded.');if(!current())throw new Error('Planning generation obsolete.');await gitCheck();planning.progress={stage:'saving',lastOutputAt:null};s.draft=draft;s.draftRevision++;s.runState='idle';s.message='Implementation draft saved. Review the tasks and verification checks before approving it.';await session.save();return view();
-   }catch(error){if(alive()){s.runState='blocked';s.message=(cleanupFailure()??gitFailure??String(error)).slice(0,2048);await session.save();return view();}throw error;}
+   }catch(error){if(alive()){s.runState='blocked';s.message=(cleanupFailure()??gitFailure??(error instanceof Error?error.message:String(error))).slice(0,2048);await session.save();return view();}throw error;}
    finally{controller=null;}
   });},
   approve:(input:FactoryApprovalInput)=>{const approval=validateApproval(input);return serial(async()=>{idle();await check();if(s.approval)throw new Error('Approved plan cannot be overwritten; new plan storage/index integration required.');if(approval.draftRevision!==s.draftRevision)throw new Error('Draft revision changed; approval rejected.');const draft=validateDraft(s.draft);if(!draft.tasks.length||!draft.title||!draft.requirements||draft.tasks.some(t=>!t.acceptanceCriteria.length))throw new Error('Approval requires title, requirements, tasks and acceptance criteria.');

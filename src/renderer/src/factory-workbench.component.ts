@@ -1,4 +1,5 @@
-import {ChangeDetectionStrategy, Component, EventEmitter, Input, OnDestroy, Output, signal} from '@angular/core';
+import {NgTemplateOutlet} from '@angular/common';
+import {ChangeDetectionStrategy, Component, ElementRef, EventEmitter, Input, OnDestroy, Output, ViewChild, signal} from '@angular/core';
 import {MAX_FACTORY_CONTEXT_SOURCES,validFactoryContextLink,type FactoryApi,type FactoryDraftInput,type FactoryWorkspaceView,type FactoryReviewView,type FactoryArtifactView,type FactoryProjectKind,type FactoryTaskInput,type FactoryPlanningProgress,type FactoryPlanningStage,type FactoryContextSource} from '../../shared/factory-api';
 import {factoryPlanningConsents,type FactoryProvider,type FactoryProviderConsent} from '../../shared/factory-provider';
 import {FactoryDocuments} from './factory-documents.component';
@@ -14,7 +15,7 @@ const planningStages:Record<FactoryPlanningStage,string>={
  'validating':'Validating the plan',
  'saving':'Saving the plan'
 };
-@Component({selector:'rift-factory-workbench',standalone:true,imports:[FactoryDocuments],changeDetection:ChangeDetectionStrategy.OnPush,templateUrl:'./factory-workbench.component.html',styles:[`
+@Component({selector:'rift-factory-workbench',standalone:true,imports:[FactoryDocuments,NgTemplateOutlet],changeDetection:ChangeDetectionStrategy.OnPush,templateUrl:'./factory-workbench.component.html',styles:[`
 :host{display:flex;flex-direction:column;height:100%;min-height:0;min-width:0;color:var(--fw-text,#e1e6ed);background:var(--fw-bg,#0b0d10);font:13px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;--fw-bg:#0b0d10;--fw-surface:#13171c;--fw-hover:#20262d;--fw-line:#303842;--fw-text:#e1e6ed;--fw-muted:#a0acb8;--fw-accent:#c8ff63;--fw-ink:#18210d;--fw-add:#a0e4b8;--fw-del:#f2aaa2}
 :host-context([data-theme=light]),:host-context(.light){color-scheme:light;--fw-bg:#fafbfc;--fw-surface:#fff;--fw-hover:#edf1f4;--fw-line:#cbd3dc;--fw-text:#25313e;--fw-muted:#586675;--fw-accent:#476a1c;--fw-ink:#fff;--fw-add:#236240;--fw-del:#9b342b}
 *{box-sizing:border-box}button,input,textarea,select{font:inherit;color:inherit}button{border:1px solid var(--fw-line);background:var(--fw-surface);border-radius:5px;min-height:32px;padding:4px 11px;cursor:pointer}button:hover:not(:disabled),button.selected{background:var(--fw-hover)}button:disabled{opacity:.55;cursor:not-allowed}button.primary{background:var(--fw-accent);color:var(--fw-ink);font-weight:600}button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible,summary:focus-visible{outline:2px solid var(--fw-accent);outline-offset:2px}header,nav,footer{display:flex;align-items:center;gap:10px;padding:12px 20px;flex-shrink:0;border-bottom:1px solid var(--fw-line)}header{background:var(--fw-surface)}header strong{letter-spacing:.06em}nav{padding:8px 20px;gap:6px}nav button{border-color:transparent}footer{border-top:1px solid var(--fw-line);border-bottom:0;min-height:60px;flex-wrap:wrap;background:var(--fw-surface)}.grow{flex:1;min-width:0}.muted,small{color:var(--fw-muted)}small{font-size:12px}.body{display:grid;grid-template-columns:minmax(0,1fr) 260px;min-height:0;flex:1;overflow:hidden}.scroll{min-height:0;overflow:auto;padding:24px;min-width:0}aside{border-left:1px solid var(--fw-line);background:var(--fw-surface);padding:18px;overflow:auto;min-width:0}h1{font-size:20px;font-weight:550;letter-spacing:-.4px;margin:0 0 5px}h2{font-size:15px;font-weight:600;margin:0 0 8px}h3{font-size:13px;margin:12px 0 6px}p{margin:0 0 16px}label{display:flex;flex-direction:column;gap:5px;margin:14px 0}input:not([type=checkbox]),textarea,select{width:100%;background:var(--fw-bg);border:1px solid var(--fw-line);border-radius:4px;padding:8px;min-width:0}textarea{resize:vertical;min-height:90px;line-height:1.6}.large{min-height:260px}input[type=checkbox]{accent-color:var(--fw-accent)}.check{flex-direction:row;align-items:flex-start;gap:9px}.check input{margin-top:4px}.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.row>*{min-width:0}.columns{display:grid;grid-template-columns:1fr 1fr;gap:12px}details{border:1px solid var(--fw-line);border-radius:5px;margin:10px 0;padding:10px 12px}summary{cursor:pointer;font-weight:550}.error{padding:10px 20px;background:var(--fw-hover);color:var(--fw-del);border-bottom:1px solid var(--fw-line);white-space:pre-wrap;max-height:110px;overflow:auto}.pill{display:inline-block;border:1px solid var(--fw-line);padding:2px 7px;border-radius:4px;font-size:11px}.artifact{display:block;text-align:left;width:100%;margin:8px 0;overflow-wrap:anywhere;white-space:normal}.artifact small{display:block}pre,code,.mono{font:12px/1.7 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}pre{white-space:pre-wrap;overflow-wrap:anywhere;padding:12px;background:var(--fw-bg);border:1px solid var(--fw-line);border-radius:4px;margin:10px 0;max-height:460px;overflow:auto}.patch{white-space:pre;overflow-wrap:normal}.patch span{display:block}.addition{color:var(--fw-add)}.deletion{color:var(--fw-del)}.hunk{color:var(--fw-muted)}.queue{display:grid;grid-template-columns:220px minmax(0,1fr);gap:20px}.queue-list{min-width:0}.review-head{overflow-wrap:anywhere}.tabs{display:flex;gap:6px;flex-wrap:wrap;margin:12px 0}.diagram{width:100%;max-height:420px;border:1px solid var(--fw-line);background:var(--fw-surface)}.diagram rect{fill:var(--fw-hover);stroke:var(--fw-line)}.diagram text{fill:var(--fw-text);font:13px sans-serif}.diagram line{stroke:var(--fw-muted);stroke-width:2}.status-row{display:grid;grid-template-columns:1fr auto;gap:8px;border-bottom:1px solid var(--fw-line);padding:12px 0}.feedback{min-height:64px} .path{overflow-wrap:anywhere}.source-label{font-size:11px;letter-spacing:.03em;text-transform:uppercase;color:var(--fw-muted)}
@@ -34,7 +35,7 @@ nav button.advanced-toggle{border-color:var(--fw-line)}
 .brief label{margin:0 0 18px;font-weight:600}
 .brief label small{font-weight:400}
 .brief input,.brief textarea,.brief select{font-weight:400}
-.brief textarea{min-height:180px}
+.brief textarea{min-height:120px}
 .planning-actions{display:flex;align-items:flex-end;justify-content:space-between;gap:12px;flex-wrap:wrap}
 .planning-actions label{margin:0;min-width:170px}
 .planning-actions button{min-height:37px}
@@ -48,11 +49,15 @@ nav button.advanced-toggle{border-color:var(--fw-line)}
 .source-list{padding:0;margin:6px 0 9px;list-style:none}
 .source-list li{border-bottom:1px solid var(--fw-line);padding:6px 0}
 .source-list li>span{flex:1;min-width:0;overflow-wrap:anywhere}
-.planning-progress{position:relative;flex-shrink:0;padding:11px 20px 14px;background:var(--fw-surface);border-bottom:1px solid var(--fw-line);overflow:hidden}
-.planning-progress .row{justify-content:space-between}
-.planning-progress small{font-variant-numeric:tabular-nums}
-.planning-progress progress{position:absolute;bottom:0;left:0;width:100%;height:3px;border:0;accent-color:var(--fw-accent)}
-@media(prefers-reduced-motion:reduce){.planning-progress progress{display:none}}
+.planning-dialog{width:min(440px,calc(100% - 32px));max-height:calc(100% - 32px);padding:24px;color:var(--fw-text);background:var(--fw-surface);border:1px solid var(--fw-line);border-radius:12px;box-shadow:0 12px 48px #0005}
+.planning-dialog::backdrop{background:#090c12a0}
+.planning-dialog h2{margin:0 0 16px;font-size:19px}
+.planning-dialog .row{justify-content:space-between}
+.planning-dialog small{font-variant-numeric:tabular-nums}
+.planning-dialog progress{display:block;width:100%;height:6px;margin:12px 0 8px;accent-color:var(--fw-accent)}
+.planning-dialog .dialog-actions{display:flex;justify-content:flex-end;margin-top:20px}
+.planning-message{color:var(--fw-del);overflow-wrap:anywhere;white-space:pre-wrap;margin:10px 0}
+@media(prefers-reduced-motion:reduce){.planning-dialog progress{display:none}}
 .plan-title{font-size:15px;margin-top:3px}
 .approach p,.task-description{white-space:pre-wrap;overflow-wrap:anywhere;margin:0;color:var(--fw-muted)}
 .task-heading{margin-top:24px}
@@ -97,16 +102,20 @@ export class FactoryWorkbench implements OnDestroy {
  readonly planningSince=signal<number|null>(null);
  readonly planningClock=signal(0);
  readonly planningStages=planningStages;
+ readonly planningError=signal('');
+ readonly planningStep=signal('');
+ readonly planningDialogOpen=signal(false);
+ @ViewChild('planningDialog',{static:true}) private planningDialog?:ElementRef<HTMLDialogElement>;
  private planningTimer:ReturnType<typeof setTimeout>|null=null;
- private reset():void{this.context++;this.request++;this.reviewRequest++;this.artifactRequest++;this.cancelPoll();this.stopPlanningProgress();this.state.set(null);this.draft.set(emptyDraft());this.dirty.set(false);this.error.set('');this.pending.set('');this.step.set('requirements');this.advanced.set(false);this.newTaskTitle.set('');this.contextLink.set('');this.contextLinkError.set('');this.clearConsent();this.clearEvidence();this.argumentTexts.set({});this.invalidArguments.set([]);void this.refresh();}
+ private reset():void{this.context++;this.request++;this.reviewRequest++;this.artifactRequest++;this.cancelPoll();this.resetPlanning();this.state.set(null);this.draft.set(emptyDraft());this.dirty.set(false);this.error.set('');this.pending.set('');this.step.set('requirements');this.advanced.set(false);this.newTaskTitle.set('');this.contextLink.set('');this.contextLinkError.set('');this.clearConsent();this.clearEvidence();this.argumentTexts.set({});this.invalidArguments.set([]);void this.refresh();}
  private cancelPoll():void{if(this.timer)clearTimeout(this.timer);this.timer=null;}
- ngOnDestroy():void{this.destroyed=true;this.context++;this.cancelPoll();this.stopPlanningProgress();}
+ ngOnDestroy():void{this.destroyed=true;this.context++;this.cancelPoll();this.resetPlanning();}
  private valid(context:number):boolean{return !this.destroyed&&context===this.context;}
  private clearEvidence():void{this.reviewRequest++;this.artifactRequest++;this.selectedReview.set(null);this.selectedId.set('');this.file.set(null);this.artifact.set(null);this.reviewLoading.set(false);this.artifactLoading.set(false);this.comment.set('');}
  readonly argumentTexts=signal<Record<number,string>>({});readonly invalidArguments=signal<number[]>([]);
  private apply(value:FactoryWorkspaceView,replaceDraft=false):void{
   if(this.rootValue&&value.repositoryRoot!==this.rootValue){this.error.set('Repository context changed. Reopen Creation for the current repository.');return;}
-  const previous=this.state();if(previous&&(previous.workspaceId!==value.workspaceId||previous.repositoryRoot!==value.repositoryRoot)){this.context++;this.loading.set(false);this.pending.set('');this.stopPlanningProgress();this.contextLink.set('');this.contextLinkError.set('');this.clearEvidence();this.clearConsent();this.dirty.set(false);replaceDraft=true;}
+  const previous=this.state();if(previous&&(previous.workspaceId!==value.workspaceId||previous.repositoryRoot!==value.repositoryRoot)){this.context++;this.loading.set(false);this.pending.set('');this.resetPlanning();this.contextLink.set('');this.contextLinkError.set('');this.clearEvidence();this.clearConsent();this.dirty.set(false);replaceDraft=true;}
   if(!previous){
    this.provider.set(value.approval?.provider??(value.providers.some(p=>p.provider==='codex'&&p.available)?'codex':value.providers.some(p=>p.provider==='claude'&&p.available)?'claude':'codex'));
    if(['running','stopping'].includes(value.runState))this.step.set('run');
@@ -217,6 +226,22 @@ export class FactoryWorkbench implements OnDestroy {
   const seconds=Math.floor((this.planningClock()-timestamp)/1000);
   return seconds<5?'just now':`${seconds}s ago`;
  }
+ showPlanningDialog():void{
+  const dialog=this.planningDialog?.nativeElement;
+  if(dialog&&!dialog.open)dialog.showModal();
+  this.syncPlanningDialog();
+ }
+ hidePlanningDialog():void{
+  this.planningDialog?.nativeElement.close();
+  this.syncPlanningDialog();
+ }
+ syncPlanningDialog():void{this.planningDialogOpen.set(!!this.planningDialog?.nativeElement.open);}
+ private resetPlanning():void{
+  this.hidePlanningDialog();
+  this.stopPlanningProgress();
+  this.planningError.set('');
+  this.planningStep.set('');
+ }
  private stopPlanningProgress():void{
   if(this.planningTimer)clearTimeout(this.planningTimer);
   this.planningTimer=null;this.planningSince.set(null);this.planningProgress.set(null);
@@ -227,7 +252,10 @@ export class FactoryWorkbench implements OnDestroy {
   let active=true;
   const started=Date.now();
   const current=()=>active&&this.valid(context);
+  this.planningStep.set(this.step());
+  this.planningError.set('');
   this.planningSince.set(started);this.planningClock.set(started);
+  this.showPlanningDialog();
   const tick=async()=>{
    if(!current())return;
    this.planningClock.set(Date.now());
@@ -238,8 +266,22 @@ export class FactoryWorkbench implements OnDestroy {
    if(current())this.planningTimer=setTimeout(()=>void tick(),500);
   };
   this.planningTimer=setTimeout(()=>void tick(),250);
-  try{await this.action(name,operation,true);}
-  finally{active=false;if(this.valid(context))this.stopPlanningProgress();}
+  try{
+   await this.action(name,async(api,isCurrent)=>{
+    const result=await operation(api,isCurrent);
+    if(isCurrent()&&result.runState==='blocked')this.error.set(result.message);
+    return result;
+   },true);
+  }finally{
+   active=false;
+   if(this.valid(context)){
+    const error=this.error();
+    this.planningError.set(error);
+    if(error)this.error.set('');
+    else this.hidePlanningDialog();
+    this.stopPlanningProgress();
+   }
+  }
  }
  canGeneratePlan():boolean{
   return !!this.state()&&!this.pending()&&!this.running()&&!this.invalidArguments().length
@@ -261,10 +303,7 @@ export class FactoryWorkbench implements OnDestroy {
    const result=await api.generate({stage:'implementation-plan',kind,keepTasks,draftRevision:saved.draftRevision,provider,
     instruction:keepTasks?'Complete the edited tasks and their verification. Use the per-task comments to clarify the work.':'Draft an implementation plan from the provided context.',
     consents:factoryPlanningConsents(provider)});
-   if(current()){
-    if(result.runState==='blocked')this.error.set(result.message);
-    else this.step.set('plan');
-   }
+   if(current()&&result.runState!=='blocked')this.step.set('plan');
    return result;
   });
  }

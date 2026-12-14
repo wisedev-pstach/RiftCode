@@ -47,7 +47,7 @@ export function implementationPlanSpec(request:PlanRequest, tools:Map<string,str
     taskLimit:request.keepTasks?'Keep the user-edited task IDs, titles and order exactly. Complete the descriptions, acceptance criteria, paths, dependencies and verification for every task.':'Return one to five implementation tasks. Prefer two to four, and combine related work.',
     preservedTaskIds:request.keepTasks?draft.tasks.map(task=>task.id):[],
     installedVerificationTools:[...tools.keys()],
-    outputContract:'Return one JSON object with title, architecture (the concise implementation approach), diagram (Mermaid text or an empty string), tasks, and commands. Each task has id, title, description (specific implementation steps), acceptanceCriteria, dependencies, pathScope, and testCommandIds. Each command has commandId, tool, args, and cwdRelative. args is an array of literal arguments. Dependencies must precede their tasks. Do not return comments, permissions, approval or verification results.',
+    outputContract:'Return one JSON object with title, architecture (the concise implementation approach), diagram (Mermaid text or an empty string), tasks, and commands. Each task has id, title, description (specific implementation steps), acceptanceCriteria, dependencies, pathScope, and testCommandIds. Each command has commandId, tool, args, and cwdRelative. args is an array of literal arguments. Dependencies must precede their tasks. Do not return comments, permissions, approval or verification results. If the requested code lives in a different repository or essential context is missing, return only {"blockedReason":"Describe the concrete blocker and how the user can resolve it in at most 400 characters"} instead of inventing tasks.',
     verification:'Propose relevant build, test, or lint commands using only an installed tool name above. Use repository-relative existing working directories or ".". Link each task to its checks using testCommandIds, and reuse a check when relevant. Do not run these commands or propose installs, shell commands, deployment or other side effects. If no meaningful check is available, leave that task’s testCommandIds empty and explain the gap in the approach. Use concrete repo-relative paths or directory prefixes ending in "/".'
   };
 }
@@ -55,7 +55,15 @@ export function implementationPlanSpec(request:PlanRequest, tools:Map<string,str
 export async function readImplementationPlan(
   output:unknown,draft:FactoryDraftInput,request:PlanRequest,tools:Map<string,string>,root:string,environment:Readonly<Record<string,string>>
 ):Promise<FactoryDraftInput> {
+  if(output&&typeof output==='object'&&Object.hasOwn(output,'blockedReason')){
+    const reason=text(exact(output,['blockedReason']).blockedReason,2048,1).trim();
+    if(reason)throw new Error(reason);
+  }
   const result = exact(output,['title','architecture','diagram','tasks','commands']);
+  if(Array.isArray(result.tasks)&&!result.tasks.length&&Array.isArray(result.commands)&&!result.commands.length){
+    const explanation=text(result.architecture,65536).trim().split(/\r?\n/,1)[0].slice(0,600);
+    if(explanation)throw new Error(explanation);
+  }
   if (!Array.isArray(result.tasks)||!result.tasks.length||result.tasks.length>(request.keepTasks?draft.tasks.length:5)) {
     throw new Error('The provider did not return the requested number of implementation tasks.');
   }
