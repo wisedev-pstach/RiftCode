@@ -1,6 +1,6 @@
 {
   "name": "rift",
-  "version": "0.9.3",
+  "version": "0.9.30",
   "description": "A visual, AI-native code review workspace focused on branch diffs.",
   "license": "MIT",
   "main": "app-out/main/index.js",
