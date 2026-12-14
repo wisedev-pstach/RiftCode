@@ -5,10 +5,10 @@ type Handler=(event:unknown,...args:unknown[])=>Promise<unknown>;
 interface Registrar {handle(name:string,handler:Handler):unknown}
 const providers=['claude','codex','opencode'];
 const consentIds=['provider-execution','provider-config-execution','claude-print-startup','workspace-write','opencode-private-server'];
-function record(value:unknown,keys:string[],label:string):Record<string,unknown>{
+function record(value:unknown,keys:string[],label:string,optional:string[]=[]):Record<string,unknown>{
  if(!value||typeof value!=='object'||Array.isArray(value)||![Object.prototype,null].includes(Object.getPrototypeOf(value)))throw Error('Invalid '+label);
  const object=value as Record<string,unknown>;
- if(Object.keys(object).length!==keys.length||Object.keys(object).some(key=>!keys.includes(key)))throw Error('Invalid '+label+' fields');
+ if(keys.some(key=>!Object.hasOwn(object,key))||Object.keys(object).some(key=>!keys.includes(key)&&!optional.includes(key)))throw Error('Invalid '+label+' fields');
  return object;
 }
 function text(value:unknown,max:number,label:string):asserts value is string {if(typeof value!=='string'||value.length>max||value.includes('\0'))throw Error('Invalid '+label);}
@@ -20,7 +20,7 @@ function consents(value:unknown){list(value,5,'consents');if(new Set(value).size
 function draft(value:unknown):FactoryDraftInput{
  const v=record(value,['title','requirements','architecture','diagram','tasks','commands'],'factory draft');
  text(v.title,200,'title');text(v.requirements,262144,'requirements');text(v.architecture,262144,'architecture');text(v.diagram,65536,'diagram');
- list(v.tasks,100,'tasks');for(const task of v.tasks){const t=record(task,['id','title','description','acceptanceCriteria','dependencies','pathScope','testCommandIds'],'task');id(t.id);text(t.title,200,'task title');text(t.description,32768,'description');stringList(t.acceptanceCriteria,100,4096,'criteria');stringList(t.dependencies,100,128,'dependencies');stringList(t.pathScope,100,4096,'scope');stringList(t.testCommandIds,64,128,'commands');}
+ list(v.tasks,100,'tasks');for(const task of v.tasks){const t=record(task,['id','title','description','acceptanceCriteria','dependencies','pathScope','testCommandIds'],'task',['comment']);id(t.id);text(t.title,200,'task title');text(t.description,32768,'description');if(Object.hasOwn(t,'comment'))text(t.comment,8192,'task comment');stringList(t.acceptanceCriteria,100,4096,'criteria');stringList(t.dependencies,100,128,'dependencies');stringList(t.pathScope,100,4096,'scope');stringList(t.testCommandIds,64,128,'commands');}
  list(v.commands,64,'commands');for(const command of v.commands)validateVerificationCommand(command);
  return structuredClone(v) as unknown as FactoryDraftInput;
 }
@@ -30,7 +30,13 @@ function approval(value:unknown):FactoryApprovalInput{
  return structuredClone(v) as unknown as FactoryApprovalInput;
 }
 function generate(value:unknown):FactoryGenerateInput{
- const v=record(value,['stage','instruction','provider','consents'],'generation');if(!['requirements','architecture','plan'].includes(v.stage as string))throw Error('Invalid generation stage');text(v.instruction,65536,'instruction');provider(v.provider);consents(v.consents);return structuredClone(v) as unknown as FactoryGenerateInput;
+ const keys=['stage','instruction','provider','consents'];
+ const guided=!!value&&typeof value==='object'&&'stage' in value&&value.stage==='implementation-plan';
+ const v=record(value,guided?[...keys,'kind','keepTasks','draftRevision']:keys,'generation');
+ if(guided){
+  if((v.kind!=='feature'&&v.kind!=='project')||typeof v.keepTasks!=='boolean'||!Number.isSafeInteger(v.draftRevision)||(v.draftRevision as number)<1)throw Error('Invalid implementation plan request');
+ }else if(!['requirements','architecture','plan'].includes(v.stage as string))throw Error('Invalid generation stage');
+ text(v.instruction,65536,'instruction');provider(v.provider);consents(v.consents);return structuredClone(v) as unknown as FactoryGenerateInput;
 }
 function review(value:unknown):FactoryReviewInput{
  const v=record(value,['revisionId','decision','comment'],'review');id(v.revisionId);if(!['accepted','changesrequested'].includes(v.decision as string))throw Error('Invalid review decision');text(v.comment,32768,'review comment');return structuredClone(v) as unknown as FactoryReviewInput;

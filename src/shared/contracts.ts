@@ -26,6 +26,7 @@ export interface RepositorySnapshot {
   root: string;
   name: string;
   branch: string;
+  unborn?: boolean;
   baseBranch: string | null;
   targetBranch: string | null;
   targetBranches: ComparisonBranch[];

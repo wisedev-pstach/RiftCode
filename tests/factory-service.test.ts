@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,writeFile,readFile,rm,stat,readdir,rename} from 'node:fs/promises';
-import {join} from 'node:path';
+import {dirname,join} from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {createFactoryService,type FactoryService,type FactoryServiceOptions} from '../src/main/factory/service';
 import type {FactoryDraftInput,FactoryWorkspaceView} from '../src/shared/factory-api';
@@ -24,6 +24,62 @@ test('architecture and plan generation apply only bounded stage keys; provider c
 test('planning rejects model-supplied policy and files changed by supposedly readonly provider',async()=>{const f=await fixture(`process.stdin.resume();process.stdin.on('end',()=>{require('node:fs').writeFileSync('work.txt','unexpected fixture edit');console.log(JSON.stringify({type:'result',subtype:'success',is_error:false,session_id:'fixture-planning',result:JSON.stringify({requirements:'Not applied',approval:true})}));});`);const service=await createFactoryService(f.options);try{await service.saveDraft(f.draft);const result=await service.generate({stage:'requirements',instruction:'Read only',provider:'claude',consents:[...consent]});assert.equal(result.runState,'blocked');assert.match(result.message,/changed the worktree/);assert.equal(result.draft.requirements,f.draft.requirements);assert.equal(result.draftRevision,1);assert.equal(result.approval,null);}finally{await service.disposeAsync();await f.cleanup();}});
 
 test('planning generation uses readonly intent, validates stage JSON, persists and never approves/runs tasks',async()=>{const f=await fixture(`let s='';process.stdin.on('data',x=>s+=x);process.stdin.on('end',()=>{const a=process.argv.slice(2);if(a[a.indexOf('--permission-mode')+1]!=='plan'){console.error('fixture requires readonly plan');process.exitCode=1;return;}console.log(JSON.stringify({type:'result',subtype:'success',is_error:false,session_id:'planning-fixture',result:JSON.stringify({requirements:'Generated fixture requirements with questions: confirm scope?'})}));});`);const service=await createFactoryService(f.options);try{await service.saveDraft(f.draft);const v=await service.generate({stage:'requirements',instruction:'Ask scope questions',provider:'claude',consents:[...consent]});assert.equal(v.runState,'idle',v.message);assert.match(v.draft.requirements,/Generated fixture/);assert.equal(v.draftRevision,2);assert.equal(v.approval,null);assert.equal(v.reviews.length,0);assert.equal(await readFile(join(f.root,'work.txt'),'utf8'),'dirty baseline\n');}finally{await service.disposeAsync();await f.cleanup();}});
+
+test('guided feature plan proposes checks, preserves edited tasks, and executes only after approval and Start',async()=>{
+ const f=await fixture(String.raw`
+ let input='';process.stdin.on('data',chunk=>input+=chunk);
+ process.stdin.on('end',()=>{
+  const c=JSON.parse(input.slice(input.indexOf('\n{"acceptedRequirements"')+1));
+  const fs=require('node:fs');
+  const argv=process.argv.slice(2);
+  let result;
+  if(c.taskSpec.stage==='implementation-plan'){
+   if(argv[argv.indexOf('--permission-mode')+1]!=='plan'||!c.taskSpec.goal.includes('existing repository')||!c.taskSpec.installedVerificationTools.includes('node'))process.exit(3);
+   const ids=c.taskSpec.preservedTaskIds.length?c.taskSpec.preservedTaskIds:['export','tests'];
+   result={title:'Export the report',architecture:'Keep the existing report pipeline.',diagram:'',
+    tasks:ids.map((id,index)=>({id,title:'Task '+id,description:'Implement '+id,acceptanceCriteria:['The check verifies output'],dependencies:index?[ids[index-1]]:[],pathScope:['work.txt'],testCommandIds:['check']})),
+    commands:[{commandId:'check',tool:'node',cwdRelative:'.',args:['-e','process.exit(require("node:fs").readFileSync("work.txt","utf8").includes("good")?0:1)']}]};
+  }else{
+   if(c.taskSpec.id==='export'&&c.taskSpec.comment!=='Keep the existing report filters.')process.exit(4);
+   fs.writeFileSync('work.txt',c.taskSpec.id+'-good\n');
+   result={summary:'Local fixture implementation'};
+  }
+  console.log(JSON.stringify({type:'result',subtype:'success',is_error:false,session_id:'guided-fixture',result:JSON.stringify(result)}));
+ });
+ `);
+ f.options.environment={PATH:dirname(process.execPath)};
+ const service=await createFactoryService(f.options);
+ try{
+  const brief=await service.saveDraft({title:'',requirements:'Add an export action to the existing report.',architecture:'',diagram:'',tasks:[],commands:[]});
+  const request={stage:'implementation-plan' as const,kind:'feature' as const,instruction:'Plan the feature.',provider:'claude' as const,consents:[...consent]};
+  const plan=await service.generate({...request,keepTasks:false,draftRevision:brief.draftRevision});
+  assert.equal(plan.runState,'idle',plan.message);
+  assert.equal(plan.draft.title,'Export the report');
+  assert.deepEqual(plan.draft.tasks.map(t=>t.id),['export','tests']);
+  assert.equal(plan.draft.commands[0].executable,process.execPath);
+  assert.equal(plan.approval,null);
+  assert.equal(await readFile(join(f.root,'work.txt'),'utf8'),'dirty baseline\n');
+  await assert.rejects(service.start(),/approval/);
+
+  const edited=await service.saveDraft({...plan.draft,tasks:[
+   {...plan.draft.tasks[0],comment:'Keep the existing report filters.'},
+   {id:'format',title:'Check CSV escaping',description:'',acceptanceCriteria:[],dependencies:[],pathScope:[],testCommandIds:[]}
+  ]});
+  await assert.rejects(async()=>service.generate({...request,keepTasks:true,draftRevision:plan.draftRevision}),/draft changed/);
+  const completed=await service.generate({...request,keepTasks:true,draftRevision:edited.draftRevision});
+  assert.equal(completed.runState,'idle',completed.message);
+  assert.deepEqual(completed.draft.tasks.map(t=>t.id),['export','format']);
+  assert.equal(completed.draft.tasks[0].comment,'Keep the existing report filters.');
+  assert.equal(completed.draft.tasks[1].title,'Check CSV escaping');
+  const approvedPlan=await service.approve({draftRevision:completed.draftRevision,provider:'claude',consents:[...consent,'workspace-write'],maxTaskAttempts:1,maxRunMs:30000});
+  assert.ok(approvedPlan.approval,approvedPlan.message);
+  assert.equal(await readFile(join(f.root,'work.txt'),'utf8'),'dirty baseline\n');
+  await service.start();
+  const finished=await wait(service);
+  assert.equal(finished.runState,'completed',finished.message);
+  assert.deepEqual(finished.reviews.map(item=>item.taskId),['export','format']);
+ }finally{await service.disposeAsync();await f.cleanup();}
+});
 
 test('disposeAsync invalidates immediately, kills real owned child even after parent generation changes, and releases writer',async()=>{const f=await fixture(`require('node:fs').writeFileSync('started',String(process.pid));process.stdin.resume();setInterval(()=>{},1000);`);let current=true;f.options.isCurrent=()=>current;const service=await createFactoryService(f.options);try{await approved(service,f.draft);await service.start();let pid=0;const limit=Date.now()+5000;while(!pid){try{pid=Number(await readFile(join(f.root,'started'),'utf8'));}catch{}if(Date.now()>limit)throw new Error('Fixture did not start');await new Promise(r=>setTimeout(r,20));}current=false;const one=service.disposeAsync();const two=service.disposeAsync();await Promise.all([one,two]);assert.throws(()=>process.kill(pid,0),{code:'ESRCH'});await assert.rejects(service.load(),/obsolete|disposed/);current=true;const next=await createFactoryService(f.options);try{const v=await next.load();assert.equal(v.runState,'interrupted');assert.equal(v.reviews.length,0);await assert.rejects(next.start(),/reconciliation/);}finally{await next.disposeAsync();}}finally{await service.disposeAsync();await f.cleanup();}});
 

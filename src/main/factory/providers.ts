@@ -1,5 +1,6 @@
 import {posix,win32} from 'node:path';
 import type {FactoryExecutable, FactoryProvider, FactoryProviderCapability, FactoryProviderPlan, FactoryProviderPlanInput, FactoryProviderCapture, FactoryProviderOutput, FactoryProviderEvent} from '../../shared/factory-provider';
+import {factoryPlanningConsents} from '../../shared/factory-provider';
 
 export function factoryProviderCapability(provider:FactoryProvider):FactoryProviderCapability {
   const common={provider,mayExecuteProviderConfiguration:true as const,autonomousCompletionGuaranteed:false as const};
@@ -28,6 +29,8 @@ export async function locateFactoryExecutable(provider:FactoryProvider,locator:(
 export function planFactoryProvider(input:FactoryProviderPlanInput):FactoryProviderPlan {
   const capability=factoryProviderCapability(input.provider);
   const blocked=(reason:string):FactoryProviderPlan=>({status:'blocked',reason,capability});
+  const planning=input.intent==='planning';
+  if(planning&&input.provider==='opencode')return blocked('OpenCode read-only planning is unavailable. Choose Claude Code or Codex.');
   const path=input.platform==='win32'?win32:posix;
   if(!['linux','darwin','win32'].includes(input.platform))return blocked('Unsupported platform.');
   if(!path.isAbsolute(input.cwd) || /[\x00-\x1f]/.test(input.cwd) || path.normalize(input.cwd)!==input.cwd)return blocked('Canonical absolute workspace is required.');
@@ -35,7 +38,8 @@ export function planFactoryProvider(input:FactoryProviderPlanInput):FactoryProvi
   if(capability.minimumVersion && !atLeast(input.version,capability.minimumVersion))return blocked('Installed provider is below the supported minimum version.');
   // Do not silently treat a future major as protocol compatible.
   if(input.provider==='claude' && versionTuple(input.version)![0]!==2 || input.provider==='opencode' && versionTuple(input.version)![0]!==2)return blocked('Unsupported provider major version.');
-  if(capability.requiredConsents.some(consent=>!input.consents.includes(consent)))return blocked('Explicit factory execution/startup/permission consent is missing. Use manual native session.');
+  const requiredConsents=planning?factoryPlanningConsents(input.provider):capability.requiredConsents;
+  if(requiredConsents.some(consent=>!input.consents.includes(consent)))return blocked('Explicit factory execution/startup/permission consent is missing. Use manual native session.');
   const {timeoutMs,maxOutputBytes,maxRetries,maxTurns}=input.limits;
   if(!Number.isInteger(timeoutMs)||timeoutMs<1||timeoutMs>3600000||!Number.isInteger(maxOutputBytes)||maxOutputBytes<1024||maxOutputBytes>16*1024*1024||!Number.isInteger(maxRetries)||maxRetries<0||maxRetries>3||maxTurns!==undefined&&(!Number.isInteger(maxTurns)||maxTurns<1||maxTurns>100))return blocked('Invalid bounded execution budget.');
   if(typeof input.prompt!=='string'||!input.prompt.trim()||Buffer.byteLength(input.prompt)>256*1024||input.prompt.includes('\0'))return blocked('Prompt is empty, invalid or exceeds bounded context.');
@@ -49,12 +53,12 @@ export function planFactoryProvider(input:FactoryProviderPlanInput):FactoryProvi
   let args:string[],protocol:'claude-stream-json'|'codex-exec-jsonl'|'opencode-v2-jsonl';
   if(input.provider==='claude'){
     if(input.outputSchemaPath)return blocked('Schema file transport is not supported by this Claude adapter.');
-    args=['-p','--verbose','--output-format','stream-json','--permission-mode','default','--permission-prompts','none'];
+    args=['-p','--verbose','--output-format','stream-json','--permission-mode',planning?'plan':'default','--permission-prompts','none'];
     if(maxTurns!==undefined)args.push('--max-turns',String(maxTurns));
     protocol='claude-stream-json';
   }else if(input.provider==='codex'){
-    if(!has('codex-exec-json-stdin')||!has('codex-workspace-write')||!has('codex-approval-on-request'))return blocked('Exact Codex version/exec/sandbox/approval capabilities are unverified.');
-    args=['--ask-for-approval','on-request','exec','--json','--sandbox','workspace-write'];
+    if(!has('codex-exec-json-stdin')||!has(planning?'codex-read-only':'codex-workspace-write')||!has('codex-approval-on-request'))return blocked('Exact Codex version/exec/sandbox/approval capabilities are unverified.');
+    args=['--ask-for-approval','on-request','exec','--json','--sandbox',planning?'read-only':'workspace-write'];
     if(input.outputSchemaPath){
       const rel=path.relative(input.cwd,input.outputSchemaPath);
       if(!has('codex-output-schema-file')||!path.isAbsolute(input.outputSchemaPath)||!rel||rel==='..'||rel.startsWith(`..${path.sep}`)||path.isAbsolute(rel)||/[\x00-\x1f]/.test(input.outputSchemaPath)||!input.outputSchemaPath.endsWith('.json'))return blocked('Verified in-workspace schema file required.');

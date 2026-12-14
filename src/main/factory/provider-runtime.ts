@@ -1,7 +1,7 @@
 import {constants} from 'node:fs';
 import {access,open,realpath,stat} from 'node:fs/promises';
 import {delimiter,join,isAbsolute} from 'node:path';
-import type {FactoryProvider,FactoryExecutable,FactoryProviderConsent,FactoryCapabilityVerification,FactoryProviderOutput} from '../../shared/factory-provider';
+import {factoryPlanningConsents,type FactoryProvider,type FactoryExecutable,type FactoryProviderConsent,type FactoryCapabilityVerification,type FactoryProviderIntent,type FactoryProviderOutput} from '../../shared/factory-provider';
 import type {FactoryProviderStatus} from '../../shared/factory-api';
 import {planFactoryProvider,parseFactoryProviderOutput,factoryProviderCapability} from './providers';
 import {approveCommand,BoundedProcessRunner} from './process';
@@ -38,11 +38,12 @@ export function createProviderRuntime(options:ProviderRuntimeOptions){
    finally{try{await options.observeSettlement?.();}finally{active.delete(runner);runner.dispose();}}
   })();pending.add(promise);try{return await promise;}finally{pending.delete(promise);}
  };
- const plan=(resolved:ResolvedProvider,prompt:string,timeoutMs:number)=>planFactoryProvider({provider:resolved.provider,version:resolved.version,executable:resolved.executable,platform:process.platform as 'linux'|'win32'|'darwin',cwd:options.root,prompt,consents:resolved.consents,verification:resolved.verification,limits:{timeoutMs:Math.max(1,Math.min(timeoutMs,600000)),maxOutputBytes:1024*1024,maxRetries:0,maxTurns:8}});
+ const plan=(resolved:ResolvedProvider,prompt:string,timeoutMs:number,intent:FactoryProviderIntent)=>planFactoryProvider({provider:resolved.provider,version:resolved.version,executable:resolved.executable,platform:process.platform as 'linux'|'win32'|'darwin',cwd:options.root,prompt,consents:resolved.consents,verification:resolved.verification,intent,limits:{timeoutMs:Math.max(1,Math.min(timeoutMs,600000)),maxOutputBytes:1024*1024,maxRetries:0,maxTurns:8}});
  return {
   async inspect():Promise<FactoryProviderStatus[]>{const statuses:FactoryProviderStatus[]=[];for(const provider of ['claude','codex','opencode'] as const){try{const executable=await (options.discovery?.locate??nativeLocator)(provider);await identity(executable);statuses.push({provider,available:!!executable,version:null,supported:false,reason:executable?'Installed executable located by metadata only; explicit consented approval/generation will check version and capabilities.':'Native executable not found by trusted main locator; manual native terminal remains available.'});}catch{statuses.push({provider,available:false,version:null,supported:false,reason:'Installed executable discovery failed; no CLI was executed.'});}}return statuses;},
-  async resolve(provider:FactoryProvider,consents:FactoryProviderConsent[],revision:number,signal?:AbortSignal,isCurrent:()=>boolean=()=>true):Promise<ResolvedProvider>{
-   if(!factoryProviderCapability(provider).requiredConsents.every(c=>consents.includes(c)))throw new Error('Provider execution/configuration/startup consent required before discovery.');
+  async resolve(provider:FactoryProvider,consents:FactoryProviderConsent[],revision:number,signal?:AbortSignal,isCurrent:()=>boolean=()=>true,intent:FactoryProviderIntent='implementation'):Promise<ResolvedProvider>{
+   const required=intent==='planning'?factoryPlanningConsents(provider):factoryProviderCapability(provider).requiredConsents;
+   if(!required.every(c=>consents.includes(c)))throw new Error('Provider execution/configuration/startup consent required before discovery.');
    if(disposed||signal?.aborted||!isCurrent())throw new Error('Provider discovery cancelled.');
    const executable=await (options.discovery?.locate??nativeLocator)(provider);const originalIdentity=await identity(executable);let version='';
    if(executable){
@@ -58,22 +59,22 @@ export function createProviderRuntime(options:ProviderRuntimeOptions){
     const rootHelp=await execute(executable,['--help'],revision,signal,isCurrent,3000);
     const execHelp=await execute(executable,['exec','--help'],revision,signal,isCurrent,3000);
     const flag=(s:string,name:string)=>s.split(/\s+/).some(token=>token===name||token.startsWith(name+'='));
-    if(rootHelp.reason==='success'&&execHelp.reason==='success'&&flag(rootHelp.stdout,'--ask-for-approval')&&/\bon-request\b/.test(rootHelp.stdout)&&flag(execHelp.stdout,'--json')&&flag(execHelp.stdout,'--sandbox')&&/\bworkspace-write\b/.test(execHelp.stdout)&&/\bstdin\b/i.test(execHelp.stdout)&&/(?:^|\s)["']?-["']?(?:\s|$|[).,])/m.test(execHelp.stdout)){
-     verification={version,source:'bounded-help-sha256:'+sha256(JSON.stringify([executable,version,rootHelp.stdout,execHelp.stdout])),features:['codex-exec-json-stdin','codex-workspace-write','codex-approval-on-request']};
+    const stdinFlag=/(?:^|\s)["'`]?-["'`]?(?:\s|$|[).,])/m.test(execHelp.stdout);
+    if(rootHelp.reason==='success'&&execHelp.reason==='success'&&flag(rootHelp.stdout,'--ask-for-approval')&&/\bon-request\b/.test(rootHelp.stdout)&&flag(execHelp.stdout,'--json')&&flag(execHelp.stdout,'--sandbox')&&/\bstdin\b/i.test(execHelp.stdout)&&stdinFlag){
+     const features:FactoryCapabilityVerification['features'][number][]=['codex-exec-json-stdin','codex-approval-on-request'];
+     if(/\bworkspace-write\b/.test(execHelp.stdout))features.push('codex-workspace-write');
+     if(/\bread-only\b/.test(execHelp.stdout))features.push('codex-read-only');
+     verification={version,source:'bounded-help-sha256:'+sha256(JSON.stringify([executable,version,rootHelp.stdout,execHelp.stdout])),features};
     }
    }
    if(disposed||signal?.aborted||!isCurrent())throw new Error('Provider capability discovery obsolete.');
    if(await identity(executable)!==originalIdentity)throw new Error('Provider executable changed during capability probes.');
    const resolved:ResolvedProvider={identity:originalIdentity,provider,executable,version,consents:[...consents],verification,status:{provider,available:!!executable,version:version||null,supported:false,reason:''}};
-   const p=plan(resolved,'Capability check; not executed.',1000);resolved.status.supported=p.status==='ready'&&process.platform!=='win32';resolved.status.reason=process.platform==='win32'?'Native Windows process-tree cleanup unverified; unsupported.':p.status==='blocked'?p.reason:options.mode==='fixture'?'Fixture process only; not authenticated-provider acceptance.':'Trusted native command and version resolved; execution still requires Start.';return resolved;
+   const p=plan(resolved,'Capability check; not executed.',1000,intent);resolved.status.supported=p.status==='ready'&&process.platform!=='win32';resolved.status.reason=process.platform==='win32'?'Native Windows process-tree cleanup unverified; unsupported.':p.status==='blocked'?p.reason:options.mode==='fixture'?'Fixture process only; not authenticated-provider acceptance.':'Trusted native command and version resolved.';return resolved;
   },
-  async run(resolved:ResolvedProvider,prompt:string,revision:number,signal:AbortSignal,isCurrent:()=>boolean,timeoutMs:number,intent:'implementation'|'planning'='implementation'):Promise<FactoryProviderOutput>{
+  async run(resolved:ResolvedProvider,prompt:string,revision:number,signal:AbortSignal,isCurrent:()=>boolean,timeoutMs:number,intent:FactoryProviderIntent='implementation'):Promise<FactoryProviderOutput>{
    if(await identity(resolved.executable)!==resolved.identity)throw new Error('Provider executable changed since approved capability discovery.');
-   const p=plan(resolved,prompt,timeoutMs);if(p.status==='blocked')return {status:'blocked',reason:p.reason,text:'',events:[]};
-   if(intent==='planning'){
-    if(resolved.provider==='opencode')return {status:'blocked',reason:'OpenCode read-only planning capability not verified; use the persistent manual draft.',text:'',events:[]};
-    const flag=resolved.provider==='claude'?'--permission-mode':'--sandbox';const position=p.request.args.indexOf(flag);if(position<0)throw new Error('Provider readonly planning flag unavailable.');p.request.args[position+1]=resolved.provider==='claude'?'plan':'read-only';
-   }
+   const p=plan(resolved,prompt,timeoutMs,intent);if(p.status==='blocked')return {status:'blocked',reason:p.reason,text:'',events:[]};
    // Request overlays are restricted to known keys; never inherit process.env or API tokens.
    for(const [key,value] of Object.entries(p.request.env)){if(key!=='PWD'||value!==options.root)throw new Error('Unexpected provider environment overlay.');}
    const receipt=await execute(resolved.executable!,p.request.args.slice(resolved.executable!.kind==='node-cli'?1:0),revision,signal,isCurrent,Math.max(1,Math.min(timeoutMs,600000)),p.request.stdin);

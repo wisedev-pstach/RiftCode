@@ -15,6 +15,8 @@ import {FactoryWorkbench} from './factory-workbench.component';
   [api]="factoryApi"
   [root]="canonicalRepositoryRoot"
   [repositoryLabel]="repositoryLabel"
+  [branch]="repositoryBranch"
+  [projectKind]="projectKind"
   (exit)="onFactoryExit($event)"
 />
 ```
@@ -22,17 +24,18 @@ import {FactoryWorkbench} from './factory-workbench.component';
 - Required input: `api: FactoryApi` (the main/preload factory bridge).
 - Optional input: `root: string`; use the canonical native repository root. Changing it invalidates in-flight UI results immediately. Without it, repository identity is derived from loaded state.
 - Optional input: `repositoryLabel: string`, display only; not path authority.
+- Optional inputs: `branch: string` displays the current Git branch, and `projectKind: 'feature' | 'project'` chooses the brief. The App uses the project brief for repositories with an unborn HEAD.
 - Output: `exit: EventEmitter<'review' | 'home'>`. Workspace emits `home`; Review mode emits `review`. Parent routes these to its actual existing surfaces. This component deliberately does not implement a second Review mode.
 - `FactoryDocuments`, selector `rift-factory-documents`, is imported by the workbench automatically. Its `content` / `kind` inputs provide safe read-only document and diagram views.
 - Styles are encapsulated inline component styles, intentionally compatible with the existing template-inlining Vite plugin. No shared stylesheet or package dependency change is required. Light theme inherits an ancestor `[data-theme="light"]` or `.light`; dark is default. Parent provides a height-constrained flex/grid container with `min-height: 0`.
 
 ## Implemented behavior
 
-Requirements, Architecture, Plan, Run and Review queue are independent navigation steps. Manual title/requirements/architecture/diagram editors work without a provider. Tasks expose description, acceptance criteria, dependency IDs, allowed paths and verification command IDs. Commands expose the absolute executable, relative cwd, timeout, stdout/stderr limits and environment-key allowlist. Argument editing uses **one JSON string per line**, preserving empty arguments and exact string boundaries; invalid JSON is retained visibly and blocks saving. These are argument arrays, not shell strings. Native validation remains authoritative for command and task policy.
+In an existing checkout, Creation opens a **Feature brief** with the repository and branch in view. First-launch repository creation opens a **Project brief**. **Generate plan** saves the brief and asks Claude Code or Codex for an implementation approach, one to five ordered tasks, and relevant verification checks. Rift resolves suggested tools to installed executables and stores the checks as draft entries.
 
-Save draft, Approve plan and Start run are distinct bridge actions. Unsaved drafts block approval, generation and execution. Edits, repository/API changes and new draft revisions clear permission grants. Approval sends only the known `FactoryProviderConsent` values plus saved draft revision, provider, attempt budget and run duration. The separate execution-context/exact-command checkbox is a UI prerequisite, not an invented API field. Attempt limits are 1–5 and run bounds 100–3,600,000 ms; the native service validates again.
+Review the approach and tasks in **Implementation plan**. Add or remove tasks and leave comments for the implementation agent. **Complete plan details** fills in the steps, allowed paths and checks for the edited task list. Review the proposed commands before approving the plan. **Approve plan** saves the current draft and authorizes its exact revision. **Start run** begins execution separately. Edits, repository changes and new revisions require fresh approval.
 
-**Provider availability is explanatory, not a permission to execute and not an approval deadlock.** An unavailable or unprobed status, including `supported:false`, does not prevent an explicitly consented Generate/Approve call: the native service performs capability checks and may return Blocked. No capability trust field is sent by the renderer. Missing providers still allow manual planning. Windows, native trust, missing tooling and unsupported provider failures are displayed as backend errors/status; there is no renderer-side success fallback or provider substitution.
+**Advanced planning** contains the manual requirements, architecture, diagram, task scope and command editors. Arguments such as empty strings are preserved by editing one JSON string per line. It also exposes the attempt and run limits. The guided flow uses the default bounds. The native service checks provider capabilities and validates command paths, argument arrays, scope and revision before execution.
 
 Consent text calls out provider model charges, installed provider configuration, native OS/network execution and workspace writes. There is no blanket tool auto-approval, credential handling or prompt answering. This UI does not claim that provider configuration or verification commands are sandboxed.
 

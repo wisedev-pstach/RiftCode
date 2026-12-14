@@ -1,6 +1,6 @@
 import {ChangeDetectionStrategy, Component, EventEmitter, Input, OnDestroy, Output, signal} from '@angular/core';
-import type {FactoryApi,FactoryDraftInput,FactoryWorkspaceView,FactoryReviewView,FactoryArtifactView,FactoryTaskInput} from '../../shared/factory-api';
-import type {FactoryProvider,FactoryProviderConsent} from '../../shared/factory-provider';
+import type {FactoryApi,FactoryDraftInput,FactoryWorkspaceView,FactoryReviewView,FactoryArtifactView,FactoryProjectKind,FactoryTaskInput} from '../../shared/factory-api';
+import {factoryPlanningConsents,type FactoryProvider,type FactoryProviderConsent} from '../../shared/factory-provider';
 import {FactoryDocuments} from './factory-documents.component';
 import type {FactoryChangedFile} from '../../shared/factory';
 import type {VerificationCommandDTO} from '../../shared/factory-verification';
@@ -12,17 +12,64 @@ const copy=<T>(value:T):T=>structuredClone(value);
 :host-context([data-theme=light]),:host-context(.light){color-scheme:light;--fw-bg:#fafbfc;--fw-surface:#fff;--fw-hover:#edf1f4;--fw-line:#cbd3dc;--fw-text:#25313e;--fw-muted:#586675;--fw-accent:#476a1c;--fw-ink:#fff;--fw-add:#236240;--fw-del:#9b342b}
 *{box-sizing:border-box}button,input,textarea,select{font:inherit;color:inherit}button{border:1px solid var(--fw-line);background:var(--fw-surface);border-radius:5px;min-height:32px;padding:4px 11px;cursor:pointer}button:hover:not(:disabled),button.selected{background:var(--fw-hover)}button:disabled{opacity:.55;cursor:not-allowed}button.primary{background:var(--fw-accent);color:var(--fw-ink);font-weight:600}button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible,summary:focus-visible{outline:2px solid var(--fw-accent);outline-offset:2px}header,nav,footer{display:flex;align-items:center;gap:10px;padding:12px 20px;flex-shrink:0;border-bottom:1px solid var(--fw-line)}header{background:var(--fw-surface)}header strong{letter-spacing:.06em}nav{padding:8px 20px;gap:6px}nav button{border-color:transparent}footer{border-top:1px solid var(--fw-line);border-bottom:0;min-height:60px;flex-wrap:wrap;background:var(--fw-surface)}.grow{flex:1;min-width:0}.muted,small{color:var(--fw-muted)}small{font-size:12px}.body{display:grid;grid-template-columns:minmax(0,1fr) 260px;min-height:0;flex:1;overflow:hidden}.scroll{min-height:0;overflow:auto;padding:24px;min-width:0}aside{border-left:1px solid var(--fw-line);background:var(--fw-surface);padding:18px;overflow:auto;min-width:0}h1{font-size:20px;font-weight:550;letter-spacing:-.4px;margin:0 0 5px}h2{font-size:15px;font-weight:600;margin:0 0 8px}h3{font-size:13px;margin:12px 0 6px}p{margin:0 0 16px}label{display:flex;flex-direction:column;gap:5px;margin:14px 0}input:not([type=checkbox]),textarea,select{width:100%;background:var(--fw-bg);border:1px solid var(--fw-line);border-radius:4px;padding:8px;min-width:0}textarea{resize:vertical;min-height:90px;line-height:1.6}.large{min-height:260px}input[type=checkbox]{accent-color:var(--fw-accent)}.check{flex-direction:row;align-items:flex-start;gap:9px}.check input{margin-top:4px}.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.row>*{min-width:0}.columns{display:grid;grid-template-columns:1fr 1fr;gap:12px}details{border:1px solid var(--fw-line);border-radius:5px;margin:10px 0;padding:10px 12px}summary{cursor:pointer;font-weight:550}.error{padding:10px 20px;background:var(--fw-hover);color:var(--fw-del);border-bottom:1px solid var(--fw-line);white-space:pre-wrap;max-height:110px;overflow:auto}.pill{display:inline-block;border:1px solid var(--fw-line);padding:2px 7px;border-radius:4px;font-size:11px}.artifact{display:block;text-align:left;width:100%;margin:8px 0;overflow-wrap:anywhere;white-space:normal}.artifact small{display:block}pre,code,.mono{font:12px/1.7 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}pre{white-space:pre-wrap;overflow-wrap:anywhere;padding:12px;background:var(--fw-bg);border:1px solid var(--fw-line);border-radius:4px;margin:10px 0;max-height:460px;overflow:auto}.patch{white-space:pre;overflow-wrap:normal}.patch span{display:block}.addition{color:var(--fw-add)}.deletion{color:var(--fw-del)}.hunk{color:var(--fw-muted)}.queue{display:grid;grid-template-columns:220px minmax(0,1fr);gap:20px}.queue-list{min-width:0}.review-head{overflow-wrap:anywhere}.tabs{display:flex;gap:6px;flex-wrap:wrap;margin:12px 0}.diagram{width:100%;max-height:420px;border:1px solid var(--fw-line);background:var(--fw-surface)}.diagram rect{fill:var(--fw-hover);stroke:var(--fw-line)}.diagram text{fill:var(--fw-text);font:13px sans-serif}.diagram line{stroke:var(--fw-muted);stroke-width:2}.status-row{display:grid;grid-template-columns:1fr auto;gap:8px;border-bottom:1px solid var(--fw-line);padding:12px 0}.feedback{min-height:64px} .path{overflow-wrap:anywhere}.source-label{font-size:11px;letter-spacing:.03em;text-transform:uppercase;color:var(--fw-muted)}
 @media(max-width:1100px){.body{grid-template-columns:minmax(0,1fr) 220px}.scroll{padding:18px}.queue{grid-template-columns:175px minmax(0,1fr);gap:12px}header,nav,footer{padding-left:14px;padding-right:14px}.columns{grid-template-columns:1fr}footer small{max-width:250px}}
+.body:not(.advanced){grid-template-columns:minmax(0,1fr)}
+.creation-location{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.creation-location strong{letter-spacing:0}
+.creation-location span,.branch-label{color:var(--fw-muted)}
+.branch-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%;padding:2px 6px;border:1px solid var(--fw-line);border-radius:4px}
+nav{overflow:auto}
+nav button{white-space:nowrap}
+nav button.advanced-toggle{border-color:var(--fw-line)}
+.guided{max-width:850px;margin:0 auto;padding:10px 0 30px}
+.guided h1{font-size:clamp(23px,3vw,30px);margin-bottom:8px;line-height:1.2}
+.planning-card{padding:18px 20px;margin-top:12px;border:1px solid var(--fw-line);border-radius:8px;background:var(--fw-surface)}
+.brief>.planning-card{padding:20px 24px}
+.brief label{margin:0 0 18px;font-weight:600}
+.brief label small{font-weight:400}
+.brief input,.brief textarea,.brief select{font-weight:400}
+.brief textarea{min-height:180px}
+.planning-actions{display:flex;align-items:flex-end;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.planning-actions label{margin:0;min-width:170px}
+.planning-actions button{min-height:37px}
+.planning-note,.plan-title{margin:12px 0 0;color:var(--fw-muted)}
+.plan-title{font-size:15px;margin-top:3px}
+.approach p,.task-description{white-space:pre-wrap;overflow-wrap:anywhere;margin:0;color:var(--fw-muted)}
+.task-heading{margin-top:24px}
+.task-heading h2{margin:0}
+.task-card h3{margin:0;font-size:15px}
+.task-description{margin-top:8px}
+.task-card details,.verification details{padding:8px 0;border:0;border-top:1px solid var(--fw-line);border-radius:0;margin:12px 0 0}
+.task-card details ul{padding-left:19px}
+.task-card details p{margin:8px 0 0}
+.task-card .quiet{color:var(--fw-muted);border-color:transparent}
+.needs-plan{border-radius:4px;border:1px solid var(--fw-line);padding:3px 7px}
+.add-task{display:flex;align-items:center;gap:8px;margin:16px 0 10px}
+.add-task button{white-space:nowrap;min-height:36px}
+.plan-completion{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:0 0 20px}
+.verification p{margin-bottom:10px}
+.verification-command{margin-top:8px;overflow-wrap:anywhere}
+.verification-command small{display:block}
+.execution-consent{border-top:1px solid var(--fw-line);padding:12px 0 0;margin:12px 0 0}
+.empty-plan{margin:8px 0 12px}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+@media(max-width:650px){header{flex-wrap:wrap}.creation-location{flex-basis:100%}.brief>.planning-card,.planning-card{padding:14px}.add-task,.planning-actions{align-items:stretch}.planning-actions label{width:100%}.guided{padding-top:0}}
 `]})
 export class FactoryWorkbench implements OnDestroy {
  @Output() readonly exit=new EventEmitter<'review'|'home'>();
  @Input() repositoryLabel='';
+ @Input() branch='';
+ @Input() projectKind:FactoryProjectKind='feature';
  private bridge:FactoryApi|null=null;
  private context=0; private request=0; private reviewRequest=0;private artifactRequest=0;private timer:ReturnType<typeof setTimeout>|null=null;private destroyed=false;private rootValue='';
  @Input() set api(value:FactoryApi){if(this.bridge===value)return;this.bridge=value;this.reset();}
  @Input() set root(value:string){if(value===this.rootValue)return;this.rootValue=value;if(this.bridge)this.reset();}
  readonly state=signal<FactoryWorkspaceView|null>(null); readonly draft=signal<FactoryDraftInput>(emptyDraft());readonly dirty=signal(false);readonly loading=signal(false);readonly pending=signal('');readonly error=signal('');
- readonly step=signal('requirements');readonly stages=['requirements','architecture','plan','run','review'];
- private reset():void{this.context++;this.request++;this.reviewRequest++;this.artifactRequest++;this.cancelPoll();this.state.set(null);this.draft.set(emptyDraft());this.dirty.set(false);this.error.set('');this.pending.set('');this.clearConsent();this.clearEvidence();this.argumentTexts.set({});this.invalidArguments.set([]);void this.refresh();}
+ readonly step=signal('requirements');
+ readonly stages=['requirements','architecture','plan','run','review'];
+ readonly guidedStages=['requirements','plan','run','review'];
+ readonly advanced=signal(false);
+ readonly newTaskTitle=signal('');
+ private reset():void{this.context++;this.request++;this.reviewRequest++;this.artifactRequest++;this.cancelPoll();this.state.set(null);this.draft.set(emptyDraft());this.dirty.set(false);this.error.set('');this.pending.set('');this.step.set('requirements');this.advanced.set(false);this.newTaskTitle.set('');this.clearConsent();this.clearEvidence();this.argumentTexts.set({});this.invalidArguments.set([]);void this.refresh();}
  private cancelPoll():void{if(this.timer)clearTimeout(this.timer);this.timer=null;}
  ngOnDestroy():void{this.destroyed=true;this.context++;this.cancelPoll();}
  private valid(context:number):boolean{return !this.destroyed&&context===this.context;}
@@ -31,6 +78,10 @@ export class FactoryWorkbench implements OnDestroy {
  private apply(value:FactoryWorkspaceView,replaceDraft=false):void{
   if(this.rootValue&&value.repositoryRoot!==this.rootValue){this.error.set('Repository context changed. Reopen Creation for the current repository.');return;}
   const previous=this.state();if(previous&&(previous.workspaceId!==value.workspaceId||previous.repositoryRoot!==value.repositoryRoot)){this.context++;this.loading.set(false);this.pending.set('');this.clearEvidence();this.clearConsent();this.dirty.set(false);replaceDraft=true;}
+  if(!previous){
+   this.provider.set(value.approval?.provider??(value.providers.some(p=>p.provider==='codex'&&p.available)?'codex':value.providers.some(p=>p.provider==='claude'&&p.available)?'claude':'codex'));
+   if(['running','stopping'].includes(value.runState))this.step.set('run');
+  }
   if(previous&&previous.draftRevision!==value.draftRevision)this.clearConsent();
   this.state.set(value);if(replaceDraft||!this.dirty()){this.draft.set(copy(value.draft));this.dirty.set(false);this.argumentTexts.set({});this.invalidArguments.set([]);}this.schedulePoll();
  }
@@ -39,7 +90,14 @@ export class FactoryWorkbench implements OnDestroy {
  edit(field:'title'|'requirements'|'architecture'|'diagram',event:Event):void{this.draft.update(d=>({...d,[field]:(event.target as HTMLInputElement).value}));this.changed();}
  running():boolean{return this.state()?.runState==='running'||this.state()?.runState==='stopping';}
  private message(e:unknown):string{return e instanceof Error?e.message:String(e);}
- async action(name:string,operation:(api:FactoryApi)=>Promise<FactoryWorkspaceView>,replaceDraft=false):Promise<void>{if(!this.bridge||this.pending())return;const context=this.context,api=this.bridge;this.request++;this.loading.set(false);this.cancelPoll();this.pending.set(name);this.error.set('');try{const value=await operation(api);if(this.valid(context))this.apply(value,replaceDraft);}catch(e){if(this.valid(context))this.error.set(this.message(e));}finally{if(this.valid(context)){this.pending.set('');this.schedulePoll();}}}
+ async action(name:string,operation:(api:FactoryApi,current:()=>boolean)=>Promise<FactoryWorkspaceView>,replaceDraft=false):Promise<void>{
+  if(!this.bridge||this.pending())return;
+  const context=this.context,api=this.bridge,current=()=>this.valid(context);
+  this.request++;this.loading.set(false);this.cancelPoll();this.pending.set(name);this.error.set('');
+  try{const value=await operation(api,current);if(current())this.apply(value,replaceDraft);}
+  catch(error){if(current())this.error.set(this.message(error));}
+  finally{if(current()){this.pending.set('');this.schedulePoll();}}
+ }
  save():void{if(this.invalidArguments().length)return;const input=copy(this.draft());void this.action('Saving draft',api=>api.saveDraft(input),true);}
  readonly provider=signal<FactoryProvider>('codex');readonly consents=signal<FactoryProviderConsent[]>([]);readonly contextConsent=signal(false);readonly attempts=signal(2);readonly runMs=signal(1200000);readonly instruction=signal('');
  readonly consentLabels:Record<FactoryProviderConsent,string>={'provider-execution':'Provider execution','provider-config-execution':'Provider configuration execution','workspace-write':'Workspace writes','claude-print-startup':'Claude print startup','opencode-private-server':'OpenCode private server'};
@@ -55,9 +113,87 @@ export class FactoryWorkbench implements OnDestroy {
  text(event:Event):string{return (event.target as HTMLInputElement).value;}
  number(event:Event):number{return Number(this.text(event));}
  private changed():void{this.dirty.set(true);this.clearConsent();}
- addTask():void{if(this.running()||this.pending())return;let n=this.draft().tasks.length+1;while(this.draft().tasks.some(t=>t.id===`T${n}`))n++;this.draft.update(d=>({...d,tasks:[...d.tasks,{id:`T${n}`,title:'New task',description:'',acceptanceCriteria:[],dependencies:[],pathScope:[],testCommandIds:[]}]}));this.changed();}
+ addTask(title='New task'):void{if(this.running()||this.pending()||this.draft().tasks.length>=100)return;let n=this.draft().tasks.length+1;while(this.draft().tasks.some(t=>t.id===`T${n}`))n++;this.draft.update(d=>({...d,tasks:[...d.tasks,{id:`T${n}`,title,description:'',acceptanceCriteria:[],dependencies:[],pathScope:[],testCommandIds:[]}]}));this.changed();}
  editTask(index:number,field:keyof FactoryTaskInput,event:Event,array=false):void{const value=this.text(event);this.draft.update(d=>({...d,tasks:d.tasks.map((t,i)=>i===index?{...t,[field]:array?value.split('\n').map(s=>s.trim()).filter(Boolean):value}:t)}));this.changed();}
- removeTask(index:number):void{this.draft.update(d=>({...d,tasks:d.tasks.filter((_,i)=>i!==index)}));this.changed();}
+ removeTask(index:number):void{
+  this.draft.update(d=>{
+   const removed=d.tasks[index];
+   if(!removed)return d;
+   const tasks=d.tasks.filter((_,i)=>i!==index).map(task=>({...task,dependencies:task.dependencies.filter(id=>id!==removed.id)}));
+   const used=new Set(tasks.flatMap(task=>task.testCommandIds));
+   const retired=new Set(removed.testCommandIds.filter(id=>!used.has(id)));
+   return {...d,tasks,commands:this.advanced()?d.commands:d.commands.filter(command=>!retired.has(command.commandId))};
+  });
+  this.changed();
+ }
+ addGuidedTask():void{
+  const title=this.newTaskTitle().trim();
+  if(!title)return;
+  this.addTask(title);
+  this.newTaskTitle.set('');
+ }
+ stageLabel(stage:string):string{
+  if(stage==='review')return 'Review queue';
+  if(!this.advanced()){
+   if(stage==='requirements')return this.projectKind==='feature'?'Feature brief':'Project brief';
+   if(stage==='plan')return 'Implementation plan';
+  }
+  return stage.charAt(0).toUpperCase()+stage.slice(1);
+ }
+ toggleAdvanced():void{
+  this.advanced.update(value=>!value);
+  if(!this.advanced()&&this.step()==='architecture')this.step.set('plan');
+  this.clearConsent();
+ }
+ providerName():string{return this.provider()==='claude'?'Claude Code':this.provider()==='opencode'?'OpenCode':'Codex';}
+ canGeneratePlan():boolean{
+  return !!this.state()&&!this.pending()&&!this.running()&&!this.invalidArguments().length
+   &&this.provider()!=='opencode'&&this.providerReady()&&!!this.draft().requirements.trim();
+ }
+ needsPlanDetails(task:FactoryTaskInput):boolean{
+  return !task.title.trim()||!task.description.trim()||!task.acceptanceCriteria.length||!task.pathScope.length||!task.testCommandIds.length;
+ }
+ commandPreview(command:VerificationCommandDTO):string{
+  return [command.executable,...command.args.map(arg=>/^[\w./:@=+-]+$/.test(arg)?arg:JSON.stringify(arg))].join(' ');
+ }
+ generatePlan(keepTasks=false):void{
+  if(!this.canGeneratePlan()||keepTasks&&!this.draft().tasks.length)return;
+  const draft=copy(this.draft()),kind=this.projectKind,provider=this.provider();
+  const currentState=this.state()!, saveDraft=this.dirty()||!currentState.draftRevision;
+  void this.action('Drafting the implementation plan',async(api,current)=>{
+   const saved=saveDraft?await api.saveDraft(draft):currentState;
+   if(!current())return saved;
+   const result=await api.generate({stage:'implementation-plan',kind,keepTasks,draftRevision:saved.draftRevision,provider,
+    instruction:keepTasks?'Complete the edited tasks and their verification. Use the per-task comments to clarify the work.':'Draft an implementation plan from the provided context.',
+    consents:factoryPlanningConsents(provider)});
+   if(current()){
+    if(result.runState==='blocked')this.error.set(result.message);
+    else this.step.set('plan');
+   }
+   return result;
+  },true);
+ }
+ guidedApprovalReady():boolean{
+  const draft=this.draft();
+  return !!this.state()&&!this.pending()&&!this.running()&&!this.invalidArguments().length&&this.contextConsent()
+   &&!!draft.title.trim()&&!!draft.requirements.trim()&&!!draft.tasks.length&&!draft.tasks.some(task=>this.needsPlanDetails(task));
+ }
+ approveGuided():void{
+  if(!this.guidedApprovalReady())return;
+  const draft=copy(this.draft()),provider=this.provider(),currentState=this.state()!,saveDraft=this.dirty();
+  const consents=[...factoryPlanningConsents(provider),'workspace-write' as const];
+  if(provider==='opencode')consents.push('opencode-private-server');
+  void this.action('Approving the implementation plan',async(api,current)=>{
+   const saved=saveDraft?await api.saveDraft(draft):currentState;
+   if(!current())return saved;
+   const result=await api.approve({draftRevision:saved.draftRevision,provider,consents,maxTaskAttempts:this.attempts(),maxRunMs:this.runMs()});
+   if(current()){
+    if(!result.approval)this.error.set(result.message);
+    else this.step.set('run');
+   }
+   return result;
+  },true);
+ }
  addCommand():void{let n=this.draft().commands.length+1;while(this.draft().commands.some(c=>c.commandId===`check${n}`))n++;this.draft.update(d=>({...d,commands:[...d.commands,{commandId:`check${n}`,executable:'',args:[],cwdRelative:'.',timeoutMs:60000,stdoutBytes:1048576,stderrBytes:1048576,environmentKeys:[]}]}));this.changed();}
  editCommand(index:number,field:keyof VerificationCommandDTO,event:Event,kind:'text'|'number'|'lines'|'args'='text'):void{
   const text=this.text(event);if(kind==='args')this.argumentTexts.update(v=>({...v,[index]:text}));this.changed();

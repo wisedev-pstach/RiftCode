@@ -1,6 +1,7 @@
 {
   "version": "1.0.0",
   "releaseNotes": [
+    "Creation starts with a feature brief in an existing checkout or a project brief in a new repository. The agent drafts editable tasks, an implementation plan, and verification checks.",
     "First launch: create a new local Git repository with a project name and native parent-folder picker, or open an existing checkout.",
     "New repositories open directly in Creation without a remote, scaffold, initial commit or automatic provider execution.",
     "Software factory candidate: choose Creation or the existing Review workspace.",

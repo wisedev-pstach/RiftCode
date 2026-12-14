@@ -1,11 +1,15 @@
 import type {TerminalProvider} from './terminal';
 export type FactoryProvider = TerminalProvider;
 export type FactoryProviderConsent = 'provider-execution' | 'provider-config-execution' | 'claude-print-startup' | 'workspace-write' | 'opencode-private-server';
+export type FactoryProviderIntent = 'implementation' | 'planning';
+export function factoryPlanningConsents(provider:FactoryProvider):FactoryProviderConsent[] {
+  return ['provider-execution','provider-config-execution',...(provider==='claude'?['claude-print-startup' as const]:[])];
+}
 /** Set only after independently verifying the exact installed release/flags; never renderer claims. */
 export interface FactoryCapabilityVerification {
   version:string;
   source:string;
-  features:readonly ('codex-exec-json-stdin' | 'codex-workspace-write' | 'codex-approval-on-request' | 'codex-output-schema-file' | 'opencode-v2-standalone-json-stdin' | 'opencode-stop-reason')[];
+  features:readonly ('codex-exec-json-stdin' | 'codex-workspace-write' | 'codex-read-only' | 'codex-approval-on-request' | 'codex-output-schema-file' | 'opencode-v2-standalone-json-stdin' | 'opencode-stop-reason')[];
 }
 /** The locator must verify native binaries or Node runtime/entrypoint provenance. No shell shims. */
 export type FactoryExecutable = {kind:'native'; file:string} | {kind:'node-cli'; file:string; entrypoint:string; validatedEntrypoint:true};
@@ -20,6 +24,7 @@ export interface FactoryProviderPlanInput {
   prompt:string;
   consents:readonly FactoryProviderConsent[];
   verification?:FactoryCapabilityVerification;
+  intent?:FactoryProviderIntent;
   limits:FactoryProviderLimits;
   /** A caller-vetted schema file inside the workspace, never inline JSON. */
   outputSchemaPath?:string;

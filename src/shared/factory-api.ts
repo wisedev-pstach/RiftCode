@@ -11,6 +11,7 @@ export interface FactoryTaskInput {
   dependencies:string[];
   pathScope:string[];
   testCommandIds:string[];
+  comment?:string;
 }
 export interface FactoryDraftInput {
   title:string;
@@ -27,12 +28,16 @@ export interface FactoryApprovalInput {
   maxTaskAttempts:number;
   maxRunMs:number;
 }
-export interface FactoryGenerateInput {
-  stage:'requirements'|'architecture'|'plan';
+interface FactoryGenerationOptions {
   instruction:string;
   provider:FactoryProvider;
   consents:FactoryProviderConsent[];
 }
+export type FactoryProjectKind = 'feature' | 'project';
+export type FactoryGenerateInput = FactoryGenerationOptions & (
+  {stage:'requirements'|'architecture'|'plan'} |
+  {stage:'implementation-plan'; kind:FactoryProjectKind; keepTasks:boolean; draftRevision:number}
+);
 export interface FactoryReviewInput {
   revisionId:string;
   decision:'accepted'|'changesrequested';

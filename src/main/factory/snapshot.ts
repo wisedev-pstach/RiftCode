@@ -14,9 +14,8 @@ async function git(root:string,args:string[]):Promise<Buffer>{return (await exec
 /** Native read-only Git helper; strips inherited Git redirections and disables hooks/fsmonitor. */
 export {git as readOnlyGit};
 function pathOK(p:string):void{if(!p||p.length>4096||isAbsolute(p)||p.includes('\\')||p.includes('\0')||p.split('/').some(v=>!v||v==='.'||v==='..'||v.toLowerCase()==='.git'))throw new Error('Unsafe snapshot path.');}
-function fingerprint(files:FactorySnapshotFile[]):string{return sha256(JSON.stringify(files.map(f=>[f.path,f.mode,f.sha256,f.bytes])));}
-/** Captures actual working bytes, never HEAD; unsupported objects block the whole capture. */
-export async function captureSnapshot(store:FactoryStore):Promise<FactorySnapshot>{
+function fingerprint(files:Pick<FactorySnapshotFile,'path'|'mode'|'sha256'|'bytes'>[]):string{return sha256(JSON.stringify(files.map(f=>[f.path,f.mode,f.sha256,f.bytes])));}
+async function workingImages(store:FactoryStore):Promise<{path:string;mode:number;content:Buffer}[]>{
  await assertStore(store);const root=store.scope.canonicalRoot;await safeDirectory(root);
  if((await git(root,['rev-parse','--show-toplevel'])).toString().trim()!==root)throw new Error('Snapshot requires canonical repository root.');
  const listed=await git(root,['ls-files','-z','--cached','--others','--exclude-standard']);if(!isUtf8(listed))throw new Error('Snapshot requires UTF-8 paths.');
@@ -46,6 +45,16 @@ export async function captureSnapshot(store:FactoryStore):Promise<FactorySnapsho
   }finally{await fd.close();}
  }
  if(!(await git(root,['ls-files','-z','--cached','--others','--exclude-standard'])).equals(listed))throw new Error('Snapshot file set changed during capture.');
+ return images;
+}
+/** Planning compares working bytes without storing implementation evidence. */
+export async function workingTreeFingerprint(store:FactoryStore):Promise<string>{
+ const images=await workingImages(store);
+ return fingerprint(images.map(({path,mode,content})=>({path,mode,sha256:sha256(content),bytes:content.length})));
+}
+/** Captures actual working bytes, never HEAD; unsupported objects block the whole capture. */
+export async function captureSnapshot(store:FactoryStore):Promise<FactorySnapshot>{
+ const images=await workingImages(store);
  return withStoreLock(store,async()=>{const files:FactorySnapshotFile[]=[];for(const image of images){const object=await writeArtifactUnlocked(store,{kind:'source',content:image.content});files.push({path:image.path,mode:image.mode,sha256:object.sha256,bytes:object.bytes,objectId:object.id,binary:image.content.includes(0)||!isUtf8(image.content)});}const snapshot:FactorySnapshot={version:1,id:newId('snapshot'),scope:store.scope,files,fingerprint:fingerprint(files),createdAt:new Date().toISOString()};await publishRecord(store,snapshot);return snapshot;});
 }
 export async function readSnapshot(store:FactoryStore,id:string):Promise<FactorySnapshot>{

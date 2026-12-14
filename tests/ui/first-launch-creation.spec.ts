@@ -21,6 +21,8 @@ test('welcome creates directly into Creation with literal name and no automatic 
  await page.getByRole('textbox',{name:'Project name',exact:true}).fill('New project');
  await page.getByRole('button',{name:'Choose parent and create',exact:true}).click();
  await expect(page.locator('rift-factory-workbench')).toBeVisible();
+ await expect(page.getByRole('heading',{name:'Plan a new project',exact:true})).toBeVisible();
+ await expect(page.getByRole('textbox',{name:'Project brief',exact:true})).toBeVisible();
  await expect(page.getByRole('button',{name:'New project',exact:true})).toBeVisible();
  expect(await page.evaluate(()=>(window as any).createCalls)).toEqual(['New project']);
  const factoryCalls=await page.evaluate(()=>(window as any).factoryCalls as string[]);

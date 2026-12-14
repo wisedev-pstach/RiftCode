@@ -68,13 +68,12 @@ When Rift starts outside a Git checkout, choose **Create repository** or **Choos
 
 Opening a repository offers **Creation** or **Review**. Review keeps the existing Notes / Agent / Review rail and native provider terminals. Switching workflows retains mounted terminal sessions and drafts; it does not submit a prompt, approve a plan or stop a running factory.
 
-Creation separates the work into explicit stages:
+1. In an existing checkout, describe the feature and provide its context. In a new repository, describe the project's first version.
+2. Select **Generate plan** to draft a small task list, an implementation approach and verification checks. Add or remove tasks and leave comments as needed. **Complete plan details** fills in the steps and checks for edited tasks.
+3. Review the proposed checks and approve the plan. **Start run** begins implementation and verification.
+4. Review each queued task when ready. Saved patches, prior source, command receipts and supporting documents stay tied to that task revision.
 
-1. Write requirements, or explicitly request provider-generated questions and requirements.
-2. Edit an architecture, supporting diagram and dependency-ordered task plan. Diagram preview supports a bounded flowchart subset; unsupported syntax remains visible as source.
-3. Define exact native verification commands and approve the saved plan, provider configuration/execution permissions and bounded attempt/time budget. **Approve does not Start.**
-4. Start a sequential implementation → native verification → bounded repair loop. Model output is never a passing test receipt.
-5. Review each queued task when ready. Saved patches, prior source, command receipts and supporting documents remain tied to that immutable revision, even when later tasks edit the same file. Accepting a review does not commit or merge anything.
+Open **Advanced planning** for manual architecture, diagrams, task scope and command editing.
 
 Planning documents, diagrams, receipts and review evidence live in app-owned local storage **outside the checkout**, not as PR files. Five canonical portable skills are bundled as ordinary `SKILL.md` files; adapters embed their instructions rather than modifying provider homes. Manual planning remains available without a provider. Stop waits for native execution cleanup; interrupted runs are not automatically resumed.
 

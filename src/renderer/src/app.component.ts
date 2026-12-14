@@ -605,6 +605,11 @@ const PR_CONTEXT_FILE=/[\\/]devops-context[\\/]pull-request-(\d+)-[0-9a-f]{16}\.
 export class AppComponent implements OnInit, OnDestroy {
   // A workflow changes visibility only; retained terminals and native runs own their lifetimes.
   readonly factoryApi = window.rift.factory;
+  private readonly newlyCreatedRoot = signal<string|null>(null);
+  readonly factoryProject = computed(()=>{
+    const repository=this.repository();
+    return !!repository&&(repository.unborn??repository.root===this.newlyCreatedRoot());
+  });
   readonly workflow = signal<'home' | 'creation' | 'review'>(this.factoryApi ? 'home' : 'review');
   readonly factoryVisited = signal(false);
   @ViewChild(FactoryWorkbench) factoryWorkbench?: FactoryWorkbench;
@@ -934,6 +939,7 @@ export class AppComponent implements OnInit, OnDestroy {
       const repository=await window.rift.createRepository!(this.repositoryProjectName());
       if(!current())return;
       if(repository){
+        this.newlyCreatedRoot.set(repository.root);
         this.acceptRepository(repository);
         this.repositoryCreateForm.set(false);
         this.selectWorkflow(this.factoryApi?'creation':'review');

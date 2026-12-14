@@ -152,7 +152,7 @@
       <div class="workflow-intro"><span class="workflow-eyebrow">YOUR WORKSPACE / {{ repository()!.name }}</span><h1 id="workflow-title">Choose your workflow</h1><p>Build something new. Or take a closer look at what changed.</p></div>
       <div class="workflow-choices">
         <section aria-labelledby="creation-title" class="workflow-card">
-          <span class="workflow-number" aria-hidden="true">01 / CREATE</span><h2 id="creation-title">Creation</h2><p>A software factory, from requirements to tested changes.</p><ul><li>Shape requirements and acceptance criteria</li><li>Plan architecture, diagrams and scoped tasks</li><li>Implement, verify and queue code for your review</li></ul><button class="primary-button" (click)="selectWorkflow('creation')">Open Creation <span aria-hidden="true">↗</span></button>
+          <h2 id="creation-title">Creation</h2><p>{{factoryProject()?'Plan and build your new project.':'Plan and implement a feature in this repository.'}}</p><ul><li>Describe what you want to build</li><li>Review the agent’s tasks and verification checks</li><li>Run the plan and review the changes</li></ul><button class="primary-button" (click)="selectWorkflow('creation')">Open Creation <span aria-hidden="true">↗</span></button>
         </section>
         <section aria-labelledby="review-title" class="workflow-card">
           <span class="workflow-number" aria-hidden="true">02 / REVIEW</span><h2 id="review-title">Review</h2><p>Your existing code-review workspace, unchanged.</p><ul><li>Explore branches, files and exact diffs</li><li>Keep Notes and retained Agent / Review sessions</li><li>Return anytime without stopping your work</li></ul><button class="workflow-review-button" (click)="selectWorkflow('review')">Open Review <span aria-hidden="true">→</span></button>
@@ -162,7 +162,7 @@
     </section>
     @if (factoryApi && factoryVisited()) {
       <section class="creation-surface" [hidden]="workflow() !== 'creation'" [attr.inert]="workflow() !== 'creation' ? '' : null" aria-label="Creation workspace">
-        <rift-factory-workbench [api]="factoryApi" [root]="repository()!.root" [repositoryLabel]="repository()!.name" (exit)="selectWorkflow($event)" />
+        <rift-factory-workbench [api]="factoryApi" [root]="repository()!.root" [repositoryLabel]="repository()!.name" [branch]="repository()!.branch" [projectKind]="factoryProject()?'project':'feature'" (exit)="selectWorkflow($event)" />
       </section>
     }
     <div class="retained-review" [hidden]="workflow() !== 'review'" [attr.inert]="workflow() !== 'review' ? '' : null">

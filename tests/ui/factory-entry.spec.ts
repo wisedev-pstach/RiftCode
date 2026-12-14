@@ -2,6 +2,70 @@ import {test,expect} from '@playwright/test';
 import {installEntryFixture} from '../fixtures/factory-entry';
 import {reviewFixture} from '../fixtures/review-workspace';
 import {reviewChatShim} from '../fixtures/review-chat-shim';
+
+test('existing repository starts with feature context and generates an editable runnable plan',async({page})=>{
+ await installEntryFixture(page);
+ await page.addInitScript(()=>{
+  const w=window as any;
+  const calls:string[]=[];
+  let state:any={
+   workspaceId:'/fixture/repo',repositoryRoot:'/fixture/repo',
+   draft:{title:'',requirements:'',architecture:'',diagram:'',tasks:[],commands:[]},draftRevision:0,
+   approvedRevision:null,approval:null,runState:'idle',activeTaskId:null,message:'',tasks:[],reviews:[],artifacts:[],
+   providers:[{provider:'codex',available:true,version:null,supported:false,reason:'Synthetic browser fixture'}]
+  };
+  const copy=()=>structuredClone(state);
+  w.guidedFactory={calls,read:copy};
+  w.rift.factory={
+   load:async()=>copy(),
+   saveDraft:async(draft:any)=>{calls.push('save');state={...state,draft,draftRevision:state.draftRevision+1};return copy();},
+   generate:async(input:any)=>{
+    calls.push(input.keepTasks?'complete':'plan');w.guidedFactory.generation=input;
+    const makeTask=(id:string,title:string)=>({id,title,description:'Implement '+title,acceptanceCriteria:['The focused check passes'],dependencies:[],pathScope:['src/'],testCommandIds:['check']});
+    const tasks=input.keepTasks?state.draft.tasks.map((task:any)=>({...makeTask(task.id,task.title),comment:task.comment})): [makeTask('csv','Add CSV export'),makeTask('docs','Update help text')];
+    state={...state,draftRevision:state.draftRevision+1,draft:{...state.draft,title:'Report export',architecture:'Extend the existing report.',tasks,
+     commands:[{commandId:'check',executable:'/usr/bin/node',args:['--test','test/export.test.js'],cwdRelative:'.',timeoutMs:1000,stdoutBytes:4096,stderrBytes:4096,environmentKeys:[]}]}};
+    return copy();
+   },
+   approve:async(approval:any)=>{calls.push('approve');state={...state,approval,approvedRevision:state.draftRevision};return copy();},
+   start:async()=>{calls.push('start');state={...state,runState:'running'};return copy();}
+  };
+ });
+ await page.goto('/');
+ await page.getByRole('button',{name:'Open Creation',exact:true}).click();
+ await expect(page.getByRole('heading',{name:'Plan a feature'})).toBeVisible();
+ await expect(page.getByText('feature/terminal',{exact:true})).toBeVisible();
+ await expect(page.getByRole('textbox',{name:'Project title',exact:true})).toHaveCount(0);
+ await expect(page.getByRole('button',{name:'Add command',exact:true})).toHaveCount(0);
+ await expect(page.getByRole('button',{name:'Generate plan',exact:true})).toBeDisabled();
+ await page.getByRole('textbox',{name:'Feature context',exact:true}).fill('Add an export action to the existing report.');
+ await page.getByRole('button',{name:'Generate plan',exact:true}).click();
+ await expect(page.getByRole('heading',{name:'Implementation plan',exact:true})).toBeVisible();
+ const generation=await page.evaluate(()=>(window as any).guidedFactory.generation);
+ expect(generation.kind).toBe('feature');
+ expect(generation.consents).not.toContain('workspace-write');
+ const csv=page.locator('.task-card').filter({hasText:'Add CSV export'});
+ await csv.getByText('Edit task or add a comment').click();
+ await csv.getByRole('textbox',{name:'Task comment',exact:true}).fill('Preserve the report filters.');
+ await page.getByRole('button',{name:'Remove task Update help text',exact:true}).click();
+ await page.getByRole('textbox',{name:'New task title',exact:true}).fill('Cover CSV escaping');
+ await page.getByRole('button',{name:'Add task',exact:true}).click();
+ await expect(page.getByText('Needs planning',{exact:true})).toBeVisible();
+ await page.getByRole('button',{name:'Complete plan details',exact:true}).click();
+ await expect(page.getByText('Needs planning',{exact:true})).toHaveCount(0);
+ await page.getByText('Review 1 proposed command',{exact:true}).click();
+ await expect(page.getByText('/usr/bin/node --test test/export.test.js',{exact:true})).toBeVisible();
+ await expect(page.getByRole('button',{name:'Approve plan',exact:true})).toBeDisabled();
+ await page.getByRole('checkbox',{name:/I approve Codex editing/}).check();
+ await page.getByRole('button',{name:'Approve plan',exact:true}).click();
+ await expect(page.getByRole('button',{name:'Start run',exact:true})).toBeEnabled();
+ expect(await page.evaluate(()=>(window as any).guidedFactory.calls)).toEqual(['save','plan','save','complete','approve']);
+ const plan=await page.evaluate(()=>(window as any).guidedFactory.read().draft);
+ expect(plan.tasks.map((task:any)=>task.title)).toEqual(['Add CSV export','Cover CSV escaping']);
+ expect(plan.tasks[0].comment).toBe('Preserve the report filters.');
+ await page.getByRole('button',{name:'Start run',exact:true}).click();
+ await expect(page.getByText('Run state: running',{exact:true})).toBeVisible();
+});
 test('arrival chooses Creation or Review without loading factory before explicit entry',async({page})=>{
  await installEntryFixture(page);await page.goto('/');
  await expect(page.getByRole('heading',{name:'Choose your workflow'})).toBeVisible();
@@ -42,7 +106,7 @@ test('factory exit retains the Agent PTY, Review chat, and both workspaces’ dr
   await expect(page.locator('.retained-review')).toHaveAttribute('inert','');
   await expect(page.getByRole('button',{name:'Stop session',exact:true})).toHaveCount(0);
   await page.getByRole('button',{name:'Open Creation',exact:true}).click();
-  await page.getByRole('textbox',{name:'Project title',exact:true}).fill('Keep this local draft');
+  await page.getByRole('textbox',{name:'Feature title',exact:true}).fill('Keep this local draft');
   const factory=await page.locator('rift-factory-workbench').elementHandle();
   await page.getByRole('button',{name:'Review mode',exact:true}).click();
   await expect(page.getByRole('textbox',{name:'Review instructions'})).toHaveValue('Retain the unsent review brief');
@@ -52,7 +116,7 @@ test('factory exit retains the Agent PTY, Review chat, and both workspaces’ dr
   await expect(review.locator('.rc-answer')).toHaveText('Fixture review reply.');
   expect(await page.evaluate(()=>(window as any).reviewChatSends.length)).toBe(1);
   await page.getByRole('button',{name:'Workflows',exact:true}).click();await page.getByRole('button',{name:'Open Creation',exact:true}).click();
-  await expect(page.getByRole('textbox',{name:'Project title',exact:true})).toHaveValue('Keep this local draft');
+  await expect(page.getByRole('textbox',{name:'Feature title',exact:true})).toHaveValue('Keep this local draft');
   expect(await page.evaluate(el=>el===document.querySelector('rift-factory-workbench'),factory)).toBe(true);
   await page.getByRole('button',{name:'Workspace',exact:true}).click();await expect(page.getByRole('heading',{name:'Choose your workflow'})).toBeVisible();
   expect(fixture.starts).toEqual(before);expect(fixture.starts).toHaveLength(1);
@@ -65,11 +129,11 @@ test('factory exit retains the Agent PTY, Review chat, and both workspaces’ dr
 
 test('repository change resets Creation draft without replacing its component',async({page})=>{
  await installEntryFixture(page);await page.goto('/');await page.getByRole('button',{name:'Open Creation',exact:true}).click();
- await page.getByRole('textbox',{name:'Project title',exact:true}).fill('Old repository only');
+ await page.getByRole('textbox',{name:'Feature title',exact:true}).fill('Old repository only');
  const factory=await page.locator('rift-factory-workbench').elementHandle();
  await page.getByRole('button',{name:'terminal-fixture',exact:true}).click();
  await expect(page.getByRole('button',{name:'replacement',exact:true})).toBeVisible();
- await expect(page.getByRole('textbox',{name:'Project title',exact:true})).toHaveValue('');
+ await expect(page.getByRole('textbox',{name:'Feature title',exact:true})).toHaveValue('');
  expect(await page.evaluate(el=>el===document.querySelector('rift-factory-workbench'),factory)).toBe(true);
 });
 
@@ -91,7 +155,7 @@ for(const width of [940,1024,1440])for(const theme of ['dark','light'])test(`act
  }
  expect(await page.locator('.topbar').evaluate(el=>getComputedStyle(el).paddingLeft)).toBe('82px');
  await page.screenshot({path:testInfo.outputPath(`${theme}-${width}-home.png`)});
- await page.getByRole('button',{name:'Open Creation',exact:true}).click();await expect(page.getByRole('textbox',{name:'Project title',exact:true})).toBeVisible();
+ await page.getByRole('button',{name:'Open Creation',exact:true}).click();await expect(page.getByRole('textbox',{name:'Feature title',exact:true})).toBeVisible();
  await page.screenshot({path:testInfo.outputPath(`${theme}-${width}-creation.png`)});
  await page.getByRole('button',{name:'Review mode',exact:true}).click();await expect(page.locator('.review-rail small')).toHaveText(['Comments','Agent','Review']);
  await expect(page.locator('.review-rail small').first()).toHaveCSS('writing-mode','vertical-rl');
