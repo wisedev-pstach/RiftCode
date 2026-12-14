@@ -1,8 +1,8 @@
-import {isAbsolute,relative,resolve,sep} from 'node:path';
 import {StringDecoder} from 'node:string_decoder';
 import type {FactoryTaskActivityEntry} from '../../shared/factory-api';
 import type {FactoryProvider} from '../../shared/factory-provider';
 import {commandName,exitDetail,expectedCommandOutcome} from './diagnostics';
+import {describeCommand,searchDetail,workspacePath} from './task-command';
 
 const MAX_ENTRIES=40;
 type ActivityStatus=FactoryTaskActivityEntry['status'];
@@ -15,17 +15,18 @@ export class TaskActivityLog {
  private readonly entries:FactoryTaskActivityEntry[]=[];
  private nextId=1;
 
- add(label:string,detail?:string,status?:ActivityStatus):number{
+ add(label:string,detail?:string,status?:ActivityStatus,result?:string):number{
   const id=this.nextId++;
-  this.entries.push({id,label,detail,status});
+  this.entries.push({id,label,detail,status,...(result?{result}:{})});
   if(this.entries.length>MAX_ENTRIES)this.entries.shift();
   return id;
  }
- settle(id:number,status:ActivityStatus,detail?:string):void{
+ settle(id:number,status:ActivityStatus,result?:string,action?:Action):void{
   const entry=this.entries.find(item=>item.id===id);
   if(entry){
    entry.status=status;
-   if(detail)entry.detail=detail;
+   if(result)entry.result=result;
+   if(action){entry.label=action.label;entry.detail=action.detail??entry.detail;}
   }
  }
  close():void{
@@ -34,24 +35,15 @@ export class TaskActivityLog {
  view():FactoryTaskActivityEntry[]{return structuredClone(this.entries);}
 }
 
-// Show workspace-relative paths and known executable names. Tool arguments, file
-// contents, agent messages and diagnostic output stay in the provider protocol.
-function workspacePath(root:string,value:unknown):string|undefined{
- if(typeof value!=='string'||!value||value.length>4096||/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/.test(value))return;
- const path=relative(root,resolve(root,value));
- if(!path||path==='..'||path.startsWith('..'+sep)||isAbsolute(path))return;
- return path.length>140?path.slice(0,137)+'…':path;
-}
-
 function toolAction(root:string,name:unknown,input:JsonRecord):Action{
  const path=()=>workspacePath(root,input.file_path??input.filePath??input.path);
  switch(typeof name==='string'?name.toLowerCase():''){
   case 'read':return {label:'Read file',detail:path()};
   case 'edit':case 'multiedit':case 'apply_patch':return {label:'Edit files',detail:path()};
   case 'write':return {label:'Write file',detail:path()};
-  case 'grep':return {label:'Search files',detail:path()};
-  case 'glob':case 'list':return {label:'Find files',detail:path()};
-  case 'shell':case 'bash':return {label:'Run command',detail:commandName(input.command)};
+  case 'grep':return {label:'Search files',detail:searchDetail(root,input.pattern,input.path)};
+  case 'glob':case 'list':return {label:'Find files',detail:searchDetail(root,input.pattern,input.path)};
+  case 'shell':case 'bash':return describeCommand(root,input.command)??{label:'Run command'};
   case 'websearch':case 'web_search':return {label:'Search the web'};
   case 'webfetch':case 'webfetch_tool':return {label:'Read web page'};
   case 'task':case 'agent':return {label:'Delegate work'};
@@ -65,11 +57,11 @@ const failed=(value:unknown)=>typeof value==='string'&&failedStatuses.includes(v
 /** Project a bounded provider JSONL capture into activity. This never governs task success. */
 export function observeTaskProvider(provider:FactoryProvider,root:string,log:TaskActivityLog){
  const toolIds=new Map<string,number>();
- const update=(key:unknown,action:Action,status:ActivityStatus)=>{
+ const update=(key:unknown,action:Action|undefined,status:ActivityStatus,result?:string)=>{
   if(typeof key!=='string'||!key||key.length>200)return;
   const existing=toolIds.get(key);
-  if(existing!==undefined){log.settle(existing,status,action.detail);return;}
-  toolIds.set(key,log.add(action.label,action.detail,status));
+  if(existing!==undefined){log.settle(existing,status,result,action);return;}
+  toolIds.set(key,log.add(action?.label??'Run command',action?.detail,status,result));
   if(toolIds.size>MAX_ENTRIES)toolIds.delete(toolIds.keys().next().value!);
  };
  const settle=(key:unknown,status:ActivityStatus)=>{
@@ -101,8 +93,7 @@ export function observeTaskProvider(provider:FactoryProvider,root:string,log:Tas
     const failure=status==='failed'?exitDetail(item.exit_code,item.aggregated_output):undefined;
     const denied=['declined','denied','deferred','blocked'].includes(typeof item.status==='string'?item.status:'');
     const expected=outcome&&!denied&&failure===`exit code ${item.exit_code}`;
-    const detail=[command,expected?outcome:failure].filter(Boolean).join(' · ')||undefined;
-    update(item.id,{label:'Run command',detail},expected?'done':status);
+    update(item.id,describeCommand(root,item.command),expected?'done':status,expected?outcome:failure);
    }
    else if(item.type==='file_change'){
     const files=records(item.changes);

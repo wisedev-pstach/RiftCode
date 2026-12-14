@@ -79,6 +79,7 @@ nav button.advanced-toggle{border-color:var(--fw-line)}
 .task-activity li div{overflow-wrap:anywhere}
 .task-activity li code{color:var(--fw-muted);margin-left:6px}
 .task-activity li small{margin-left:auto;white-space:nowrap}
+.task-activity .activity-result{color:var(--fw-muted);font-size:12px}
 .task-activity .activity-failed{color:var(--fw-del)}
 .run-review{margin:16px 0}
 @media(prefers-reduced-motion:reduce){.plan-button[aria-busy=true]::before,.run-spinner{animation:none}}

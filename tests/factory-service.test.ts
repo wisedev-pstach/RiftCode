@@ -117,7 +117,7 @@ test('guided feature plan preserves edited tasks and starts only with approval o
    ['Preparing the workspace snapshot',undefined,undefined],
    ['Starting Claude Code',undefined,undefined],
    ['Edit files','work.txt','done'],
-   ['Run verification check','check','done'],
+   ['Run verification check','check · node','done'],
    ['Revision saved for review',undefined,undefined],
   ]);
   assert.deepEqual(await service.taskActivity!('unknown'),[]);
@@ -166,7 +166,7 @@ test('a recovered Codex command failure remains visible while Rift independently
   assert.equal(finished.runState,'completed',finished.message);
   assert.equal(finished.reviews.length,1);
   const activity=await service.taskActivity!('a');
-  assert.ok(activity.some(entry=>entry.label==='Run command'&&entry.detail==='dotnet · exit code 1 · build error CS0012'&&entry.status==='failed'));
+  assert.ok(activity.some(entry=>entry.label==='Run command'&&entry.detail==='dotnet build'&&entry.result==='exit code 1 · build error CS0012'&&entry.status==='failed'));
   assert.ok(activity.some(entry=>entry.label==='Run verification check'&&entry.status==='done'));
  }finally{await service.disposeAsync();await f.cleanup();}
 });
@@ -185,7 +185,7 @@ test('Stop waits for owned native fixture exit and prevents next task',async()=>
 
 test('malformed provider JSONL blocks and failed prerequisite blocks dependent task',async()=>{const f=await fixture(`process.stdin.resume();process.stdin.on('end',()=>console.log('malformed fixture output'));`);const service=await createFactoryService(f.options);try{await approved(service,f.draft);await service.start();const final=await wait(service);assert.equal(final.runState,'blocked');assert.equal(final.tasks[1].status,'blocked');assert.equal(final.tasks[1].attempts,0);assert.equal(final.reviews.length,0);}finally{await service.disposeAsync();await f.cleanup();}});
 
-test('real nonzero checks exhaust attempts and do not run failed dependencies',async()=>{const f=await fixture();f.draft.commands[0].args=['-e','process.exit(1)'];const service=await createFactoryService(f.options);try{await approved(service,f.draft);await service.start();const final=await wait(service);assert.equal(final.runState,'failed');assert.equal(final.tasks[0].attempts,3);assert.match(final.message,/Check “check” failed: exit code 1/);assert.ok((await service.taskActivity!('a')).some(entry=>entry.label==='Run verification check'&&entry.detail==='check · exit code 1'&&entry.status==='failed'));assert.equal(final.tasks[1].status,'blocked');assert.equal(final.tasks[1].attempts,0);assert.equal(final.reviews.length,0);}finally{await service.disposeAsync();await f.cleanup();}});
+test('real nonzero checks exhaust attempts and do not run failed dependencies',async()=>{const f=await fixture();f.draft.commands[0].args=['-e','process.exit(1)'];const service=await createFactoryService(f.options);try{await approved(service,f.draft);await service.start();const final=await wait(service);assert.equal(final.runState,'failed');assert.equal(final.tasks[0].attempts,3);assert.match(final.message,/Check “check” failed: exit code 1/);assert.ok((await service.taskActivity!('a')).some(entry=>entry.label==='Run verification check'&&entry.detail==='check · node'&&entry.result==='exit code 1'&&entry.status==='failed'));assert.equal(final.tasks[1].status,'blocked');assert.equal(final.tasks[1].attempts,0);assert.equal(final.reviews.length,0);}finally{await service.disposeAsync();await f.cleanup();}});
 
 test('out-of-scope delta blocks immutable publication without resetting user work',async()=>{const f=await fixture();f.draft.tasks[0].pathScope=['other.txt'];const service=await createFactoryService(f.options);try{await approved(service,f.draft);await service.start();const final=await wait(service);assert.equal(final.runState,'blocked');assert.match(final.message,/scope/);assert.equal(final.reviews.length,0);assert.equal(await readFile(join(f.root,'work.txt'),'utf8'),'A-good\n');}finally{await service.disposeAsync();await f.cleanup();}});
 

@@ -105,6 +105,7 @@ export interface FactoryTaskActivityEntry {
   id:number;
   label:string;
   detail?:string;
+  result?:string;
   status?:'running'|'done'|'failed'|'stopped';
 }
 export interface FactoryReviewSummary {

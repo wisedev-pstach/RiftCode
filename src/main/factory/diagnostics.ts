@@ -2,9 +2,16 @@ import type {ProcessReceipt,VerificationReceipt} from '../../shared/factory-veri
 
 const commandNames=new Set(['bash','bun','cargo','cat','cmake','ctest','diff','dotnet','find','git','go','gradle','grep','head','ls','make','mvn','node','npm','pgrep','pnpm','pytest','python','python3','rg','ruby','sed','swift','tail','uv','yarn']);
 
+export function commandLine(value:string):string{
+ const command=value.trim();
+ const wrapper=/^\S*(?:bash|zsh|sh|pwsh|powershell)(?:\.exe)?\s+-\w*c\s+(['"])([\s\S]*)\1$/.exec(command);
+ if(!wrapper)return command;
+ return wrapper[1]==="'"?wrapper[2].replace(/'\\''/g,"'"):wrapper[2].replace(/\\(["\\])/g,'$1');
+}
+
 export function commandName(value:unknown):string|undefined{
  if(typeof value!=='string')return;
- const command=value.trim().replace(/^\S*(?:bash|zsh|sh|pwsh|powershell)(?:\.exe)?\s+-\w*c\s+(['"])([\s\S]*)\1$/,'$2');
+ const command=commandLine(value);
  const name=(command.match(/^[^\s;&|]+/)?.[0]??'').split(/[\\/]/).at(-1)?.replace(/\.exe$/i,'');
  if(name&&commandNames.has(name))return name;
 }

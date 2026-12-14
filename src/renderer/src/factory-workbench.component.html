@@ -252,7 +252,10 @@
       <ol aria-label="Recent activity, newest first">
        @for(entry of taskActivity();track entry.id){
         <li>
-         <div>{{entry.label}}@if(entry.detail){<code>{{entry.detail}}</code>}</div>
+         <div>
+          {{entry.label}}@if(entry.detail){<code>{{entry.detail}}</code>}
+          @if(entry.result){<div class="activity-result" [class.activity-failed]="entry.status==='failed'">{{entry.result}}</div>}
+         </div>
          @if(entry.status){<small [class.activity-failed]="entry.status==='failed'">{{taskActivityLabels[entry.status]}}</small>}
         </li>
        }

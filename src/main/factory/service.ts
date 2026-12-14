@@ -19,6 +19,7 @@ import {GrantStore} from '../context/grants';
 import {approvedRequirements,readPlanningContext,registerPlanningFolder} from './planning-context';
 import {observeTaskProvider,TaskActivityLog} from './task-activity';
 import {verificationFailure} from './diagnostics';
+import {describeInvocation} from './task-command';
 const PLANNING_TIMEOUT_MS=5*60*1000;
 interface PlanningSession {
  progress:FactoryPlanningProgress|null;
@@ -244,10 +245,12 @@ async function createPlanService(options:FactoryServiceOptions,checkParent:()=>P
       if(verificationActivity)verificationActivity.checks=checks;
       await fence();const start=await snapshotForRun();await fence();const receipts:VerificationReceipt[]=[];
       for(const commandId of task.testCommandIds){
-       const entry=taskLog.add('Run verification check',commandId,'running');
-       verifier=new VerificationRunner(receipt=>{if(receipt.cleanup==='failed'||receipt.reason==='cleanup-failed'){verifierCleanupFailure='Verifier owned process cleanup could not be confirmed; manual recovery required.';observeUncertainty(verifierCleanupFailure);}},gitCheck);const receipt=await verifier.verify({taskId:task.id,taskRevision,command:commands.get(commandId)!,approvalRevision:approval.draftRevision,signal,isCurrent:current,captureSource:async()=>{await gitCheck();await fence();const snapshot=await snapshotForRun();await gitCheck();await fence();return {taskRevision,fingerprint:snapshot.fingerprint};}});await fence();
+       const command=commands.get(commandId)!;
+       const {detail}=describeInvocation(store.scope.canonicalRoot,command.cwd,command.executable,command.args);
+       const entry=taskLog.add('Run verification check',[commandId,detail].filter(Boolean).join(' · '),'running');
+       verifier=new VerificationRunner(receipt=>{if(receipt.cleanup==='failed'||receipt.reason==='cleanup-failed'){verifierCleanupFailure='Verifier owned process cleanup could not be confirmed; manual recovery required.';observeUncertainty(verifierCleanupFailure);}},gitCheck);const receipt=await verifier.verify({taskId:task.id,taskRevision,command,approvalRevision:approval.draftRevision,signal,isCurrent:current,captureSource:async()=>{await gitCheck();await fence();const snapshot=await snapshotForRun();await gitCheck();await fence();return {taskRevision,fingerprint:snapshot.fingerprint};}});await fence();
        const passed=receipt.checksPassed&&!receipt.stale;
-       taskLog.settle(entry,passed?'done':'failed',passed?undefined:`${commandId} · ${verificationFailure(receipt)}`);
+       taskLog.settle(entry,passed?'done':'failed',passed?undefined:verificationFailure(receipt));
        // Preserve every genuine failure/stale receipt as durable diagnostic evidence, never queue it as success.
        const diagnostic=await writeArtifact(store,{kind:'receipt',content:JSON.stringify(receipt)});await fence();trustedReceiptArtifacts.set(receipt.receiptId,diagnostic.id);const manifest=(await check())!;await persistManifest({...manifest,artifactIds:[...manifest.artifactIds,diagnostic.id]});await fence();receipts.push(receipt);checks.completed=receipts.length;verifier.dispose();verifier=null;
       }

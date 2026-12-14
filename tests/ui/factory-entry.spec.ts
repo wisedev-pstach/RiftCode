@@ -144,21 +144,28 @@ test('existing repository starts with feature context and generates an editable 
  await expect(feed.getByText('Waiting for agent activity…')).toBeVisible();
  await page.evaluate(()=>{
   const fixture=(window as any).guidedFactory;
-  fixture.activity.csv=[{id:1,label:'Edit files',detail:'src/export.ts',status:'running'}];
+  fixture.activity.csv=[
+   {id:1,label:'Search files',detail:'“export” in src/report',result:'no matches',status:'done'},
+   {id:2,label:'Edit files',detail:'src/export.ts',status:'running'}
+  ];
  });
  await expect(feed.getByText('src/export.ts')).toBeVisible();
+ await expect(feed.getByText('“export” in src/report')).toBeVisible();
+ await expect(feed.getByText('no matches',{exact:true})).toBeVisible();
  await expect(feed.getByText('In progress')).toBeVisible();
  await page.evaluate(()=>{
   const fixture=(window as any).guidedFactory;
   fixture.activity.csv=[
-   {id:1,label:'Edit files',detail:'src/export.ts',status:'done'},
-   {id:2,label:'Run verification check',detail:'check',status:'running'}
+   {id:1,label:'Search files',detail:'“export” in src/report',result:'no matches',status:'done'},
+   {id:2,label:'Edit files',detail:'src/export.ts',status:'done'},
+   {id:3,label:'Run verification check',detail:'check · node export.test.js',status:'running'}
   ];
   fixture.run={...fixture.run,stage:'verifying',snapshot:undefined,checks:{completed:1,total:2}};
  });
  await expect(run.getByRole('status')).toHaveText('Verifying the changes');
  await expect(run.getByText('1 of 2 checks finished')).toBeVisible();
  await expect(feed.getByRole('listitem').first()).toContainText('Run verification check');
+ await expect(feed.getByText('check · node export.test.js')).toBeVisible();
  await run.getByRole('button',{name:'Activity for Cover CSV escaping'}).click();
  await expect(feed).toHaveCount(0);
  await expect(run.getByRole('region',{name:'Activity for Cover CSV escaping'})).toContainText('Waiting for the task to start.');
