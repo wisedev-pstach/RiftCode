@@ -66,7 +66,7 @@ export function nativeNodeCli(nodeExecutable: string, cliEntry: string, args: re
 export interface RunOptions {
   signal?: AbortSignal
   stdin?: string | Uint8Array
-  onOutput?: () => void
+  onOutput?: (chunk:Buffer,stream:'stdout'|'stderr') => void
   /** Rechecked after async cwd validation, immediately before spawn. */
   isCurrent?: () => boolean
 }
@@ -149,11 +149,15 @@ export class BoundedProcessRunner {
       child.stdin.on('error', () => { /* EPIPE is normal when the child exits without reading. */ })
       child.stdin.end(options.stdin)
       const collect = (chunk: Buffer, stream: 'stdout' | 'stderr') => {
-        options.onOutput?.()
         const cap = stream === 'stdout' ? command.stdoutBytes : command.stderrBytes
         const seen = stream === 'stdout' ? stdoutBytes : stderrBytes
         const remaining = Math.max(0, cap - seen)
-        if (remaining) (stream === 'stdout' ? stdout : stderr).push(Buffer.from(chunk.subarray(0, remaining)))
+        if (remaining) {
+          const retained=chunk.subarray(0,remaining)
+          const output = stream === 'stdout' ? stdout : stderr
+          output.push(Buffer.from(retained))
+          options.onOutput?.(retained,stream)
+        }
         if (stream === 'stdout') stdoutBytes += chunk.length; else stderrBytes += chunk.length
         if (seen + chunk.length > cap) terminate('output-overflow')
       }

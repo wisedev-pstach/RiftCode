@@ -49,7 +49,9 @@ test('guided feature plan preserves edited tasks and starts only with approval o
   }else{
    if(c.taskSpec.id==='export'&&c.taskSpec.comment!=='Keep the existing report filters.')process.exit(4);
    if(!c.acceptedRequirements.includes('Add an export action')||!c.acceptedRequirements.includes('Only export visible rows')||!c.taskSpec.taskRevision||JSON.parse(c.plan).draftRevision!==c.taskSpec.draftRevision||c.taskSpec.checks[0]?.commandId!=='check')process.exit(6);
+   console.log(JSON.stringify({type:'assistant',message:{content:[{type:'tool_use',id:'work-file',name:'Edit',input:{file_path:'work.txt',new_string:'fixture contents'}}]}}));
    fs.writeFileSync('work.txt',c.taskSpec.id+'-good\n');
+   console.log(JSON.stringify({type:'user',message:{content:[{type:'tool_result',tool_use_id:'work-file',content:'fixture output'}]}}));
    result={summary:'Local fixture implementation'};
   }
   console.log(JSON.stringify({type:'result',subtype:'success',is_error:false,session_id:'guided-fixture',result:JSON.stringify(result)}));
@@ -110,6 +112,15 @@ test('guided feature plan preserves edited tasks and starts only with approval o
   assert.equal(finished.runState,'completed',finished.message);
   assert.deepEqual(finished.reviews.map(item=>item.taskId),['export','format']);
   assert.equal(await service.runProgress!(),null);
+  const activity=await service.taskActivity!('export');
+  assert.deepEqual(activity.map(({label,detail,status})=>[label,detail,status]),[
+   ['Preparing the workspace snapshot',undefined,undefined],
+   ['Starting Claude Code',undefined,undefined],
+   ['Edit files','work.txt','done'],
+   ['Run verification check','check','done'],
+   ['Revision saved for review',undefined,undefined],
+  ]);
+  assert.deepEqual(await service.taskActivity!('unknown'),[]);
  }finally{await service.disposeAsync();await f.cleanup();}
 });
 
@@ -130,6 +141,36 @@ test('implementation returns the concrete blocker and leaves later tasks unstart
  }finally{await service.disposeAsync();await f.cleanup();}
 });
 
+test('a recovered Codex command failure remains visible while Rift independently verifies the task',async()=>{
+ const f=await fixture(String.raw`
+ process.stdin.resume();
+ process.stdin.on('end',()=>{
+  const emit=event=>console.log(JSON.stringify(event));
+  emit({type:'thread.started',thread_id:'codex-fixture'});
+  emit({type:'turn.started'});
+  emit({type:'item.completed',item:{id:'probe',type:'command_execution',command:'dotnet build',status:'failed',exit_code:1,aggregated_output:'error CS0012: Missing reference'}});
+  require('node:fs').writeFileSync('work.txt','recovered-good\n');
+  emit({type:'item.completed',item:{id:'final',type:'agent_message',text:JSON.stringify({summary:'Recovered from the compile probe'})}});
+  emit({type:'turn.completed'});
+ });`);
+ f.options.providerDiscovery!.verification=(_provider,_executable,version)=>({
+  version,source:'factory fixture',features:['codex-exec-json-stdin','codex-approval-on-request','codex-workspace-write']
+ });
+ const service=await createFactoryService(f.options);
+ try{
+  const saved=await service.saveDraft({...f.draft,tasks:f.draft.tasks.slice(0,1)});
+  const started=await service.approveAndStart!({draftRevision:saved.draftRevision,provider:'codex',
+   consents:['provider-execution','provider-config-execution','workspace-write'],maxTaskAttempts:1,maxRunMs:20000});
+  assert.equal(started.runState,'running',started.message);
+  const finished=await wait(service);
+  assert.equal(finished.runState,'completed',finished.message);
+  assert.equal(finished.reviews.length,1);
+  const activity=await service.taskActivity!('a');
+  assert.ok(activity.some(entry=>entry.label==='Run command'&&entry.detail==='dotnet · exit code 1 · build error CS0012'&&entry.status==='failed'));
+  assert.ok(activity.some(entry=>entry.label==='Run verification check'&&entry.status==='done'));
+ }finally{await service.disposeAsync();await f.cleanup();}
+});
+
 test('disposeAsync invalidates immediately, kills real owned child even after parent generation changes, and releases writer',async()=>{const f=await fixture(`require('node:fs').writeFileSync('started',String(process.pid));process.stdin.resume();setInterval(()=>{},1000);`);let current=true;f.options.isCurrent=()=>current;const service=await createFactoryService(f.options);try{await approved(service,f.draft);await service.start();let pid=0;const limit=Date.now()+5000;while(!pid){try{pid=Number(await readFile(join(f.root,'started'),'utf8'));}catch{}if(Date.now()>limit)throw new Error('Fixture did not start');await new Promise(r=>setTimeout(r,20));}current=false;const one=service.disposeAsync();const two=service.disposeAsync();await Promise.all([one,two]);assert.throws(()=>process.kill(pid,0),{code:'ESRCH'});await assert.rejects(service.load(),/obsolete|disposed/);current=true;const next=await createFactoryService(f.options);try{const v=await next.load();assert.equal(v.runState,'interrupted');assert.equal(v.reviews.length,0);await assert.rejects(next.start(),/reconciliation/);}finally{await next.disposeAsync();}}finally{await service.disposeAsync();await f.cleanup();}});
 
 test('source-changing approved check requires a genuinely fresh stable receipt',async()=>{const f=await fixture();f.draft.tasks=f.draft.tasks.slice(0,1);f.draft.commands[0].args=['-e',`const fs=require('node:fs');const x=fs.readFileSync('work.txt','utf8');if(!x.includes('checked'))fs.writeFileSync('work.txt','A-good-checked\\n');`];const service=await createFactoryService(f.options);try{await approved(service,f.draft);await service.start();const final=await wait(service);assert.equal(final.runState,'completed',final.message);const diagnostics=await Promise.all(final.artifacts.filter(a=>a.kind==='receipt').map(a=>service.readArtifact(a.id)));assert.ok(diagnostics.some(a=>JSON.parse(a.content).stale===true),'stale native receipt must remain durable and reachable');const r=await service.readRevision(final.reviews[0].id);assert.equal(r.receipts[0].stale,false);assert.equal(r.receipts[0].before.fingerprint,r.revision.sourceFingerprint);assert.equal(r.receipts[0].after.fingerprint,r.revision.sourceFingerprint);assert.equal((await service.readArtifact(r.changes[0].afterSourceId!)).content,'A-good-checked\n');}finally{await service.disposeAsync();await f.cleanup();}});
@@ -144,7 +185,7 @@ test('Stop waits for owned native fixture exit and prevents next task',async()=>
 
 test('malformed provider JSONL blocks and failed prerequisite blocks dependent task',async()=>{const f=await fixture(`process.stdin.resume();process.stdin.on('end',()=>console.log('malformed fixture output'));`);const service=await createFactoryService(f.options);try{await approved(service,f.draft);await service.start();const final=await wait(service);assert.equal(final.runState,'blocked');assert.equal(final.tasks[1].status,'blocked');assert.equal(final.tasks[1].attempts,0);assert.equal(final.reviews.length,0);}finally{await service.disposeAsync();await f.cleanup();}});
 
-test('real nonzero checks exhaust attempts and do not run failed dependencies',async()=>{const f=await fixture();f.draft.commands[0].args=['-e','process.exit(1)'];const service=await createFactoryService(f.options);try{await approved(service,f.draft);await service.start();const final=await wait(service);assert.equal(final.runState,'failed');assert.equal(final.tasks[0].attempts,3);assert.equal(final.tasks[1].status,'blocked');assert.equal(final.tasks[1].attempts,0);assert.equal(final.reviews.length,0);}finally{await service.disposeAsync();await f.cleanup();}});
+test('real nonzero checks exhaust attempts and do not run failed dependencies',async()=>{const f=await fixture();f.draft.commands[0].args=['-e','process.exit(1)'];const service=await createFactoryService(f.options);try{await approved(service,f.draft);await service.start();const final=await wait(service);assert.equal(final.runState,'failed');assert.equal(final.tasks[0].attempts,3);assert.match(final.message,/Check “check” failed: exit code 1/);assert.ok((await service.taskActivity!('a')).some(entry=>entry.label==='Run verification check'&&entry.detail==='check · exit code 1'&&entry.status==='failed'));assert.equal(final.tasks[1].status,'blocked');assert.equal(final.tasks[1].attempts,0);assert.equal(final.reviews.length,0);}finally{await service.disposeAsync();await f.cleanup();}});
 
 test('out-of-scope delta blocks immutable publication without resetting user work',async()=>{const f=await fixture();f.draft.tasks[0].pathScope=['other.txt'];const service=await createFactoryService(f.options);try{await approved(service,f.draft);await service.start();const final=await wait(service);assert.equal(final.runState,'blocked');assert.match(final.message,/scope/);assert.equal(final.reviews.length,0);assert.equal(await readFile(join(f.root,'work.txt'),'utf8'),'A-good\n');}finally{await service.disposeAsync();await f.cleanup();}});
 

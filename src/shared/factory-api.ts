@@ -101,6 +101,12 @@ export interface FactoryRunProgress {
   checks?:{completed:number;total:number};
   lastOutputAt?:number;
 }
+export interface FactoryTaskActivityEntry {
+  id:number;
+  label:string;
+  detail?:string;
+  status?:'running'|'done'|'failed'|'stopped';
+}
 export interface FactoryReviewSummary {
   id:string;
   taskId:string;
@@ -141,6 +147,7 @@ export interface FactoryApi {
   generate(input:FactoryGenerateInput):Promise<FactoryWorkspaceView>;
   planningProgress?():Promise<FactoryPlanningProgress|null>;
   runProgress?():Promise<FactoryRunProgress|null>;
+  taskActivity?(taskId:string):Promise<FactoryTaskActivityEntry[]>;
   chooseContextFolder?():Promise<Extract<FactoryContextSource,{kind:'folder'}>|null>;
   contextChat?:ReviewChatApi;
   saveContextDocument?(input:FactoryContextDocumentInput):Promise<FactoryWorkspaceView>;

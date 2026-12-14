@@ -2,6 +2,7 @@ import {posix,win32} from 'node:path';
 import type {FactoryExecutable, FactoryProvider, FactoryProviderCapability, FactoryProviderPlan, FactoryProviderPlanInput, FactoryProviderCapture, FactoryProviderOutput, FactoryProviderEvent, FactoryProviderIntent} from '../../shared/factory-provider';
 import {factoryPlanningConsents} from '../../shared/factory-provider';
 import {isCodexProjectInstructionWarning} from '../codex-diagnostics';
+import {commandName,exitDetail,expectedCommandOutcome} from './diagnostics';
 
 export function factoryProviderCapability(provider:FactoryProvider):FactoryProviderCapability {
   const common={provider,mayExecuteProviderConfiguration:true as const,autonomousCompletionGuaranteed:false as const};
@@ -91,11 +92,13 @@ export function parseFactoryProviderOutput(provider:FactoryProvider,capture:Fact
   const finish=(status:FactoryProviderOutput['status'],reason:string):FactoryProviderOutput=>({status,reason,sessionId,events,text});
   const codex=provider==='codex';
   const codexPlanning=provider==='codex'&&intent==='planning';
-  let commandFailure=false;
+  let taskToolFailure:string|undefined;
+  let unhandledToolFailure=false;
   const stderr=diagnosticText(capture.stderr??'');
+  let accessDiagnostic=AUTH_TRUST_DIAGNOSTIC.test(stderr);
   if(capture.truncated||Buffer.byteLength(capture.stdout)>16*1024*1024||Buffer.byteLength(capture.stderr??'')>1024*1024)return finish('blocked','Incomplete or oversized protocol capture.');
   if(capture.cancelled||capture.timedOut||capture.exitCode===null)return finish('blocked','Process did not complete normally.');
-  if((codex?PERMISSION_DIAGNOSTIC:BLOCKED_DIAGNOSTIC).test(stderr)||AUTH_TRUST_DIAGNOSTIC.test(stderr))blocked=true;
+  if((codex?PERMISSION_DIAGNOSTIC:BLOCKED_DIAGNOSTIC).test(stderr)||accessDiagnostic)blocked=true;
   if(ERROR_DIAGNOSTIC.test(stderr)||(!codexPlanning&&/\berror\b/i.test(stderr)))failed=true;
   const lines=capture.stdout.split(/\r?\n/).filter(line=>line.trim());
   if(lines.length>50000)return finish('blocked','Protocol event limit exceeded.');
@@ -105,14 +108,18 @@ export function parseFactoryProviderOutput(provider:FactoryProvider,capture:Fact
     const type=e.type as string;
     const blockedBefore=blocked,failedBefore=failed;
     const item=record(e.item);
+    const command=codex&&item.type==='command_execution'?commandName(item.command):undefined;
+    const expectedExit=expectedCommandOutcome(command,item.exit_code);
     if(codex){
       const notice=record(e.error).message??e.message;
       if(type==='error'&&isCodexProjectInstructionWarning(notice))continue;
       if(type==='item.completed'&&item.type==='error'&&isCodexProjectInstructionWarning(item.message))continue;
       // Agent replies, reasoning, and successful file reads are data, not permission diagnostics.
       const diagnostics=type==='error'||type==='turn.failed'||type==='system'?[notice]:
-        item.type==='error'?[item.message]:item.type==='command_execution'&&type==='item.completed'&&item.exit_code!==0?[item.aggregated_output]:[];
+        item.type==='error'?[item.message]:type==='item.completed'?[typeof item.error==='string'?item.error:record(item.error).message,
+          item.type==='command_execution'&&item.exit_code!==0?item.aggregated_output:undefined]:[];
       if(diagnostics.some(value=>typeof value==='string'&&(PERMISSION_DIAGNOSTIC.test(value)||AUTH_TRUST_DIAGNOSTIC.test(value))))blocked=true;
+      if(diagnostics.some(value=>typeof value==='string'&&AUTH_TRUST_DIAGNOSTIC.test(value)))accessDiagnostic=true;
     }
     let kind:FactoryProviderEvent['kind']='progress';
     // Scan values, not keys (an empty permission_denials array is not a refusal).
@@ -157,12 +164,19 @@ export function parseFactoryProviderOutput(provider:FactoryProvider,capture:Fact
         kind=item.type==='agent_message'?'message':'tool';
         if(item.type==='agent_message'&&type==='item.completed'&&typeof item.text==='string'&&item.text.trim()){text=item.text;messageSeen=true;}
         const commandFailed=item.type==='command_execution'&&typeof item.exit_code==='number'&&item.exit_code!==0;
-        // A read-only probe can miss and the planner can continue to a valid terminal result.
-        const planningCommandExit=codexPlanning&&type==='item.completed'&&commandFailed&&['completed','failed'].includes(String(item.status));
+        const connectedTool=item.type==='mcp_tool_call'||item.type==='dynamic_tool_call';
+        const completedTool=type==='item.completed'&&(item.type==='command_execution'||connectedTool);
+        const completedToolError=completedTool&&connectedTool&&populated(item.error);
         if(['declined','denied','blocked','deferred'].includes(String(item.status))||
           populated(item.permission_denials)||populated(item.blocked_reason)||populated(item.deferred_reason)){blocked=true;kind='blocked';}
-        if(!planningCommandExit&&(item.status==='failed'||commandFailed)){commandFailure=true;kind='blocked';}
-        if(populated(item.error)||item.type==='error'){failed=true;kind='error';}
+        if((item.status==='failed'||commandFailed||completedToolError)&&!expectedExit){
+          const label=connectedTool?'A connected tool':command??'A provider command';
+          const detail=exitDetail(item.exit_code,item.aggregated_output);
+          taskToolFailure=detail?`${label} failed (${detail}).`:`${label} failed.`;
+          if(!completedTool)unhandledToolFailure=true;
+          kind='error';
+        }
+        if(populated(item.error)&&!completedToolError||item.type==='error'){failed=true;kind='error';}
       }
       if(type==='turn.completed'){terminal=turnStarted&&messageSeen&&!!sessionId;kind='terminal';turnStarted=false;}
     }else{
@@ -181,10 +195,14 @@ export function parseFactoryProviderOutput(provider:FactoryProvider,capture:Fact
     else if(failed&&!failedBefore)kind='error';
     events.push({kind,type,...(sessionId?{sessionId}:{})});
   }
-  if(blocked)return finish('blocked','The provider could not access something this task needs. Check its permissions or revise the task scope before starting again.');
-  if(commandFailure)return finish('blocked','A command failed during the provider session. Review the task’s steps and required tools before starting again.');
-  if(capture.exitCode!==0||failed)return finish('failed','Provider process or protocol reported failure.');
+  if(accessDiagnostic)return finish('blocked','The provider requires sign-in or workspace trust. Open its native terminal to continue.');
+  if(blocked)return finish('blocked','The provider denied or deferred a tool request. Check the workspace permissions for the task.');
+  if(unhandledToolFailure)return finish('blocked',taskToolFailure??'A provider tool stopped before reporting a result.');
+  if(capture.exitCode!==0)return finish('failed',`The provider exited unsuccessfully (${exitDetail(capture.exitCode,stderr)}).${taskToolFailure?' '+taskToolFailure:''}`);
+  if(failed)return finish('failed',taskToolFailure??'The provider reported an execution or protocol error.');
   if(malformed)return finish('blocked','Malformed protocol capture; completion cannot be proven.');
-  if(!terminal||!sessionId)return finish('blocked','No verified terminal result/session; use manual native session.');
+  if(!terminal||!sessionId)return finish('blocked',taskToolFailure?`${taskToolFailure} The provider did not finish the task.`:'No verified terminal result/session; use manual native session.');
+  // An ordinary tool failure can be repaired within the turn. Only Rift's
+  // independent approved checks can establish that the resulting task passed.
   return finish('candidate','Provider completion candidate only; independent diff and execution receipts are required.');
 }

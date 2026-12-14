@@ -38,10 +38,17 @@ test('synthetic Codex complete turn retains session and normalized events',()=>{
   assert.equal(out.status,'candidate');assert.equal(out.sessionId,'fixture-thread');assert.equal(out.text,'implemented');
   assert.ok(out.events.some(e=>e.kind==='started'));
 });
-test('synthetic Codex failed or declined command blocks even after a zero-exit complete turn',()=>{
-  for(const status of ['failed','declined']){
-    assert.equal(parseFactoryProviderOutput('codex',{stdout:jsonl(...codexStart,{type:'item.completed',item:{type:'command_execution',status,exit_code:1}},...codexEnd),exitCode:0}).status,'blocked');
-  }
+test('Codex can recover a command failure in an implementation turn but permission denials remain blocked',()=>{
+  const command={type:'command_execution',command:'dotnet build',status:'failed',exit_code:1,aggregated_output:'ReadSwagger.cs(28,1): error CS0012: Missing reference'};
+  const result=(item:object,end=codexEnd)=>parseFactoryProviderOutput('codex',{stdout:jsonl(...codexStart,{type:'item.completed',item},...end),exitCode:0});
+  assert.equal(result(command).status,'candidate');
+  assert.equal(result({...command,status:'declined'}).status,'blocked');
+  assert.equal(result({...command,aggregated_output:'Operation not permitted'}).status,'blocked');
+  const incomplete=result(command,[]);
+  assert.equal(incomplete.status,'blocked');
+  assert.match(incomplete.reason,/dotnet .*exit code 1.*CS0012.*did not finish/);
+  assert.equal(result({type:'mcp_tool_call',status:'failed',error:{message:'Tool unavailable'}}).status,'candidate');
+  assert.equal(result({type:'mcp_tool_call',status:'failed',error:{message:'Permission denied'}}).status,'blocked');
 });
 test('Codex read-only planning can recover from a search with no matches',()=>{
   const search={id:'search',type:'command_execution',command:'rg --files -g "*.csproj"',status:'failed',exit_code:1,aggregated_output:''};

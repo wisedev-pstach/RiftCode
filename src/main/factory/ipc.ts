@@ -53,6 +53,7 @@ export function registerFactoryIpc(ipc:Registrar,getApi:()=>Promise<FactoryApi>,
   generate:{arity:1,parse:generate,call:(api,value)=>api.generate(value as FactoryGenerateInput)},
   'planning-progress':{arity:0,call:async api=>api.planningProgress?.()??null},
   'run-progress':{arity:0,call:async api=>api.runProgress?.()??null},
+  'task-activity':{arity:1,parse:value=>{id(value);return value;},call:async(api,value)=>api.taskActivity?.(value as string)??[]},
   'choose-context-folder':{arity:0,call:async api=>api.chooseContextFolder?.()??null},
   'save-context-document':{arity:1,parse:value=>{
    const input=record(value,['draft','draftRevision','markdown'],'context document');

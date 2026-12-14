@@ -1,6 +1,6 @@
 import {NgTemplateOutlet} from '@angular/common';
 import {ChangeDetectionStrategy, Component, EventEmitter, Input, OnDestroy, Output, signal} from '@angular/core';
-import {hasFactoryBrief,MAX_FACTORY_CONTEXT_SOURCES,validFactoryContextLink,type FactoryApi,type FactoryDraftInput,type FactoryWorkspaceView,type FactoryReviewView,type FactoryArtifactView,type FactoryProjectKind,type FactoryTaskInput,type FactoryTaskStatus,type FactoryPlanningProgress,type FactoryPlanningStage,type FactoryRunProgress,type FactoryContextSource} from '../../shared/factory-api';
+import {hasFactoryBrief,MAX_FACTORY_CONTEXT_SOURCES,validFactoryContextLink,type FactoryApi,type FactoryDraftInput,type FactoryWorkspaceView,type FactoryReviewView,type FactoryArtifactView,type FactoryProjectKind,type FactoryTaskInput,type FactoryTaskStatus,type FactoryPlanningProgress,type FactoryPlanningStage,type FactoryRunProgress,type FactoryTaskActivityEntry,type FactoryContextSource} from '../../shared/factory-api';
 import {factoryPlanningConsents,type FactoryProvider,type FactoryProviderConsent} from '../../shared/factory-provider';
 import {FactoryDocuments} from './factory-documents.component';
 import {ReviewChatComponent} from './review-chat.component';
@@ -67,6 +67,19 @@ nav button.advanced-toggle{border-color:var(--fw-line)}
 .run-spinner{flex:none;width:11px;height:11px;border:1.5px solid var(--fw-accent);border-right-color:transparent;border-radius:50%;animation:planning-spin .8s linear infinite}
 .status-row.active{color:var(--fw-accent)}
 .status-row .task-message{margin-top:3px;overflow-wrap:anywhere}
+.task-run-controls{display:flex;align-items:center;gap:8px;align-self:start}
+.task-activity-button{display:grid;place-items:center;min-height:28px;width:28px;padding:0;background:transparent;color:var(--fw-muted)}
+.task-activity-button svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.4;stroke-linecap:round;stroke-linejoin:round}
+.task-activity-button[aria-expanded=true]{background:var(--fw-hover);color:var(--fw-text)}
+.task-activity{color:var(--fw-text);grid-column:1/-1;background:var(--fw-surface);border:1px solid var(--fw-line);border-radius:5px;padding:8px 12px}
+.task-activity p{margin:0;color:var(--fw-muted)}
+.task-activity ol{list-style:none;padding:0;margin:0;max-height:206px;overflow:auto}
+.task-activity li{display:flex;align-items:baseline;gap:8px;padding:4px 0}
+.task-activity li+li{border-top:1px solid var(--fw-line)}
+.task-activity li div{overflow-wrap:anywhere}
+.task-activity li code{color:var(--fw-muted);margin-left:6px}
+.task-activity li small{margin-left:auto;white-space:nowrap}
+.task-activity .activity-failed{color:var(--fw-del)}
 .run-review{margin:16px 0}
 @media(prefers-reduced-motion:reduce){.plan-button[aria-busy=true]::before,.run-spinner{animation:none}}
 .planning-note,.plan-title{margin:12px 0 0;color:var(--fw-muted)}
@@ -131,6 +144,11 @@ export class FactoryWorkbench implements OnDestroy {
  readonly maxContextSources=MAX_FACTORY_CONTEXT_SOURCES;
  readonly planningProgress=signal<FactoryPlanningProgress|null>(null);
  readonly runActivity=signal<FactoryRunProgress|null>(null);
+ readonly expandedTaskActivity=signal('');
+ readonly taskActivity=signal<FactoryTaskActivityEntry[]>([]);
+ readonly taskActivityError=signal(false);
+ readonly taskActivityLabels={running:'In progress',done:'Done',failed:'Failed',stopped:'Ended'};
+ private taskActivityRequest=0;
  readonly taskLabels=taskLabels;
  readonly planningSince=signal<number|null>(null);
  readonly planningClock=signal(0);
@@ -138,7 +156,7 @@ export class FactoryWorkbench implements OnDestroy {
  readonly planningError=signal('');
  readonly planningStep=signal('');
  private planningTimer:ReturnType<typeof setTimeout>|null=null;
- private reset():void{this.context++;this.request++;this.reviewRequest++;this.artifactRequest++;this.cancelPoll();this.resetPlanning();this.runActivity.set(null);this.contextChatOpen.set(false);this.state.set(null);this.draft.set(emptyDraft());this.dirty.set(false);this.error.set('');this.pending.set('');this.step.set('requirements');this.advanced.set(false);this.newTaskTitle.set('');this.contextLink.set('');this.contextLinkError.set('');this.clearConsent();this.clearEvidence();this.argumentTexts.set({});this.invalidArguments.set([]);void this.refresh();}
+ private reset():void{this.context++;this.request++;this.reviewRequest++;this.artifactRequest++;this.cancelPoll();this.resetPlanning();this.runActivity.set(null);this.setTaskActivity('');this.contextChatOpen.set(false);this.state.set(null);this.draft.set(emptyDraft());this.dirty.set(false);this.error.set('');this.pending.set('');this.step.set('requirements');this.advanced.set(false);this.newTaskTitle.set('');this.contextLink.set('');this.contextLinkError.set('');this.clearConsent();this.clearEvidence();this.argumentTexts.set({});this.invalidArguments.set([]);void this.refresh();}
  private cancelPoll():void{if(this.timer)clearTimeout(this.timer);this.timer=null;}
  ngOnDestroy():void{this.destroyed=true;this.context++;this.cancelPoll();this.resetPlanning();}
  private valid(context:number):boolean{return !this.destroyed&&context===this.context;}
@@ -154,6 +172,8 @@ export class FactoryWorkbench implements OnDestroy {
   if(previous&&previous.draftRevision!==value.draftRevision)this.clearConsent();
   this.state.set(value);
   if(!this.running()||previous?.workspaceId!==value.workspaceId||previous.draftRevision!==value.draftRevision)this.runActivity.set(null);
+  if(previous?.workspaceId!==value.workspaceId||previous.draftRevision!==value.draftRevision)this.setTaskActivity('');
+  else void this.refreshTaskActivity();
   if(replaceDraft||!this.dirty()){this.draft.set(copy(value.draft));this.dirty.set(false);this.argumentTexts.set({});this.invalidArguments.set([]);}this.schedulePoll();
  }
  private schedulePoll():void{
@@ -172,12 +192,35 @@ export class FactoryWorkbench implements OnDestroy {
    if(!activity){await this.refresh();return;}
    const {runState,activeTaskId,tasks}=activity;
    this.state.update(state=>state?{...state,runState,activeTaskId,tasks}:state);
+   void this.refreshTaskActivity();
   }catch{if(current())await this.refresh();}
   finally{if(current())this.schedulePoll();}
  }
  selectStep(step:string):void{
   this.step.set(step);
   if(step==='review'&&this.running())void this.refresh();
+  if(step==='run')void this.refreshTaskActivity();
+ }
+ canShowTaskActivity():boolean{return !!this.bridge?.taskActivity;}
+ toggleTaskActivity(taskId:string):void{
+  this.setTaskActivity(this.expandedTaskActivity()===taskId?'':taskId);
+  void this.refreshTaskActivity();
+ }
+ private setTaskActivity(taskId:string):void{
+  this.taskActivityRequest++;
+  this.expandedTaskActivity.set(taskId);
+  this.taskActivity.set([]);
+  this.taskActivityError.set(false);
+ }
+ private async refreshTaskActivity():Promise<void>{
+  const api=this.bridge,taskId=this.expandedTaskActivity();
+  if(!api?.taskActivity||!taskId||this.step()!=='run')return;
+  const context=this.context,request=++this.taskActivityRequest;
+  const current=()=>this.valid(context)&&request===this.taskActivityRequest;
+  try{
+   const entries=await api.taskActivity(taskId);
+   if(current()){this.taskActivity.set(entries.slice().reverse());this.taskActivityError.set(false);}
+  }catch{if(current())this.taskActivityError.set(true);}
  }
  runStage():string{
   const progress=this.runActivity();

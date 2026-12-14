@@ -236,7 +236,32 @@
     <strong>{{task.title}}</strong>
     @if(task.status!=='pending' && task.id!==state()!.activeTaskId && task.message!==state()!.message){<div class="muted task-message">{{task.message}}</div>}
    </div>
-   <small>{{running() && task.id===state()!.activeTaskId && task.status==='pending'?'Preparing':task.status==='pending' && recoveryNeeded()?'Waiting':taskLabels[task.status]}}</small>
+   <div class="task-run-controls">
+    <small>{{running() && task.id===state()!.activeTaskId && task.status==='pending'?'Preparing':task.status==='pending' && recoveryNeeded()?'Waiting':taskLabels[task.status]}}</small>
+    @if(canShowTaskActivity()){
+     <button type="button" class="task-activity-button" [attr.aria-label]="'Activity for '+task.title" title="Task activity"
+      [attr.aria-expanded]="expandedTaskActivity()===task.id" [attr.aria-controls]="expandedTaskActivity()===task.id?'factory-activity-'+task.id:null" (click)="toggleTaskActivity(task.id)">
+      <svg aria-hidden="true" viewBox="0 0 16 16"><path d="m3 4 4 4-4 4m6 0h4"/></svg>
+     </button>
+    }
+   </div>
+   @if(expandedTaskActivity()===task.id){
+    <div class="task-activity" role="region" [id]="'factory-activity-'+task.id" [attr.aria-label]="'Activity for '+task.title">
+     @if(taskActivityError()){<p role="status">Activity is temporarily unavailable.</p>}
+     @if(taskActivity().length){
+      <ol aria-label="Recent activity, newest first">
+       @for(entry of taskActivity();track entry.id){
+        <li>
+         <div>{{entry.label}}@if(entry.detail){<code>{{entry.detail}}</code>}</div>
+         @if(entry.status){<small [class.activity-failed]="entry.status==='failed'">{{taskActivityLabels[entry.status]}}</small>}
+        </li>
+       }
+      </ol>
+     }@else if(!taskActivityError()){
+      <p>{{task.status==='pending' && task.id!==state()!.activeTaskId?'Waiting for the task to start.':running() && task.id===state()!.activeTaskId?'Waiting for agent activity…':'No recent activity for this task.'}}</p>
+     }
+    </div>
+   }
   </div>
  }@empty{<p class="muted">Approve an implementation plan to start a run.</p>}
  <button class="run-review" (click)="selectStep('review')">Open review queue</button>

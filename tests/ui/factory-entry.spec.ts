@@ -15,7 +15,7 @@ test('existing repository starts with feature context and generates an editable 
    providers:[{provider:'codex',available:true,version:null,supported:false,reason:'Synthetic browser fixture'}]
   };
   const copy=()=>structuredClone(state);
-  w.guidedFactory={calls,read:copy,block:()=>{
+  w.guidedFactory={calls,read:copy,activity:{},block:()=>{
    const message='The provider needs a test tool. Update the task or install the tool.';
    state={...state,runState:'blocked',activeTaskId:null,message,tasks:state.tasks.map((task:any,index:number)=>index?task:{...task,status:'blocked',attempts:1,message})};
    w.guidedFactory.run=null;
@@ -25,6 +25,7 @@ test('existing repository starts with feature context and generates an editable 
    chooseContextFolder:async()=>({kind:'folder',id:'specs',label:'Project specs'}),
    planningProgress:async()=>w.guidedFactory.progress??null,
    runProgress:async()=>w.guidedFactory.run??null,
+   taskActivity:async(taskId:string)=>structuredClone(w.guidedFactory.activity[taskId]??[]),
    saveDraft:async(draft:any)=>{calls.push('save');state={...state,draft,draftRevision:state.draftRevision+1,approval:null,approvedRevision:null,runState:'idle',tasks:[]};return copy();},
    generate:async(input:any)=>{
     calls.push(input.keepTasks?'complete':'plan');w.guidedFactory.generation=input;
@@ -136,12 +137,34 @@ test('existing repository starts with feature context and generates an editable 
  await expect(run.locator('.status-row.active')).toContainText('Add CSV export');
  await expect(run.getByText('0 of 2 tasks ready for review')).toBeVisible();
  await expect(page.getByRole('button',{name:'Start run',exact:true})).toHaveCount(0);
+ const csvActivity=run.getByRole('button',{name:'Activity for Add CSV export'});
+ await csvActivity.click();
+ await expect(csvActivity).toHaveAttribute('aria-expanded','true');
+ const feed=run.getByRole('region',{name:'Activity for Add CSV export'});
+ await expect(feed.getByText('Waiting for agent activity…')).toBeVisible();
  await page.evaluate(()=>{
   const fixture=(window as any).guidedFactory;
+  fixture.activity.csv=[{id:1,label:'Edit files',detail:'src/export.ts',status:'running'}];
+ });
+ await expect(feed.getByText('src/export.ts')).toBeVisible();
+ await expect(feed.getByText('In progress')).toBeVisible();
+ await page.evaluate(()=>{
+  const fixture=(window as any).guidedFactory;
+  fixture.activity.csv=[
+   {id:1,label:'Edit files',detail:'src/export.ts',status:'done'},
+   {id:2,label:'Run verification check',detail:'check',status:'running'}
+  ];
   fixture.run={...fixture.run,stage:'verifying',snapshot:undefined,checks:{completed:1,total:2}};
  });
  await expect(run.getByRole('status')).toHaveText('Verifying the changes');
  await expect(run.getByText('1 of 2 checks finished')).toBeVisible();
+ await expect(feed.getByRole('listitem').first()).toContainText('Run verification check');
+ await run.getByRole('button',{name:'Activity for Cover CSV escaping'}).click();
+ await expect(feed).toHaveCount(0);
+ await expect(run.getByRole('region',{name:'Activity for Cover CSV escaping'})).toContainText('Waiting for the task to start.');
+ await csvActivity.click();
+ await expect(feed.getByText('src/export.ts')).toBeVisible();
+ await expect(page.getByRole('dialog')).toHaveCount(0);
  expect(await page.evaluate(()=>(window as any).guidedFactory.approval.consents)).toContain('workspace-write');
  expect(await page.evaluate(()=>(window as any).guidedFactory.calls.filter((name:string)=>name!=='load'))).toEqual(['save','plan','plan','save','complete','approveAndStart']);
  const plan=await page.evaluate(()=>(window as any).guidedFactory.read().draft);

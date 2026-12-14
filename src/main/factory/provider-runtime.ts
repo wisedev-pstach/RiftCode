@@ -4,8 +4,9 @@ import {delimiter,join,isAbsolute} from 'node:path';
 import {factoryPlanningConsents,type FactoryProvider,type FactoryExecutable,type FactoryProviderConsent,type FactoryCapabilityVerification,type FactoryProviderIntent,type FactoryProviderOutput} from '../../shared/factory-provider';
 import type {FactoryProviderStatus} from '../../shared/factory-api';
 import {planFactoryProvider,parseFactoryProviderOutput,factoryProviderCapability} from './providers';
-import {approveCommand,BoundedProcessRunner} from './process';
+import {approveCommand,BoundedProcessRunner,type RunOptions} from './process';
 import {sha256} from './store';
+import {processFailure} from './diagnostics';
 export interface ProviderDiscovery {
  /** Trusted main-only injection. Never deserialize discovery/version/capabilities from renderer. */
  locate?:(provider:FactoryProvider)=>Promise<FactoryExecutable|null>;
@@ -28,7 +29,7 @@ export function createProviderRuntime(options:ProviderRuntimeOptions){
    }catch(e){if(!['ENOENT','EACCES','ENOTDIR'].includes((e as NodeJS.ErrnoException).code??''))throw e;}
   }return null;
  };
- const execute=async(executable:FactoryExecutable,args:string[],revision:number,signal:AbortSignal|undefined,isCurrent:()=>boolean,timeoutMs:number,stdin?:string,onOutput?:()=>void)=>{
+ const execute=async(executable:FactoryExecutable,args:string[],revision:number,signal:AbortSignal|undefined,isCurrent:()=>boolean,timeoutMs:number,stdin?:string,onOutput?:RunOptions['onOutput'])=>{
   const command=await approveCommand({commandId:'factory-provider',executable:executable.file,args:executable.kind==='node-cli'?[executable.entrypoint,...args]:args,cwdRelative:'',timeoutMs,stdoutBytes:1024*1024,stderrBytes:65536,environmentKeys:Object.keys(environment)}, {repositoryRoot:options.root,policyId:'factory-provider-native',approvalRevision:revision,environment});
   if(cleanupFailure)throw new Error(cleanupFailure);
   if(disposed||!isCurrent()||signal?.aborted)throw new Error('Provider cancelled or obsolete.');
@@ -72,7 +73,7 @@ export function createProviderRuntime(options:ProviderRuntimeOptions){
    const resolved:ResolvedProvider={identity:originalIdentity,provider,executable,version,consents:[...consents],verification,status:{provider,available:!!executable,version:version||null,supported:false,reason:''}};
    const p=plan(resolved,'Capability check; not executed.',1000,intent);resolved.status.supported=p.status==='ready'&&process.platform!=='win32';resolved.status.reason=process.platform==='win32'?'Native Windows process-tree cleanup unverified; unsupported.':p.status==='blocked'?p.reason:options.mode==='fixture'?'Fixture process only; not authenticated-provider acceptance.':'Trusted native command and version resolved.';return resolved;
   },
-  async run(resolved:ResolvedProvider,prompt:string,revision:number,signal:AbortSignal,isCurrent:()=>boolean,timeoutMs:number,intent:FactoryProviderIntent='implementation',onOutput?:()=>void):Promise<FactoryProviderOutput>{
+  async run(resolved:ResolvedProvider,prompt:string,revision:number,signal:AbortSignal,isCurrent:()=>boolean,timeoutMs:number,intent:FactoryProviderIntent='implementation',onOutput?:RunOptions['onOutput']):Promise<FactoryProviderOutput>{
    if(await identity(resolved.executable)!==resolved.identity)throw new Error('Provider executable changed since approved capability discovery.');
    const p=plan(resolved,prompt,timeoutMs,intent);if(p.status==='blocked')return {status:'blocked',reason:p.reason,text:'',events:[]};
    // Request overlays are restricted to known keys; never inherit process.env or API tokens.
@@ -83,7 +84,8 @@ export function createProviderRuntime(options:ProviderRuntimeOptions){
     const duration=seconds%60===0?`${seconds/60} min`:`${seconds} sec`;
     return {status:'blocked',reason:`Planning timed out after ${duration}. Try a shorter brief or fewer sources, then generate the plan again.`,text:'',events:[]};
    }
-   if(receipt.reason!=='success')return {status:receipt.reason==='nonzero'?'failed':'blocked',reason:`Provider process ${receipt.reason}; no verified completion.`,text:'',events:[]};
+   if(receipt.reason!=='success'&&receipt.reason!=='nonzero')return {status:'blocked',reason:`Provider process ${receipt.reason}; no verified completion.`,text:'',events:[]};
+   if(receipt.reason==='nonzero'&&receipt.exitCode===null)return {status:'failed',reason:`The provider process ${processFailure(receipt)}.`,text:'',events:[]};
    return parseFactoryProviderOutput(resolved.provider,{stdout:receipt.stdout,stderr:receipt.stderr,exitCode:receipt.exitCode,truncated:false,cancelled:signal.aborted},intent);
   },
   cleanupFailure(){return cleanupFailure;},
