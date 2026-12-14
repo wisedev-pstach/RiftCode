@@ -31,7 +31,7 @@ export interface FactoryServiceOptions {
  isCurrent?:()=>boolean;
  chooseContextFolder?:()=>Promise<string|null>;
 }
-export interface FactoryService extends FactoryApi {disposeAsync():Promise<void>}
+export interface FactoryService extends FactoryApi {disposeAsync():Promise<void>;isBusy?():boolean}
 export async function createFactoryService(options:FactoryServiceOptions):Promise<FactoryService>{
  const indexStore=await openFactoryStore({root:options.root,userData:options.userData,limits:options.limits});const release=claimRoot(indexStore.scope.canonicalRoot);const file=join(indexStore.directory,'plans.json');
  const services=new Map<string,FactoryService>();let uncertainty:string|null=null;const gitFailures=new Map<string,string>();const executable=()=>{if(uncertainty)throw new Error(uncertainty);};let closing=false;let disposal:Promise<void>|null=null;let operations=Promise.resolve();
@@ -52,12 +52,18 @@ export async function createFactoryService(options:FactoryServiceOptions):Promis
   const checkIndex=async()=>{assertCurrent();const current=await readIndex();if(!current||sha256(current)!==indexHash)throw new Error('Factory owned-plan index generation changed externally; reconciliation required.');};
   const get=async(id=index.active,initialRevision=0):Promise<FactoryService>=>{await checkIndex();let service=services.get(id);if(!service){executable();service=await createPlanService({...options,userData:join(options.userData,'factory-plans',indexStore.scope.workspaceId,id),isCurrent:()=>!closing&&(options.isCurrent?.()??true)},checkIndex,planning,initialRevision,message=>{uncertainty??=message;},message=>{if(message===null)gitFailures.delete(id);else gitFailures.set(id,message);},executable);services.set(id,service);}return service;};
   await get();
-  const serial=<T>(work:()=>Promise<T>):Promise<T>=>{const result=operations.then(async()=>{await checkIndex();return work();});operations=result.then(()=>{},()=>{});return result;};
+  let pendingOperations=0;
+  const serial=<T>(work:()=>Promise<T>,exclusive=false):Promise<T>=>{
+   if(exclusive)pendingOperations++;
+   const result=operations.then(async()=>{await checkIndex();return work();}).finally(()=>{if(exclusive)pendingOperations--;});
+   operations=result.then(()=>{},()=>{});return result;
+  };
   const combined=async():Promise<FactoryWorkspaceView>=>{const result=await (await get()).load();const previous:FactoryReviewSummary[]=[];for(const id of index.plans){if(id===index.active)continue;previous.push(...(await (await get(id)).load()).reviews);}result.reviews=[...previous,...result.reviews];const failure=uncertainty??gitFailures.get(index.active);if(failure){result.runState='blocked';result.message=failure;}await checkIndex();return result;};
   const revisionOwner=async(revisionId:string):Promise<FactoryService>=>{assertId(revisionId);for(const id of [...index.plans].reverse()){const service=await get(id);if((await service.load()).reviews.some(r=>r.id===revisionId))return service;}throw new Error('Unknown queued revision.');};
   const writeIndex=async(next:PlanIndex)=>{await checkIndex();const content=Buffer.from(JSON.stringify(next));await withStoreLock(indexStore,async()=>{await checkIndex();await publishBytes(indexStore,'plans.json',content,true);});index=next;indexHash=sha256(content);};
   const newDraft=async(draft:FactoryDraftInput)=>{executable();const current=await get();const old=await current.load();executable();if(['running','stopping'].includes(old.runState))throw new Error('Factory active; Stop and await child cleanup before editing.');if(!old.approval)return current.saveDraft(draft);if(index.plans.length>=8)throw new Error('Owned plan retention bound (8) reached; explicit archival/retention integration required. No evidence deleted.');const id=newId('plan');const child=await get(id,old.draftRevision);await child.saveDraft(draft);executable();await writeIndex({...index,active:id,plans:[...index.plans,id]});return child.load();};
   return {
+   isBusy:()=>!!pendingOperations||!!uncertainty||[...services.values()].some(service=>service.isBusy?.()),
    load:()=>serial(combined),
    saveDraft(input){const draft=validateDraft(input,true);return serial(async()=>{await newDraft(draft);return combined();});},
    async planningProgress(){assertCurrent();return copy(planning.progress);},
@@ -76,9 +82,9 @@ export async function createFactoryService(options:FactoryServiceOptions):Promis
      await (await get()).generate(generation.stage==='implementation-plan'?{...generation,draftRevision:view.draftRevision}:generation);
      return await combined();
     }finally{planning.progress=null;}
-   });},
-   approve(input){const approval=validateApproval(input);return serial(async()=>{executable();await (await get()).approve(approval);return combined();});},
-   start:()=>serial(async()=>{executable();await (await get()).start();return combined();}),
+   },true);},
+   approve(input){const approval=validateApproval(input);return serial(async()=>{executable();await (await get()).approve(approval);return combined();},true);},
+   start:()=>serial(async()=>{executable();await (await get()).start();return combined();},true),
    stop(){const stopping=Promise.allSettled([...services.values()].map(service=>service.stop()));return serial(async()=>{const results=await stopping;const failure=results.find((r):r is PromiseRejectedResult=>r.status==='rejected');if(failure)throw failure.reason;return combined();});},
    review(input){const review=validateReview(input);return serial(async()=>{await (await revisionOwner(review.revisionId)).review(review);return combined();});},
    rework(revisionId){assertId(revisionId);return serial(async()=>{executable();const owner=await revisionOwner(revisionId);if(owner!==await get())throw new Error('Archived plan rework cannot silently replace the current approved plan. Save a new editable draft referencing the historical review.');await owner.rework(revisionId);return combined();});},
@@ -179,6 +185,7 @@ async function createPlanService(options:FactoryServiceOptions,checkParent:()=>P
   }
  };
  const api:FactoryService={
+  isBusy:()=>!!job||!!controller||s.runState==='running'||s.runState==='stopping',
   load:()=>serial(view),
   saveDraft:(input:FactoryDraftInput)=>{const draft=validateDraft(input,true);return serial(async()=>{idle();await check();if(s.approval)throw new Error('Approved plan is immutable. Creating another plan requires a new owned plan root/index; current service retains all previous evidence.');s.draft=copy(draft);s.gitBaseline=null;gitFailure=null;observeGitFailure(null);s.draftRevision++;if(s.draftRevision>1000000)throw new Error('Draft revision limit exceeded.');s.message='Draft saved locally; no provider executed.';await session.save();return view();});},
   generate:(input:FactoryGenerateInput)=>{const generation=validateGenerate(input);return serial(async()=>{

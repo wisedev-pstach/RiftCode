@@ -1183,6 +1183,7 @@ function gitWorkspaceBusyReason(): string | null {
 }
 function getGitWorkspaceService(): GitWorkspaceApi {
   gitWorkspaceService ??= createGitWorkspaceService({getBinding:gitWorkspaceBinding,busyReason:gitWorkspaceBusyReason,
+    creationBusyReason:()=>factoryManager.isBusy()?'Wait for Factory planning to finish or stop the active run before switching.':null,
     onChanged:async binding=>{
       // Never publish an obsolete operation into a replacement workspace.
       if(gitWorkspaceBinding()?.epoch!==binding.epoch||gitWorkspaceBinding()?.key!==binding.key)return;
@@ -1246,7 +1247,10 @@ function registerIpc(): void {
       }
     });
   });
-  registerFactoryIpc(ipcMain,()=>factoryManager.get(),event=>assertTrustedSender(event as IpcMainInvokeEvent),()=>factoryGeneration);
+  registerFactoryIpc(ipcMain,()=>factoryManager.get(),event=>{
+    assertTrustedSender(event as IpcMainInvokeEvent);
+    if(gitWorkspaceService?.isSwitchingForCreation())throw Error('Wait for the master checkout to finish.');
+  },()=>factoryGeneration);
   registerContextWorkspaceIpc(ipcMain, () => getContextManager().current(), event => {
     assertTrustedSender(event as IpcMainInvokeEvent);
     const sender = event as IpcMainInvokeEvent;

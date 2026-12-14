@@ -17,7 +17,7 @@ import {
 import { marked } from "marked";
 import {remoteSnapshotContext,type RemoteUiState} from './remote-context.component';
 import {GitWorkspaceComponent} from './git-workspace.component';
-import type {GitWorkspaceApi} from '../../shared/git-workspace';
+import type {GitWorkspaceApi,GitWorkspaceState} from '../../shared/git-workspace';
 import {ContextWorkspaceComponent} from "./context-workspace.component";
 import type {ContextGenerationApi,GeneratedContext,GenerationState} from '../../shared/context-generation';
 import type {ContextApi,ContextPanelMode,ContextScope} from "../../shared/context-workspace";
@@ -590,6 +590,9 @@ const PR_CONTEXT_FILE=/[\\/]devops-context[\\/]pull-request-(\d+)-[0-9a-f]{16}\.
     .workflow-card p { margin:0 0 14px; }
     .workflow-card ul { padding-left:17px;margin:0 0 30px;flex:1; }
     .workflow-card button { -webkit-app-region:no-drag;display:flex;justify-content:space-between;align-items:center;min-height:40px;width:100%;padding:0 14px;border-radius:5px;font-size:13px;cursor:pointer; }
+    .creation-checkout { margin-top:auto; }
+    .creation-checkout .workflow-review-button { margin-top:8px; }
+    .creation-checkout p[role="alert"] { color:var(--ws-text); }
     .workflow-card .primary-button { color:var(--ws-accent-ink);background:var(--ws-accent);border:1px solid var(--ws-accent); }
     .workflow-review-button { background:transparent;border:1px solid var(--ws-line);color:var(--ws-text); }
     .workflow-review-button:hover { background:var(--ws-hover); }
@@ -612,12 +615,67 @@ export class AppComponent implements OnInit, OnDestroy {
   });
   readonly workflow = signal<'home' | 'creation' | 'review'>(this.factoryApi ? 'home' : 'review');
   readonly factoryVisited = signal(false);
+  readonly creationCheckout = signal<{phase:'loading'|'confirm'|'switching'|'error';state?:GitWorkspaceState;message?:string}|null>(null);
+  private creationCheckoutRequest=0;
   @ViewChild(FactoryWorkbench) factoryWorkbench?: FactoryWorkbench;
   selectWorkflow(mode: 'home' | 'creation' | 'review'): void {
     if (!this.factoryApi && mode !== 'review') return;
+    const repository=this.repository();
+    if(mode==='creation'&&this.workflow()==='home'&&repository&&repository.branch!=='master'&&!this.factoryProject()
+      &&this.gitWorkspaceApi&&!this.factoryWorkbench?.running()){
+      if(!this.creationCheckout())void this.checkCreationCheckout();
+      return;
+    }
+    this.showWorkflow(mode);
+  }
+  private showWorkflow(mode:'home'|'creation'|'review'):void {
     if(mode!==this.workflow())this.invalidateRepositoryCreation();
+    this.clearCreationCheckout();
     if (mode === 'creation') this.factoryVisited.set(true);
     this.workflow.set(mode);
+  }
+  private clearCreationCheckout():void {
+    this.creationCheckoutRequest++;
+    this.creationCheckout.set(null);
+  }
+  continueCreation():void {
+    if(this.workflow()==='home'&&this.creationCheckout()?.phase!=='switching')this.showWorkflow('creation');
+  }
+  async checkCreationCheckout():Promise<void> {
+    const api=this.gitWorkspaceApi,repository=this.repository();
+    if(!api||!repository||this.workflow()!=='home'||this.creationCheckout()?.phase==='switching')return;
+    const request=++this.creationCheckoutRequest;
+    const current=()=>!this.disposed&&request===this.creationCheckoutRequest&&this.repository()?.root===repository.root&&this.workflow()==='home';
+    this.creationCheckout.set({phase:'loading'});
+    try{
+      const result=await api.load({requestId:crypto.randomUUID()});
+      if(!current())return;
+      if(!result.ok){this.creationCheckout.set({phase:'error',message:result.message});return;}
+      const state=result.value;
+      if(state.branch==='master'){await this.refreshRepository();if(current())this.showWorkflow('creation');return;}
+      if(!state.branches.some(branch=>branch.name==='master')){
+        this.creationCheckout.set({phase:'error',message:'This checkout has no local master branch. You can continue on the current checkout.'});return;
+      }
+      this.creationCheckout.set({phase:'confirm',state});
+    }catch(error){if(current())this.creationCheckout.set({phase:'error',message:error instanceof Error?error.message:String(error)});}
+  }
+  async confirmCreationCheckout():Promise<void> {
+    const api=this.gitWorkspaceApi,checkout=this.creationCheckout(),repository=this.repository();
+    if(!api||!repository||checkout?.phase!=='confirm'||!checkout.state||this.workflow()!=='home')return;
+    const state=checkout.state,request=++this.creationCheckoutRequest;
+    const current=()=>!this.disposed&&request===this.creationCheckoutRequest&&this.repository()?.root===repository.root&&this.workflow()==='home';
+    this.creationCheckout.set({phase:'switching'});
+    try{
+      const result=await api.execute({requestId:crypto.randomUUID(),scope:state.scope,stateToken:state.stateToken,
+        action:{kind:'creation-checkout-master',discardChanges:state.changes.length>0}});
+      if(!current())return;
+      if(!result.ok){this.creationCheckout.set({phase:'error',message:result.message});void this.refreshRepository();return;}
+      const updated=await window.rift.refreshRepository();
+      if(!current())return;
+      if(updated.root!==repository.root||updated.branch!=='master')throw Error('Refresh the repository to verify the master checkout.');
+      this.acceptRepository(updated,true);
+      this.showWorkflow('creation');
+    }catch(error){if(current())this.creationCheckout.set({phase:'error',message:error instanceof Error?error.message:String(error)});}
   }
 
   readonly gitWorkspaceKey=computed(()=>{const repo=this.repository();return JSON.stringify([repo?.root,repo?.comparisonId,repo?.targetBranch]);});
@@ -3797,6 +3855,7 @@ export class AppComponent implements OnInit, OnDestroy {
     if(comparisonChanged){this.pendingOrdinarySource=null;this.sourceTarget.set(null);this.sourceOrigin.set(null);this.highlightRequest++;this.patchRequest++;}
     this.repository.set(repository);
     if (previousRoot !== repository.root) {
+      this.clearCreationCheckout();
       this.invalidateRepositoryCreation();
       this.repositoryToken += 1;
       this.expandedExplorerFolders.set(this.loadExpandedExplorerFolders(repository.root));
@@ -3823,6 +3882,10 @@ export class AppComponent implements OnInit, OnDestroy {
       this.providerSessionsLoading.set(false);
       this.providerSessionOpeningId.set(null);
       this.providerSessionsError.set(null);
+      if(this.workflow()==='creation'&&this.gitWorkspaceApi&&repository.branch!=='master'&&!this.factoryProject()){
+        this.showWorkflow('home');
+        void this.checkCreationCheckout();
+      }
     }
     if (previousRoot === repository.root && comparisonChanged) {
       this.repositoryViewRequest += 1;

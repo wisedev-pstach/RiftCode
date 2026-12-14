@@ -125,6 +125,49 @@ test('arrival chooses Creation or Review without loading factory before explicit
  await expect.poll(()=>page.evaluate(()=>(window as any).factoryCalls.length)).toBeGreaterThan(0);
 });
 
+test('Creation asks before discarding worktree changes and refreshes the branch after checkout',async({page})=>{
+ await installEntryFixture(page);
+ await page.addInitScript(()=>{
+  const w=window as any;
+  const requests:unknown[]=[];
+  w.creationGitRequests=requests;
+  const state={scope:{repositoryToken:'repo',comparisonToken:'comparison'},stateToken:'reviewed',
+   branch:'feature/terminal',branches:[{id:'base',name:'master',current:false}],changes:[{path:'local.txt',untracked:true}]};
+  w.rift.chooseRepository=async()=>{
+   w.fixtureRepository={...w.fixtureRepository,root:'/fixture/next',name:'next',branch:'feature/next'};
+   return w.fixtureRepository;
+  };
+  w.rift.gitWorkspace={
+   load:async()=>({ok:true,value:{...state,branch:w.fixtureRepository.branch}}),
+   execute:async(input:unknown)=>{
+    requests.push(input);
+    w.fixtureRepository.branch='master';
+    return {ok:true,value:{state:{...state,branch:'master'}}};
+   }
+  };
+ });
+ await page.goto('/');
+ const entry=page.getByRole('button',{name:'Open Creation',exact:true});
+ await entry.click();
+ await expect(page.getByText('This will permanently discard staged and unstaged changes and remove untracked files. Ignored files are kept.')).toBeVisible();
+ expect(await page.evaluate(()=>(window as any).creationGitRequests)).toEqual([]);
+ expect(await page.evaluate(()=>(window as any).factoryCalls)).toEqual([]);
+ await page.getByRole('button',{name:'Continue on current checkout'}).click();
+ await expect(page.locator('rift-factory-workbench').getByText('feature/terminal',{exact:true})).toBeVisible();
+ expect(await page.evaluate(()=>(window as any).creationGitRequests)).toEqual([]);
+ await page.getByRole('button',{name:'Workspace',exact:true}).click();
+ await entry.click();
+ await page.getByRole('button',{name:'Discard changes and switch to master'}).click();
+ await expect(page.locator('rift-factory-workbench').getByText('master',{exact:true})).toBeVisible();
+ const requests=await page.evaluate(()=>(window as any).creationGitRequests);
+ expect(requests).toEqual([{requestId:expect.any(String),scope:{repositoryToken:'repo',comparisonToken:'comparison'},
+  stateToken:'reviewed',action:{kind:'creation-checkout-master',discardChanges:true}}]);
+ await page.getByRole('button',{name:'terminal-fixture',exact:true}).click();
+ await expect(page.locator('.creation-checkout').getByText('feature/next',{exact:true})).toBeVisible();
+ await expect(page.getByRole('button',{name:'Discard changes and switch to master'})).toBeVisible();
+ expect(await page.evaluate(()=>(window as any).creationGitRequests.length)).toBe(1);
+});
+
 test('factory exit retains the Agent PTY, Review chat, and both workspaces’ drafts',async({page})=>{
  const fixture=await reviewFixture();
  try {

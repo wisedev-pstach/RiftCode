@@ -5,6 +5,7 @@ export class GitFailure extends Error {constructor(public code:'failed'|'cancell
 function rejectionMessage(stderr:string):string {
  const recovery=' Refresh before retrying. No automatic retry or rollback was attempted.';
  if(/^fatal: '[^\r\n]+' is already (?:checked out|used by worktree) at '[^\r\n]+'\r?$/m.test(stderr))return 'Git rejected checkout: the target branch is already checked out in another worktree. Run git worktree list in your CLI; use that worktree, or explicitly switch it to a different branch first.'+recovery;
+ if(/^error: (?:Untracked working tree file .* would be overwritten|The following untracked working tree files would be overwritten)/mi.test(stderr))return 'A local file would be overwritten by checkout. Move the conflicting file out of the worktree and try again.'+recovery;
  if(/^fatal: Unable to create '[^\r\n]+\.lock': File exists\.?\r?$/m.test(stderr))return 'Git rejected the operation: a repository lock file already exists. Check for another Git process in your CLI. Do not delete a lock owned by another process.'+recovery;
  return 'Git rejected the operation. Inspect Git in your CLI for the exact cause; unclassified diagnostic output is not displayed.'+recovery;
 }

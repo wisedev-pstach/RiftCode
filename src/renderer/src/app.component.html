@@ -152,7 +152,29 @@
       <div class="workflow-intro"><span class="workflow-eyebrow">YOUR WORKSPACE / {{ repository()!.name }}</span><h1 id="workflow-title">Choose your workflow</h1><p>Build something new. Or take a closer look at what changed.</p></div>
       <div class="workflow-choices">
         <section aria-labelledby="creation-title" class="workflow-card">
-          <h2 id="creation-title">Creation</h2><p>{{factoryProject()?'Plan and build your new project.':'Plan and implement a feature in this repository.'}}</p><ul><li>Describe what you want to build</li><li>Review the agent’s tasks and verification checks</li><li>Run the plan and review the changes</li></ul><button class="primary-button" (click)="selectWorkflow('creation')">Open Creation <span aria-hidden="true">↗</span></button>
+          <h2 id="creation-title">Creation</h2>
+          @if(creationCheckout();as checkout){
+            <div class="creation-checkout">
+              @if(checkout.phase==='loading' || checkout.phase==='switching'){
+                <p role="status">{{checkout.phase==='loading'?'Checking the current branch…':'Switching to master…'}}</p>
+              }@else if(checkout.state;as git){
+                <p>Switch from <code>{{git.branch ?? 'detached HEAD'}}</code> to <code>master</code> before opening Creation?</p>
+                @if(git.changes.length){
+                  <p>This will permanently discard staged and unstaged changes and remove untracked files. Ignored files are kept.</p>
+                }
+                <button class="primary-button" (click)="confirmCreationCheckout()">{{git.changes.length?'Discard changes and switch to master':'Switch to master'}}</button>
+                <button class="workflow-review-button" (click)="continueCreation()">Continue on current checkout</button>
+              }@else{
+                <p role="alert">{{checkout.message}}</p>
+                <button class="workflow-review-button" (click)="checkCreationCheckout()">Check branch again</button>
+                <button class="workflow-review-button" (click)="continueCreation()">Continue on current checkout</button>
+              }
+            </div>
+          }@else{
+            <p>{{factoryProject()?'Plan and build your new project.':'Plan and implement a feature in this repository.'}}</p>
+            <ul><li>Describe what you want to build</li><li>Review the agent’s tasks and verification checks</li><li>Run the plan and review the changes</li></ul>
+            <button class="primary-button" (click)="selectWorkflow('creation')">Open Creation <span aria-hidden="true">↗</span></button>
+          }
         </section>
         <section aria-labelledby="review-title" class="workflow-card">
           <span class="workflow-number" aria-hidden="true">02 / REVIEW</span><h2 id="review-title">Review</h2><p>Your existing code-review workspace, unchanged.</p><ul><li>Explore branches, files and exact diffs</li><li>Keep Notes and retained Agent / Review sessions</li><li>Return anytime without stopping your work</li></ul><button class="workflow-review-button" (click)="selectWorkflow('review')">Open Review <span aria-hidden="true">→</span></button>
