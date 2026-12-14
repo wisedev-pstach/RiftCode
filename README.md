@@ -69,8 +69,8 @@ When Rift starts outside a Git checkout, choose **Create repository** or **Choos
 Opening a repository offers **Creation** or **Review**. Review keeps the existing Notes / Agent / Review rail and native provider terminals. Switching workflows retains mounted terminal sessions and drafts; it does not submit a prompt, approve a plan or stop a running factory.
 
 1. In an existing checkout, describe the feature and provide its context. In a new repository, describe the project's first version.
-2. Select **Generate plan** to draft a small task list, an implementation approach and verification checks. Add or remove tasks and leave comments as needed. **Complete plan details** fills in the steps and checks for edited tasks.
-3. Review the proposed checks and approve the plan. **Start run** begins implementation and verification.
+2. Select **Generate plan** to draft a small task list, an implementation approach and verification checks. Add or remove tasks and leave comments as needed. **Fill in missing task details** appears when a task needs steps, file scope or checks.
+3. Review the proposed checks and select **Approve and start** to authorize the current plan and begin implementation. **Edit plan** makes an editable draft while preserving completed reviews.
 4. Review each queued task when ready. Saved patches, prior source, command receipts and supporting documents stay tied to that task revision.
 
 Open **Advanced planning** for manual architecture, diagrams, task scope and command editing.

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,mkdir,writeFile,readFile,rm,rename,chmod,symlink,link} from 'node:fs/promises';
+import {mkdtemp,mkdir,writeFile,readFile,readdir,rm,rename,chmod,symlink,link} from 'node:fs/promises';
 import {execFileSync} from 'node:child_process';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
@@ -8,6 +8,27 @@ import {openFactoryStore,createManifest,readRecord,readManifest,writeManifest} f
 import {writeArtifact,readArtifact} from '../src/main/factory/artifacts';
 import {captureSnapshot,readSnapshot,createTaskRevision,readTaskRevision,appendReviewDecision,listReviewDecisions} from '../src/main/factory/snapshot';
 async function fixture(){const dir=await mkdtemp(join(process.env.TMPDIR??tmpdir(),'factory-snapshot-'));const root=join(dir,'repo');await mkdir(root);const git=(...args:string[])=>execFileSync('git',args,{cwd:root,env:{...process.env,GIT_CONFIG_GLOBAL:'/dev/null',GIT_CONFIG_NOSYSTEM:'1'}}).toString();git('init','-q');await writeFile(join(root,'a.txt'),'HEAD\n');git('add','a.txt');git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-qm','fixture');const store=await openFactoryStore({root,userData:join(dir,'data')});return {dir,root,store,git};}
+
+test('snapshot batches reuse unchanged source bytes and still enforce the store file limit',async()=>{
+ const f=await fixture();try{
+  await writeFile(join(f.root,'duplicate.txt'),'HEAD\n');
+  const limited=await openFactoryStore({root:f.root,userData:join(f.dir,'limited'),limits:{maxWorkspaceFiles:8}});
+  const first=await captureSnapshot(limited),second=await captureSnapshot(limited);
+  assert.equal(first.files.length,2);
+  assert.equal(first.files[0].objectId,first.files[1].objectId);
+  assert.deepEqual(first.files,second.files);
+  assert.notEqual(first.id,second.id);
+  const savedFiles=await readdir(limited.directory);
+  await writeFile(join(f.root,'a.txt'),'modified');
+  let checks=0;
+  await assert.rejects(captureSnapshot(limited,()=>{if(++checks===3)throw new Error('Stopped during snapshot.');}),/Stopped/);
+  assert.deepEqual(await readdir(limited.directory),savedFiles);
+  await assert.rejects(captureSnapshot(limited),/workspace file limit/);
+  assert.deepEqual(await readdir(limited.directory),savedFiles);
+  assert.equal((await readSnapshot(limited,first.id)).fingerprint,first.fingerprint);
+  assert.equal((await readSnapshot(limited,second.id)).fingerprint,second.fingerprint);
+ }finally{await rm(f.dir,{recursive:true,force:true});}
+});
 
 test('dirty/untracked snapshots preserve HEAD/index and task A review after task B edits same file',async()=>{
  const f=await fixture();try{

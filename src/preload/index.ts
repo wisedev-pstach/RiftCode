@@ -16,6 +16,7 @@ const api: RiftApi = {
       reset:()=>ipcRenderer.invoke('factory:context-chat-reset')
     },
     approve:input=>ipcRenderer.invoke('factory:approve',input),
+    approveAndStart:input=>ipcRenderer.invoke('factory:approve-and-start',input),
     start:()=>ipcRenderer.invoke('factory:start'),
     stop:()=>ipcRenderer.invoke('factory:stop'),
     review:input=>ipcRenderer.invoke('factory:review',input),

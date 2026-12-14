@@ -42,17 +42,58 @@ export async function withStoreLock<T>(store:FactoryStore,work:()=>Promise<T>):P
  try{fd=await open(lock,constants.O_CREAT|constants.O_EXCL|constants.O_WRONLY,0o600);}catch(error){if((error as NodeJS.ErrnoException).code==='EEXIST')throw new Error('Factory busy or interrupted write; inspect/recover lock explicitly.');throw error;}
  try{return await work();}finally{await fd.close();await unlink(lock);}
 }
-async function budget(store:FactoryStore,extra:number):Promise<void>{let bytes=0,count=0;for(const name of await readdir(store.directory)){const s=await lstat(join(store.directory,name));if(!s.isFile()||s.isSymbolicLink()||s.nlink!==1)throw new Error('Unsafe factory storage entry; blocked.');bytes+=s.size;if(++count>=store.limits.maxWorkspaceFiles)throw new Error('Factory workspace file limit exceeded; blocked.');}if(bytes+extra>store.limits.maxWorkspaceBytes)throw new Error('Factory workspace byte limit exceeded; blocked.');}
-/** Internal native-only primitive. Caller holds write lock for batches. No overwrite for immutable files. */
-export async function publishBytes(store:FactoryStore,name:string,bytes:Buffer,replace=false):Promise<void>{
+async function storeUsage(store:FactoryStore):Promise<{bytes:number;count:number}>{
+ let bytes=0,count=0;
+ for(const name of await readdir(store.directory)){
+  const s=await lstat(join(store.directory,name));
+  if(!s.isFile()||s.isSymbolicLink()||s.nlink!==1)throw new Error('Unsafe factory storage entry; blocked.');
+  bytes+=s.size;
+  if(++count>=store.limits.maxWorkspaceFiles)throw new Error('Factory workspace file limit exceeded; blocked.');
+ }
+ return {bytes,count};
+}
+function reserveBytes(store:FactoryStore,usage:{bytes:number;count:number},extra:number):void{
+ if(usage.count>=store.limits.maxWorkspaceFiles)throw new Error('Factory workspace file limit exceeded; blocked.');
+ if(usage.bytes+extra>store.limits.maxWorkspaceBytes)throw new Error('Factory workspace byte limit exceeded; blocked.');
+ usage.count++;usage.bytes+=extra;
+}
+export type PublishFactoryObject=(name:string,bytes:Buffer)=>Promise<void>;
+/** Charge each immutable object to one inventory under the native writer lock. */
+export function withStoreWriteBatch<T>(store:FactoryStore,work:(publish:PublishFactoryObject)=>Promise<T>):Promise<T>{
+ return withStoreLock(store,async()=>{
+  const usage=await storeUsage(store);
+  const published:string[]=[];
+  let active=true;
+  try{
+   return await work(async(name,bytes)=>{
+    if(!active)throw new Error('Factory write batch has already closed.');
+    await writeBytes(store,name,bytes,false,usage,()=>published.push(name));
+   });
+  }catch(error){
+   await assertStore(store);
+   for(const name of published.reverse())await unlink(join(store.directory,name));
+   throw error;
+  }finally{active=false;}
+ });
+}
+/** Internal native-only primitive. No overwrite for immutable files. */
+export function publishBytes(store:FactoryStore,name:string,bytes:Buffer,replace=false):Promise<void>{
+ return writeBytes(store,name,bytes,replace);
+}
+async function writeBytes(store:FactoryStore,name:string,bytes:Buffer,replace:boolean,usage?:{bytes:number;count:number},onPublished?:()=>void):Promise<void>{
  if(!/^[a-zA-Z0-9.-]+$/.test(name)||name.startsWith('.'))throw new Error('Unsafe factory storage name.');await assertStore(store);
- if(bytes.length>store.limits.maxObjectBytes)throw new Error('Factory object byte limit exceeded; blocked.');await budget(store,bytes.length);
+ if(bytes.length>store.limits.maxObjectBytes)throw new Error('Factory object byte limit exceeded; blocked.');
+ reserveBytes(store,usage??await storeUsage(store),bytes.length);
  const temp=join(store.directory,`partial-${randomUUID()}`);const target=join(store.directory,name);const fd=await open(temp,constants.O_CREAT|constants.O_EXCL|constants.O_WRONLY,0o600);
- try{await fd.writeFile(bytes);await fd.sync();}finally{await fd.close();}
- try{if(replace){try{await safeRead(store,target);}catch(e){if((e as NodeJS.ErrnoException).code!=='ENOENT')throw e;}await rename(temp,target);}else{await link(temp,target);await unlink(temp);}const dir=await open(store.directory,constants.O_RDONLY);try{await dir.sync();}finally{await dir.close();}}
+ try{
+  try{await fd.writeFile(bytes);await fd.sync();}finally{await fd.close();}
+  if(replace){try{await safeRead(store,target);}catch(e){if((e as NodeJS.ErrnoException).code!=='ENOENT')throw e;}await rename(temp,target);}
+  else{await link(temp,target);onPublished?.();await unlink(temp);}
+  const dir=await open(store.directory,constants.O_RDONLY);try{await dir.sync();}finally{await dir.close();}
+ }
  finally{await unlink(temp).catch(e=>{if(e.code!=='ENOENT')throw e;});}
 }
-export async function publishRecord(store:FactoryStore,record:{version:1;id:string;scope:FactoryScope}):Promise<void>{assertId(record.id);assertScope(store,record);await publishBytes(store,record.id+'.json',Buffer.from(JSON.stringify(record)));}
+export async function publishRecord(store:FactoryStore,record:{version:1;id:string;scope:FactoryScope},publish:PublishFactoryObject=(name,bytes)=>publishBytes(store,name,bytes)):Promise<void>{assertId(record.id);assertScope(store,record);await publish(record.id+'.json',Buffer.from(JSON.stringify(record)));}
 export function assertScope(store:FactoryStore,record:{version:number;scope:FactoryScope}):void{if(record.version!==1||record.scope?.canonicalRoot!==store.scope.canonicalRoot||record.scope?.workspaceId!==store.scope.workspaceId)throw new Error('Factory record version/root binding mismatch.');}
 export async function readRecord<T extends {version:1;id:string;scope:FactoryScope}>(store:FactoryStore,id:string):Promise<T>{assertId(id);const record=JSON.parse((await safeRead(store,join(store.directory,id+'.json'))).toString()) as T;assertScope(store,record);if(record.id!==id)throw new Error('Factory record ID mismatch.');return record;}
 const states:FactoryRunState[]=['pending','implementing','verifying','repairing','readyforreview','blocked','failed','stopped','interrupted'];

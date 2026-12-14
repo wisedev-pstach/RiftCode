@@ -5,7 +5,7 @@ import {registerFactoryIpc} from '../src/main/factory/ipc';
 test('factory IPC rejects unknown senders and malformed arity before obtaining a native workspace',async()=>{
  const handlers=new Map<string,(event:unknown,...args:unknown[])=>unknown>();let obtained=0;
  registerFactoryIpc({handle:(name,fn)=>{handlers.set(name,fn);}},async()=>{obtained++;return {} as never;},event=>{if(event!=='trusted')throw Error('Untrusted sender');});
- assert.deepEqual([...handlers.keys()].sort(),['load','save-draft','generate','planning-progress','choose-context-folder','save-context-document','context-chat-send','context-chat-read','context-chat-stop','context-chat-reset','approve','start','stop','review','rework','revision','artifact'].map(name=>'factory:'+name).sort());
+ assert.deepEqual([...handlers.keys()].sort(),['load','save-draft','generate','planning-progress','choose-context-folder','save-context-document','context-chat-send','context-chat-read','context-chat-stop','context-chat-reset','approve','approve-and-start','start','stop','review','rework','revision','artifact'].map(name=>'factory:'+name).sort());
  await assert.rejects(async()=>handlers.get('factory:load')!('untrusted'),/Untrusted/);
  await assert.rejects(async()=>handlers.get('factory:load')!('trusted','unexpected'),/arguments/);
  await assert.rejects(async()=>handlers.get('factory:artifact')!('trusted','../escape'),/ID/);

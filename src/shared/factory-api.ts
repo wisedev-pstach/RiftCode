@@ -129,6 +129,7 @@ export interface FactoryApi {
   contextChat?:ReviewChatApi;
   saveContextDocument?(input:FactoryContextDocumentInput):Promise<FactoryWorkspaceView>;
   approve(input:FactoryApprovalInput):Promise<FactoryWorkspaceView>;
+  approveAndStart?(input:FactoryApprovalInput):Promise<FactoryWorkspaceView>;
   start():Promise<FactoryWorkspaceView>;
   stop():Promise<FactoryWorkspaceView>;
   review(input:FactoryReviewInput):Promise<FactoryWorkspaceView>;

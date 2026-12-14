@@ -66,6 +66,10 @@ export function registerFactoryIpc(ipc:Registrar,getApi:()=>Promise<FactoryApi>,
   'context-chat-stop':{arity:0,call:async api=>api.contextChat?.stop()},
   'context-chat-reset':{arity:0,call:async api=>api.contextChat?.reset()},
   approve:{arity:1,parse:approval,call:(api,value)=>api.approve(value as FactoryApprovalInput)},
+  'approve-and-start':{arity:1,parse:approval,call:async(api,value)=>{
+   if(!api.approveAndStart)throw Error('Starting an editable plan is unavailable.');
+   return api.approveAndStart(value as FactoryApprovalInput);
+  }},
   start:{arity:0,call:api=>api.start()},
   stop:{arity:0,call:api=>api.stop()},
   review:{arity:1,parse:review,call:(api,value)=>api.review(value as FactoryReviewInput)},

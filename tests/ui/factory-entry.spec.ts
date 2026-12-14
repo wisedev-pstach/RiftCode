@@ -20,7 +20,7 @@ test('existing repository starts with feature context and generates an editable 
    load:async()=>copy(),
    chooseContextFolder:async()=>({kind:'folder',id:'specs',label:'Project specs'}),
    planningProgress:async()=>w.guidedFactory.progress??null,
-   saveDraft:async(draft:any)=>{calls.push('save');state={...state,draft,draftRevision:state.draftRevision+1};return copy();},
+   saveDraft:async(draft:any)=>{calls.push('save');state={...state,draft,draftRevision:state.draftRevision+1,approval:null,approvedRevision:null,runState:'idle',tasks:[]};return copy();},
    generate:async(input:any)=>{
     calls.push(input.keepTasks?'complete':'plan');w.guidedFactory.generation=input;
     if(!input.keepTasks||w.guidedFactory.holdCompletion){
@@ -37,8 +37,12 @@ test('existing repository starts with feature context and generates an editable 
      commands:[{commandId:'check',executable:'/usr/bin/node',args:['--test','test/export.test.js'],cwdRelative:'.',timeoutMs:1000,stdoutBytes:4096,stderrBytes:4096,environmentKeys:[]}]}};
     return copy();
    },
-   approve:async(approval:any)=>{calls.push('approve');state={...state,approval,approvedRevision:state.draftRevision};return copy();},
-   start:async()=>{calls.push('start');state={...state,runState:'running'};return copy();}
+   approveAndStart:async(approval:any)=>{
+    calls.push('approveAndStart');w.guidedFactory.approval=approval;
+    await new Promise<void>(resolve=>{w.guidedFactory.finishStart=resolve;});
+    state={...state,approval,approvedRevision:state.draftRevision,runState:'running'};return copy();
+   },
+   stop:async()=>{calls.push('stop');state={...state,runState:'stopped'};return copy();}
   };
  });
  await page.goto('/');
@@ -88,6 +92,8 @@ test('existing repository starts with feature context and generates an editable 
  const generation=await page.evaluate(()=>(window as any).guidedFactory.generation);
  expect(generation.kind).toBe('feature');
  expect(generation.consents).not.toContain('workspace-write');
+ const fillDetails=page.getByRole('button',{name:'Fill in missing task details',exact:true});
+ await expect(fillDetails).toHaveCount(0);
  const csv=page.locator('.task-card').filter({hasText:'Add CSV export'});
  await csv.getByText('Edit task or add a comment').click();
  await csv.getByRole('textbox',{name:'Task comment',exact:true}).fill('Preserve the report filters.');
@@ -95,27 +101,36 @@ test('existing repository starts with feature context and generates an editable 
  await page.getByRole('textbox',{name:'New task title',exact:true}).fill('Cover CSV escaping');
  await page.getByRole('button',{name:'Add task',exact:true}).click();
  await expect(page.getByText('Needs planning',{exact:true})).toBeVisible();
+ const startImplementation=page.getByRole('button',{name:'Approve and start',exact:true});
+ await expect(startImplementation).toBeDisabled();
  await page.evaluate(()=>{(window as any).guidedFactory.holdCompletion=true;});
- await page.getByRole('button',{name:'Complete plan details',exact:true}).click();
+ await fillDetails.click();
  const completion=page.locator('.plan-completion');
  await expect(completion.getByRole('status')).toHaveText('Checking the planning provider');
  await expect(page.getByRole('dialog')).toHaveCount(0);
  await page.evaluate(()=>(window as any).guidedFactory.finish());
  await expect(page.getByText('Needs planning',{exact:true})).toHaveCount(0);
  await expect(completion.getByRole('status')).toHaveCount(0);
+ await expect(fillDetails).toHaveCount(0);
  await page.getByText('Review 1 proposed command',{exact:true}).click();
  await expect(page.getByText('/usr/bin/node --test test/export.test.js',{exact:true})).toBeVisible();
- await expect(page.getByRole('button',{name:'Approve plan',exact:true})).toBeDisabled();
- await page.getByRole('checkbox',{name:/I approve Codex editing/}).check();
- await page.getByRole('button',{name:'Approve plan',exact:true}).click();
- await expect(page.getByRole('button',{name:'Start run',exact:true})).toBeEnabled();
- expect(await page.evaluate(()=>(window as any).guidedFactory.calls)).toEqual(['save','plan','plan','save','complete','approve']);
+ await expect(page.getByRole('checkbox',{name:/I approve Codex editing/})).toHaveCount(0);
+ expect(await page.evaluate(()=>(window as any).guidedFactory.calls)).toEqual(['save','plan','plan','save','complete']);
+ await startImplementation.click();
+ await expect(page.getByRole('button',{name:'Starting…',exact:true})).toHaveAttribute('aria-busy','true');
+ await page.evaluate(()=>(window as any).guidedFactory.finishStart());
+ await expect(page.getByText('Run state: running',{exact:true})).toBeVisible();
+ expect(await page.evaluate(()=>(window as any).guidedFactory.approval.consents)).toContain('workspace-write');
+ expect(await page.evaluate(()=>(window as any).guidedFactory.calls.filter((name:string)=>name!=='load'))).toEqual(['save','plan','plan','save','complete','approveAndStart']);
  const plan=await page.evaluate(()=>(window as any).guidedFactory.read().draft);
  expect(plan.tasks.map((task:any)=>task.title)).toEqual(['Add CSV export','Cover CSV escaping']);
  expect(plan.tasks[0].comment).toBe('Preserve the report filters.');
  expect(plan.sources).toEqual([{kind:'link',url:'https://example.com/requirements'},{kind:'folder',id:'specs',label:'Project specs'}]);
- await page.getByRole('button',{name:'Start run',exact:true}).click();
- await expect(page.getByText('Run state: running',{exact:true})).toBeVisible();
+ await page.getByRole('button',{name:'Stop run',exact:true}).click();
+ await page.getByRole('button',{name:'Edit plan',exact:true}).click();
+ await expect(page.getByRole('heading',{name:'Implementation plan',exact:true})).toBeVisible();
+ await expect(startImplementation).toBeEnabled();
+ expect(await page.evaluate(()=>(window as any).guidedFactory.read().approval)).toBe(null);
 });
 test('arrival chooses Creation or Review without loading factory before explicit entry',async({page})=>{
  await installEntryFixture(page);await page.goto('/');

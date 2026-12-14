@@ -5,7 +5,7 @@ import {isUtf8} from 'node:buffer';
 import {lstat,open,opendir,realpath,mkdtemp,writeFile,rm,readdir} from 'node:fs/promises';
 import {join,relative,isAbsolute,sep} from 'node:path';
 import type {FactorySnapshot,FactorySnapshotFile,FactoryTaskRevision,FactoryChangedFile,FactoryReviewDecision} from '../../shared/factory';
-import {type FactoryStore,newId,sha256,safeDirectory,assertStore,withStoreLock,publishRecord,readRecord,readManifest} from './store';
+import {type FactoryStore,newId,sha256,safeDirectory,assertStore,withStoreLock,withStoreWriteBatch,publishRecord,readRecord,readManifest} from './store';
 import {readArtifact,writeArtifactUnlocked} from './artifacts';
 const exec=promisify(execFile);
 const config=['-c','core.fsmonitor=false','-c',`core.hooksPath=${process.platform==='win32'?'NUL':'/dev/null'}`,'-c','core.quotePath=false'];
@@ -53,9 +53,20 @@ export async function workingTreeFingerprint(store:FactoryStore):Promise<string>
  return fingerprint(images.map(({path,mode,content})=>({path,mode,sha256:sha256(content),bytes:content.length})));
 }
 /** Captures actual working bytes, never HEAD; unsupported objects block the whole capture. */
-export async function captureSnapshot(store:FactoryStore):Promise<FactorySnapshot>{
+export async function captureSnapshot(store:FactoryStore,checkCurrent:()=>void=()=>{}):Promise<FactorySnapshot>{
+ checkCurrent();
  const images=await workingImages(store);
- return withStoreLock(store,async()=>{const files:FactorySnapshotFile[]=[];for(const image of images){const object=await writeArtifactUnlocked(store,{kind:'source',content:image.content});files.push({path:image.path,mode:image.mode,sha256:object.sha256,bytes:object.bytes,objectId:object.id,binary:image.content.includes(0)||!isUtf8(image.content)});}const snapshot:FactorySnapshot={version:1,id:newId('snapshot'),scope:store.scope,files,fingerprint:fingerprint(files),createdAt:new Date().toISOString()};await publishRecord(store,snapshot);return snapshot;});
+ return withStoreWriteBatch(store,async publish=>{
+  const files:FactorySnapshotFile[]=[];
+  for(const image of images){
+   checkCurrent();
+   const object=await writeArtifactUnlocked(store,{kind:'source',content:image.content},publish);
+   files.push({path:image.path,mode:image.mode,sha256:object.sha256,bytes:object.bytes,objectId:object.id,binary:image.content.includes(0)||!isUtf8(image.content)});
+  }
+  checkCurrent();
+  const snapshot:FactorySnapshot={version:1,id:newId('snapshot'),scope:store.scope,files,fingerprint:fingerprint(files),createdAt:new Date().toISOString()};
+  await publishRecord(store,snapshot,publish);return snapshot;
+ });
 }
 export async function readSnapshot(store:FactoryStore,id:string):Promise<FactorySnapshot>{
  const snapshot=await readRecord<FactorySnapshot>(store,id);if(!id.startsWith('snapshot-')||!Array.isArray(snapshot.files)||snapshot.files.length>store.limits.maxSnapshotFiles)throw new Error('Invalid snapshot.');let bytes=0;const paths=new Set<string>();

@@ -102,6 +102,21 @@ export async function createFactoryService(options:FactoryServiceOptions):Promis
     }finally{planning.progress=null;}
    },true);},
    approve(input){const approval=validateApproval(input);return serial(async()=>{executable();await (await get()).approve(approval);return combined();},true);},
+   approveAndStart(input){
+    const approval=validateApproval(input);
+    return serial(async()=>{
+     executable();
+     const service=await get();
+     const approved=await service.approve(approval);
+     if(approved.runState==='blocked'||approved.approvedRevision!==approval.draftRevision)return combined();
+     try{await service.start();}
+     catch(error){
+      const state=await combined();
+      return {...state,runState:'blocked',message:state.runState==='blocked'?state.message:error instanceof Error?error.message:String(error)};
+     }
+     return combined();
+    },true);
+   },
    start:()=>serial(async()=>{executable();await (await get()).start();return combined();},true),
    stop(){const stopping=Promise.allSettled([...services.values()].map(service=>service.stop()));return serial(async()=>{const results=await stopping;const failure=results.find((r):r is PromiseRejectedResult=>r.status==='rejected');if(failure)throw failure.reason;return combined();});},
    review(input){const review=validateReview(input);return serial(async()=>{await (await revisionOwner(review.revisionId)).review(review);return combined();});},
@@ -143,11 +158,18 @@ async function createPlanService(options:FactoryServiceOptions,checkParent:()=>P
  const summaries=async(m:FactoryManifest|null):Promise<FactoryReviewSummary[]>=>{const result:FactoryReviewSummary[]=[];for(const id of m?.revisionIds??[]){const r=await readTaskRevision(store,id);const decisions=await listReviewDecisions(store,id);const stale=s.superseded.includes(id);result.push({id,taskId:r.taskId,title:(stale?'[Superseded / needs re-review] ':'')+(s.approvedDraft?.tasks.find(t=>t.id===r.taskId)?.title??r.taskId),createdAt:r.createdAt,files:r.changes.length,checksPassed:true,decision:decisions.at(-1)?.decision??'unreviewed',previousRevisionId:r.previousRevisionId});}return result;};
  const view=async():Promise<FactoryWorkspaceView>=>{const m=await check();const artifacts:FactoryArtifact[]=[];for(const id of m?.artifactIds??[])artifacts.push((await readStoredArtifact(store,id)).record);const result=copy({workspaceId:store.scope.workspaceId,repositoryRoot:store.scope.canonicalRoot,draft:s.draft,draftRevision:s.draftRevision,approvedRevision:s.approval?.draftRevision??null,approval:s.approval,runState:s.runState,activeTaskId:s.activeTaskId,message:s.message,tasks:s.tasks,reviews:await summaries(m),artifacts,providers:(await runtime.inspect()).map(status=>resolved?.provider===status.provider?resolved.status:status)});await check();return result;};
  const persistManifest=(m:FactoryManifest)=>withMetadata(async()=>{await rawCheck();if(s.approval)await gitCheck();await writeManifest(store,m);s.manifestDigest=digest(m);await session.save();});
- const assertBaseline=async():Promise<FactorySnapshot>=>{await gitCheck();const snapshot=await captureSnapshot(store);await check();if(s.baseline&&snapshot.fingerprint!==s.baseline)throw new Error('External working-tree edit detected at idle boundary; explicit reconciliation required. No changes attributed to a task.');return snapshot;};
+ const assertBaseline=async<T>(capture:()=>Promise<T>,sourceFingerprint:(value:T)=>string):Promise<T>=>{
+  await gitCheck();const result=await capture();await check();
+  if(s.baseline&&sourceFingerprint(result)!==s.baseline)throw new Error('External working-tree edit detected at idle boundary; explicit reconciliation required. No changes attributed to a task.');
+  return result;
+ };
+ const checkBaseline=()=>assertBaseline(()=>workingTreeFingerprint(store),value=>value);
  const execute=async()=>{
   const approval=s.approval!;const draft=s.approvedDraft!;const signal=controller!.signal;const deadline=Date.now()+approval.maxRunMs;
   const current=()=>alive()&&!signal.aborted&&Date.now()<deadline&&s.approval===approval;
-  const fence=async()=>{assertRootExecutable();if(!current())throw new Error('Factory stopped, elapsed budget exhausted or session obsolete.');await check();if(!current())throw new Error('Factory run obsolete.');};
+  const checkCurrent=()=>{assertRootExecutable();if(!current())throw new Error('Factory stopped, elapsed budget exhausted or session obsolete.');};
+  const fence=async()=>{checkCurrent();await check();checkCurrent();};
+  const snapshotForRun=()=>captureSnapshot(store,checkCurrent);
   const timer=setTimeout(()=>{budgetExpired=true;controller?.abort();runtime.stop();verifier?.stop();},approval.maxRunMs);
   const failDependents=(id:string)=>{const failed=new Set([id]);for(const t of s.tasks){if(draft.tasks.find(x=>x.id===t.id)!.dependencies.some(d=>failed.has(d))&&t.status==='pending'){t.status='blocked';t.message='Prerequisite did not produce a verified queued revision.';failed.add(t.id);}}};
   try{
@@ -156,7 +178,8 @@ async function createPlanService(options:FactoryServiceOptions,checkParent:()=>P
    for(const progress of s.tasks){
     if(progress.status!=='pending')continue;await fence();const task=draft.tasks.find(t=>t.id===progress.id)!;
     if(task.dependencies.some(id=>s.tasks.find(t=>t.id===id)?.status!=='readyforreview')){progress.status='blocked';progress.message='Prerequisite lacks a current verified revision.';s.runState='blocked';break;}
-    const before=await assertBaseline();await fence();s.activeTaskId=task.id;const taskRevision=newId('attempt');let succeeded=false;let feedback:VerificationReceipt[]=[];const trustedReceiptArtifacts=new Map<string,string>();
+    progress.message='Saving the workspace snapshot before implementation.';
+    const before=await assertBaseline(snapshotForRun,snapshot=>snapshot.fingerprint);await fence();s.activeTaskId=task.id;const taskRevision=newId('attempt');let succeeded=false;let feedback:VerificationReceipt[]=[];const trustedReceiptArtifacts=new Map<string,string>();
     for(let attempt=1;attempt<=approval.maxTaskAttempts;attempt++){
      await gitCheck();await fence();progress.attempts=attempt;progress.status=attempt===1?'implementing':'repairing';progress.message=attempt===1?'Implementing approved task.':'Repairing from actual command evidence.';await session.save();
      const skill=await loadFactorySkill(options.resourcesRoot,attempt===1?'factory-implement-task':'factory-test-repair');await fence();
@@ -167,21 +190,21 @@ async function createPlanService(options:FactoryServiceOptions,checkParent:()=>P
      progress.status='verifying';await session.save();let stableReceipts:VerificationReceipt[]=[];let finalSnapshot:FactorySnapshot|null=null;
      // At most three complete command sweeps: a source-changing check invalidates every earlier receipt.
      for(let sweep=0;sweep<3;sweep++){
-      await fence();const start=await captureSnapshot(store);await fence();const receipts:VerificationReceipt[]=[];
-      for(const commandId of task.testCommandIds){verifier=new VerificationRunner(receipt=>{if(receipt.cleanup==='failed'||receipt.reason==='cleanup-failed'){verifierCleanupFailure='Verifier owned process cleanup could not be confirmed; manual recovery required.';observeUncertainty(verifierCleanupFailure);}},gitCheck);const receipt=await verifier.verify({taskId:task.id,taskRevision,command:commands.get(commandId)!,approvalRevision:approval.draftRevision,signal,isCurrent:current,captureSource:async()=>{await gitCheck();await fence();const snapshot=await captureSnapshot(store);await gitCheck();await fence();return {taskRevision,fingerprint:snapshot.fingerprint};}});await fence();
+      await fence();const start=await snapshotForRun();await fence();const receipts:VerificationReceipt[]=[];
+      for(const commandId of task.testCommandIds){verifier=new VerificationRunner(receipt=>{if(receipt.cleanup==='failed'||receipt.reason==='cleanup-failed'){verifierCleanupFailure='Verifier owned process cleanup could not be confirmed; manual recovery required.';observeUncertainty(verifierCleanupFailure);}},gitCheck);const receipt=await verifier.verify({taskId:task.id,taskRevision,command:commands.get(commandId)!,approvalRevision:approval.draftRevision,signal,isCurrent:current,captureSource:async()=>{await gitCheck();await fence();const snapshot=await snapshotForRun();await gitCheck();await fence();return {taskRevision,fingerprint:snapshot.fingerprint};}});await fence();
        // Preserve every genuine failure/stale receipt as durable diagnostic evidence, never queue it as success.
        const diagnostic=await writeArtifact(store,{kind:'receipt',content:JSON.stringify(receipt)});await fence();trustedReceiptArtifacts.set(receipt.receiptId,diagnostic.id);const manifest=(await check())!;await persistManifest({...manifest,artifactIds:[...manifest.artifactIds,diagnostic.id]});await fence();receipts.push(receipt);verifier.dispose();verifier=null;
       }
-      finalSnapshot=await captureSnapshot(store);await fence();feedback=receipts;
+      finalSnapshot=await snapshotForRun();await fence();feedback=receipts;
       if(receipts.every(r=>r.checksPassed&&!r.stale&&r.before.fingerprint===finalSnapshot!.fingerprint&&r.after.fingerprint===finalSnapshot!.fingerprint)&&start.fingerprint===finalSnapshot.fingerprint){stableReceipts=receipts;break;}
       if(receipts.some(r=>!r.stale&&r.process.reason!=='success'))break;
      }
      if(stableReceipts.length){
       const receiptIds=stableReceipts.map(r=>{const id=trustedReceiptArtifacts.get(r.receiptId);if(!id)throw new Error('Missing durable native receipt provenance.');return id;});
-      const last=await captureSnapshot(store);await fence();if(last.fingerprint!==finalSnapshot!.fingerprint)throw new Error('Final source changed after last verification receipt; blocked, no stale review publication.');
+      const last=await snapshotForRun();await fence();if(last.fingerprint!==finalSnapshot!.fingerprint)throw new Error('Final source changed after last verification receipt; blocked, no stale review publication.');
       const m=(await check())!;const previous=s.rework[task.id];const revision=await createTaskRevision(store,{taskId:task.id,previousRevisionId:previous,beforeSnapshotId:before.id,afterSnapshotId:last.id,receiptIds,artifactIds:m.artifactIds});await fence();
       // Recheck final source after immutable evidence construction as well as immediately before queueing.
-      const publishTree=await captureSnapshot(store);await fence();if(publishTree.fingerprint!==last.fingerprint)throw new Error('Source changed during review construction; no stale queue publication.');
+      const publishTree=await snapshotForRun();await fence();if(publishTree.fingerprint!==last.fingerprint)throw new Error('Source changed during review construction; no stale queue publication.');
       s.baseline=last.fingerprint;progress.status='readyforreview';progress.message='Verified immutable revision queued; not human accepted.';delete s.rework[task.id];await persistManifest({...m,state:'readyforreview',revisionIds:[...m.revisionIds,revision.id]});succeeded=true;break;
      }
      progress.message='Actual checks failed or source was unstable; bounded repair required.';
@@ -259,13 +282,13 @@ async function createPlanService(options:FactoryServiceOptions,checkParent:()=>P
    // approveCommand registers only these exact user-approved commands, never provider output.
    for(const command of draft.commands){await approveCommand(command,{repositoryRoot:store.scope.canonicalRoot,policyId:'factory-approved-plan',approvalRevision:approval.draftRevision,environment:options.environment});await check();}
    resolved=await observeProvider(()=>runtime.resolve(approval.provider,approval.consents,approval.draftRevision,undefined,alive));await check();if(!resolved.status.supported){s.runState='blocked';s.message=resolved.status.reason;await session.save();return view();}
-   const baseline=await captureSnapshot(store);await check();const artifacts:FactoryArtifact[]=[];for(const [kind,content] of [['markdown',draft.requirements],['markdown',draft.architecture],['mermaid',draft.diagram],['markdown',JSON.stringify({draft,approval,provider:{provider:resolved.provider,version:resolved.version,identity:resolved.identity,executable:resolved.executable,verification:resolved.verification??null,mode:options.providerMode??'production'}},null,2)]] as const){artifacts.push(await writeArtifact(store,{kind,content}));await check();}
+   const baseline=await workingTreeFingerprint(store);await check();const artifacts:FactoryArtifact[]=[];for(const [kind,content] of [['markdown',draft.requirements],['markdown',draft.architecture],['mermaid',draft.diagram],['markdown',JSON.stringify({draft,approval,provider:{provider:resolved.provider,version:resolved.version,identity:resolved.identity,executable:resolved.executable,verification:resolved.verification??null,mode:options.providerMode??'production'}},null,2)]] as const){artifacts.push(await writeArtifact(store,{kind,content}));await check();}
    await gitCheck();const m=await createManifest(store,{title:draft.title,requirements:[draft.requirements],tasks:draft.tasks.map(({id,title,dependencies,pathScope,testCommandIds})=>({id,title,dependencies,pathScope,testCommandIds}))});s.manifestDigest=digest(m);await session.save();await persistManifest({...m,artifactIds:artifacts.map(a=>a.id)});
-   s.approval=copy(approval);s.providerBinding=providerBinding(resolved);s.approvedDraft=copy(draft);s.baseline=baseline.fingerprint;s.tasks=draft.tasks.map(t=>({id:t.id,title:t.title,status:'pending',attempts:0,message:'Approved, waiting for explicit Start.'}));s.runState='idle';s.message='Approved exact plan, provider/configuration and argv policy. Git HEAD/index mutation is forbidden even by approved commands. Start is a separate user action.';await session.save();return view();}catch(error){if(alive()&&(cleanupFailure()||gitFailure||/Git/i.test(String(error)))){s.runState='blocked';s.message=(cleanupFailure()??gitFailure??String(error)).slice(0,2048);await session.save();return view();}throw error;}});},
-  start:()=>serial(async()=>{idle();await check();if(!s.approval||!s.approvedDraft||s.approval.draftRevision!==s.draftRevision)throw new Error('Explicit current plan approval required.');if(s.runState==='interrupted'||s.tasks.some(t=>['failed','blocked','stopped','interrupted'].includes(t.status)))throw new Error('Interrupted/failed work requires explicit reconciliation, not automatic resume.');if(!s.tasks.some(t=>t.status==='pending'))throw new Error('No pending tasks.');await assertBaseline();controller=new AbortController();stopRequested=false;budgetExpired=false;s.runState='running';s.message='Running sequential approved tasks; reviews queue without human pauses.';await session.save();const result=await view();job=Promise.resolve().then(execute).finally(()=>{job=null;controller=null;});return result;}),
+   s.approval=copy(approval);s.providerBinding=providerBinding(resolved);s.approvedDraft=copy(draft);s.baseline=baseline;s.tasks=draft.tasks.map(t=>({id:t.id,title:t.title,status:'pending',attempts:0,message:'Approved, waiting to start.'}));s.runState='idle';s.message='Plan approved. Start implementation when you’re ready.';await session.save();return view();}catch(error){if(alive()&&(cleanupFailure()||gitFailure||/Git/i.test(String(error)))){s.runState='blocked';s.message=(cleanupFailure()??gitFailure??String(error)).slice(0,2048);await session.save();return view();}throw error;}});},
+  start:()=>serial(async()=>{idle();await check();if(!s.approval||!s.approvedDraft||s.approval.draftRevision!==s.draftRevision)throw new Error('Explicit current plan approval required.');if(s.runState==='interrupted'||s.tasks.some(t=>['failed','blocked','stopped','interrupted'].includes(t.status)))throw new Error('Interrupted/failed work requires explicit reconciliation, not automatic resume.');if(!s.tasks.some(t=>t.status==='pending'))throw new Error('No pending tasks.');await checkBaseline();controller=new AbortController();stopRequested=false;budgetExpired=false;s.runState='running';s.message='Running sequential approved tasks; reviews queue without human pauses.';await session.save();const result=await view();job=Promise.resolve().then(execute).finally(()=>{job=null;controller=null;});return result;}),
   stop:()=>{stopRequested=true;if(job&&s.runState==='running')s.runState='stopping';controller?.abort();runtime.stop();verifier?.stop();return serial(async()=>{await check();if(job)await job;return view();});},
   review:(input:FactoryReviewInput)=>{const review=validateReview(input);return serial(async()=>{idle();const m=await check();if(!m?.revisionIds.includes(review.revisionId))throw new Error('Unknown queued revision.');if(s.superseded.includes(review.revisionId)&&review.decision==='accepted')throw new Error('Superseded revision needs re-review/rework; historical evidence remains available.');await appendReviewDecision(store,review);await check();return view();});},
-  rework:(revisionId:string)=>{assertId(revisionId);return serial(async()=>{idle();const m=await check();if(!s.approval||!m?.revisionIds.includes(revisionId))throw new Error('Unknown approved queued revision.');const r=await readTaskRevision(store,revisionId);if(m.revisionIds.some(id=>id!==revisionId&&s.rework[r.taskId]===id))throw new Error('A rework is already pending.');const revisions=await Promise.all(m.revisionIds.map(id=>readTaskRevision(store,id)));if(revisions.filter(x=>x.taskId===r.taskId).at(-1)?.id!==r.id)throw new Error('Rework must target latest task revision.');await assertBaseline();const affected=new Set([r.taskId]);for(const t of s.approvedDraft!.tasks)if(t.dependencies.some(d=>affected.has(d)))affected.add(t.id);
+  rework:(revisionId:string)=>{assertId(revisionId);return serial(async()=>{idle();const m=await check();if(!s.approval||!m?.revisionIds.includes(revisionId))throw new Error('Unknown approved queued revision.');const r=await readTaskRevision(store,revisionId);if(m.revisionIds.some(id=>id!==revisionId&&s.rework[r.taskId]===id))throw new Error('A rework is already pending.');const revisions=await Promise.all(m.revisionIds.map(id=>readTaskRevision(store,id)));if(revisions.filter(x=>x.taskId===r.taskId).at(-1)?.id!==r.id)throw new Error('Rework must target latest task revision.');await checkBaseline();const affected=new Set([r.taskId]);for(const t of s.approvedDraft!.tasks)if(t.dependencies.some(d=>affected.has(d)))affected.add(t.id);
    for(const revision of revisions)if(affected.has(revision.taskId)&&!s.superseded.includes(revision.id))s.superseded.push(revision.id);
    for(const t of s.tasks)if(affected.has(t.id)){const previous=revisions.filter(x=>x.taskId===t.id).at(-1);if(previous)s.rework[t.id]=previous.id;t.status='pending';t.attempts=0;t.message='Explicit rework requested; previous evidence superseded, working tree not rolled back.';}
    s.runState='idle';s.message='Rework prepared with linked revisions. Later dependent reviews need re-review; no working-tree rollback. Press Start explicitly.';await session.save();return view();});},

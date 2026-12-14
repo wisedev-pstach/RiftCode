@@ -25,7 +25,7 @@ test('planning rejects model-supplied policy and files changed by supposedly rea
 
 test('planning generation uses readonly intent, validates stage JSON, persists and never approves/runs tasks',async()=>{const f=await fixture(`let s='';process.stdin.on('data',x=>s+=x);process.stdin.on('end',()=>{const a=process.argv.slice(2);if(a[a.indexOf('--permission-mode')+1]!=='plan'){console.error('fixture requires readonly plan');process.exitCode=1;return;}console.log(JSON.stringify({type:'result',subtype:'success',is_error:false,session_id:'planning-fixture',result:JSON.stringify({requirements:'Generated fixture requirements with questions: confirm scope?'})}));});`);const service=await createFactoryService(f.options);try{await service.saveDraft(f.draft);const v=await service.generate({stage:'requirements',instruction:'Ask scope questions',provider:'claude',consents:[...consent]});assert.equal(v.runState,'idle',v.message);assert.match(v.draft.requirements,/Generated fixture/);assert.equal(v.draftRevision,2);assert.equal(v.approval,null);assert.equal(v.reviews.length,0);assert.equal(await readFile(join(f.root,'work.txt'),'utf8'),'dirty baseline\n');}finally{await service.disposeAsync();await f.cleanup();}});
 
-test('guided feature plan proposes checks, preserves edited tasks, and executes only after approval and Start',async()=>{
+test('guided feature plan preserves edited tasks and starts only with approval of the current draft',async()=>{
  const f=await fixture(String.raw`
  let input='';process.stdin.on('data',chunk=>input+=chunk);
  process.stdin.on('end',()=>{
@@ -92,10 +92,12 @@ test('guided feature plan proposes checks, preserves edited tasks, and executes 
   assert.deepEqual(completed.draft.tasks.map(t=>t.id),['export','format']);
   assert.equal(completed.draft.tasks[0].comment,'Keep the existing report filters.');
   assert.equal(completed.draft.tasks[1].title,'Check CSV escaping');
-  const approvedPlan=await service.approve({draftRevision:completed.draftRevision,provider:'claude',consents:[...consent,'workspace-write'],maxTaskAttempts:1,maxRunMs:30000});
-  assert.ok(approvedPlan.approval,approvedPlan.message);
+  const approval={draftRevision:completed.draftRevision,provider:'claude' as const,consents:[...consent,'workspace-write' as const],maxTaskAttempts:1,maxRunMs:30000};
+  await assert.rejects(service.approveAndStart!({...approval,draftRevision:edited.draftRevision}),/revision/);
   assert.equal(await readFile(join(f.root,'work.txt'),'utf8'),'dirty baseline\n');
-  await service.start();
+  const started=await service.approveAndStart!(approval);
+  assert.equal(started.runState,'running',started.message);
+  assert.ok(started.approval);
   const finished=await wait(service);
   assert.equal(finished.runState,'completed',finished.message);
   assert.deepEqual(finished.reviews.map(item=>item.taskId),['export','format']);

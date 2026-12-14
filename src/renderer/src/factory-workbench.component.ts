@@ -76,7 +76,6 @@ nav button.advanced-toggle{border-color:var(--fw-line)}
 .verification p{margin-bottom:10px}
 .verification-command{margin-top:8px;overflow-wrap:anywhere}
 .verification-command small{display:block}
-.execution-consent{border-top:1px solid var(--fw-line);padding:12px 0 0;margin:12px 0 0}
 .empty-plan{margin:8px 0 12px}
 .sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 @media(max-width:650px){header{flex-wrap:wrap}.creation-location{flex-basis:100%}.brief>.planning-card,.planning-card{padding:14px}.add-task,.planning-actions{align-items:stretch}.planning-actions label{width:100%}.guided{padding-top:0}}
@@ -123,7 +122,7 @@ export class FactoryWorkbench implements OnDestroy {
   const previous=this.state();if(previous&&(previous.workspaceId!==value.workspaceId||previous.repositoryRoot!==value.repositoryRoot)){this.context++;this.loading.set(false);this.pending.set('');this.resetPlanning();this.contextLink.set('');this.contextLinkError.set('');this.clearEvidence();this.clearConsent();this.dirty.set(false);replaceDraft=true;}
   if(!previous){
    this.provider.set(value.approval?.provider??(value.providers.some(p=>p.provider==='codex'&&p.available)?'codex':value.providers.some(p=>p.provider==='claude'&&p.available)?'claude':'codex'));
-   if(['running','stopping'].includes(value.runState))this.step.set('run');
+   if(value.approval||['running','stopping'].includes(value.runState))this.step.set('run');
   }
   if(previous&&previous.draftRevision!==value.draftRevision)this.clearConsent();
   this.state.set(value);if(replaceDraft||!this.dirty()){this.draft.set(copy(value.draft));this.dirty.set(false);this.argumentTexts.set({});this.invalidArguments.set([]);}this.schedulePoll();
@@ -147,8 +146,8 @@ export class FactoryWorkbench implements OnDestroy {
  requiredConsents():FactoryProviderConsent[]{return ['provider-execution','provider-config-execution','workspace-write',...(this.provider()==='claude'?['claude-print-startup' as const]:[]),...(this.provider()==='opencode'?['opencode-private-server' as const]:[])];}
  providerReady():boolean{return !!this.state()?.providers.some(p=>p.provider===this.provider()&&p.available);}
  consentReady():boolean{return this.contextConsent()&&this.requiredConsents().every(c=>this.consents().includes(c));}
- approvalReady():boolean{return !!this.state()&&!this.pending()&&!this.running()&&!this.dirty()&&this.consentReady()&&Number.isSafeInteger(this.attempts())&&this.attempts()>=1&&this.attempts()<=5&&Number.isSafeInteger(this.runMs())&&this.runMs()>=100&&this.runMs()<=3600000;}
- startReady():boolean{const s=this.state();return !!s&&!this.pending()&&!this.running()&&!this.dirty()&&s.approvedRevision===s.draftRevision&&!!s.approval;}
+ approvalReady():boolean{return !!this.state()&&!this.state()?.approval&&!this.pending()&&!this.running()&&!this.dirty()&&this.consentReady()&&Number.isSafeInteger(this.attempts())&&this.attempts()>=1&&this.attempts()<=5&&Number.isSafeInteger(this.runMs())&&this.runMs()>=100&&this.runMs()<=3600000;}
+ startReady():boolean{const s=this.state();return !!s&&!this.pending()&&!this.dirty()&&s.runState==='idle'&&s.approvedRevision===s.draftRevision&&!!s.approval;}
  chooseProvider(event:Event):void{this.provider.set((event.target as HTMLSelectElement).value as FactoryProvider);this.clearConsent();}
  private clearConsent():void{this.consents.set([]);this.contextConsent.set(false);}
  toggleConsent(consent:FactoryProviderConsent,event:Event):void{const checked=(event.target as HTMLInputElement).checked;this.consents.update(v=>checked?[...v,consent]:v.filter(c=>c!==consent));}
@@ -307,6 +306,7 @@ export class FactoryWorkbench implements OnDestroy {
  needsPlanDetails(task:FactoryTaskInput):boolean{
   return !task.title.trim()||!task.description.trim()||!task.acceptanceCriteria.length||!task.pathScope.length||!task.testCommandIds.length;
  }
+ planNeedsDetails():boolean{return this.draft().tasks.some(task=>this.needsPlanDetails(task));}
  commandPreview(command:VerificationCommandDTO):string{
   return [command.executable,...command.args.map(arg=>/^[\w./:@=+-]+$/.test(arg)?arg:JSON.stringify(arg))].join(' ');
  }
@@ -324,25 +324,36 @@ export class FactoryWorkbench implements OnDestroy {
    return result;
   });
  }
- guidedApprovalReady():boolean{
+ guidedStartReady():boolean{
   const draft=this.draft();
-  return !!this.state()&&!this.pending()&&!this.running()&&!this.invalidArguments().length&&this.contextConsent()
-   &&!!draft.title.trim()&&hasFactoryBrief(draft)&&!!draft.tasks.length&&!draft.tasks.some(task=>this.needsPlanDetails(task));
+  return !!this.bridge?.approveAndStart&&!!this.state()&&!this.pending()&&!this.running()&&!this.invalidArguments().length
+   &&this.providerReady()&&!!draft.title.trim()&&hasFactoryBrief(draft)&&!!draft.tasks.length&&!this.planNeedsDetails();
  }
- approveGuided():void{
-  if(!this.guidedApprovalReady())return;
+ startingImplementation():boolean{return this.pending()==='Starting implementation';}
+ approveAndStart():void{
+  if(!this.guidedStartReady())return;
   const draft=copy(this.draft()),provider=this.provider(),currentState=this.state()!,saveDraft=this.dirty();
   const consents=[...factoryPlanningConsents(provider),'workspace-write' as const];
   if(provider==='opencode')consents.push('opencode-private-server');
-  void this.action('Approving the implementation plan',async(api,current)=>{
+  void this.action('Starting implementation',async(api,current)=>{
    const saved=saveDraft?await api.saveDraft(draft):currentState;
    if(!current())return saved;
-   const result=await api.approve({draftRevision:saved.draftRevision,provider,consents,maxTaskAttempts:this.attempts(),maxRunMs:this.runMs()});
+   const result=await api.approveAndStart!({draftRevision:saved.draftRevision,provider,consents,maxTaskAttempts:this.attempts(),maxRunMs:this.runMs()});
    if(current()){
-    if(!result.approval)this.error.set(result.message);
-    else this.step.set('run');
+    if(result.approval)this.step.set('run');
+    else this.error.set(result.message);
    }
    return result;
+  },true);
+ }
+ editPlan():void{
+  if(!this.state()||this.pending()||this.running()||this.invalidArguments().length)return;
+  if(!this.state()?.approval){this.step.set('plan');return;}
+  const draft=copy(this.draft());
+  void this.action('Opening editable plan',async(api,current)=>{
+   const saved=await api.saveDraft(draft);
+   if(current())this.step.set('plan');
+   return saved;
   },true);
  }
  addCommand():void{let n=this.draft().commands.length+1;while(this.draft().commands.some(c=>c.commandId===`check${n}`))n++;this.draft.update(d=>({...d,commands:[...d.commands,{commandId:`check${n}`,executable:'',args:[],cwdRelative:'.',timeoutMs:60000,stdoutBytes:1048576,stderrBytes:1048576,environmentKeys:[]}]}));this.changed();}

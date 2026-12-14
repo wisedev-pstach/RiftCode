@@ -126,11 +126,13 @@
    <button type="submit" [disabled]="!newTaskTitle().trim() || !!pending() || running() || draft().tasks.length>=100">Add task</button>
   </form>
   @if(draft().tasks.length){
-   <div class="plan-completion">
-    <button class="plan-button" [attr.aria-busy]="planningOnCurrentStep()?true:null" [disabled]="!canGeneratePlan()" (click)="generatePlan(true)">Complete plan details</button>
-    @if(showPlanningFeedback()){<ng-container *ngTemplateOutlet="planningFeedback"></ng-container>}
-    @else{<small>Generate steps and checks for your edited tasks.</small>}
-   </div>
+   @if(planNeedsDetails()||showPlanningFeedback()){
+    <div class="plan-completion">
+     @if(planNeedsDetails()){<button class="plan-button" [attr.aria-busy]="planningOnCurrentStep()?true:null" [disabled]="!canGeneratePlan()" (click)="generatePlan(true)">Fill in missing task details</button>}
+     @if(showPlanningFeedback()){<ng-container *ngTemplateOutlet="planningFeedback"></ng-container>}
+     @else{<small>Ask {{providerName()}} to add missing implementation steps, file scope, and checks.</small>}
+    </div>
+   }
    <section class="verification planning-card" aria-label="Verification checks">
     <h2>Verification checks</h2>
     @if(draft().commands.length){
@@ -144,13 +146,7 @@
        </div>
       }
      </details>
-    }@else{<p class="muted">Complete the plan to find verification checks for these tasks.</p>}
-    @if(!state()!.approval || dirty()){
-     <label class="check execution-consent">
-      <input type="checkbox" [checked]="contextConsent()" (change)="contextConsent.set(check($event))" [disabled]="!!pending() || running()">
-      <span>I approve {{providerName()}} editing the listed files and Rift running the proposed checks in this repository.</span>
-     </label>
-    }
+    }@else{<p class="muted">Verification checks for these tasks haven’t been added yet.</p>}
    </section>
   }
  </section>
@@ -276,10 +272,19 @@ stdout bytes: {{receipt.process.stdoutBytes}} · stderr bytes: {{receipt.process
 @if(['requirements','architecture','plan'].includes(step())){<button [disabled]="!state() || !!pending() || running() || !dirty() || !!invalidArguments().length" (click)="save()">Save draft</button>}
 @if(step()==='plan'){
  @if(advanced()){<button class="primary" [disabled]="!approvalReady()" (click)="approve()">Approve plan</button>}
- @else if(state()?.approval && !dirty()){<button class="primary" (click)="step.set('run')">Open run</button>}
- @else{<button class="primary" [disabled]="!guidedApprovalReady()" (click)="approveGuided()">Approve plan</button>}
+ @else if(state()?.approval && !dirty()){
+  <button [disabled]="!!pending() || running()" (click)="editPlan()">Edit plan</button>
+  <button class="primary" (click)="step.set('run')">Open run</button>
+ }@else{
+  @if(draft().tasks.length){<small>Approval lets {{providerName()}} edit the listed files and Rift run the proposed checks.</small>}
+  <button class="primary plan-button" [attr.aria-busy]="startingImplementation()?true:null" [disabled]="!guidedStartReady()" (click)="approveAndStart()">{{startingImplementation()?'Starting…':'Approve and start'}}</button>
+ }
 }
-@if(step()==='run'){<button [disabled]="!running() || !!pending()" (click)="stop()">Stop run</button><button class="primary" [disabled]="!startReady()" (click)="start()">Start run</button>}
+@if(step()==='run'){
+ @if(!running()){<button [disabled]="!state() || !!pending()" (click)="editPlan()">Edit plan</button>}
+ <button [disabled]="!running() || !!pending()" (click)="stop()">Stop run</button>
+ <button class="primary plan-button" [attr.aria-busy]="pending()==='Starting run'?true:null" [disabled]="!startReady()" (click)="start()">Start run</button>
+}
 @if(step()==='review' && selectedReview()){<small>Review only · no commit or merge</small><button [disabled]="!!pending() || running()" (click)="rework()">Queue rework</button><button [disabled]="!!pending()" (click)="decide('changesrequested')">Request changes</button><button class="primary" [disabled]="!!pending()" (click)="decide('accepted')">Accept revision</button>}
 </footer>
 }
