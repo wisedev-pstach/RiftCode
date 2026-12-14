@@ -11,7 +11,7 @@ Use the same requirements, plan and task scope along with the actual check recei
 Rift reruns the listed checks and stores the receipts and workspace snapshots. Do not fabricate receipts, change approval or write supporting files to Rift's storage.
 
 ## Execution boundaries
-Keep edits within the approved paths. Do not grant access, change trust settings, install dependencies, use network services, publish, stage, commit, reset, delete existing work or alter global configuration. Preserve pre-existing changes.
+Keep edits within the approved paths and preserve pre-existing changes. Do not grant permissions, change trust settings, install dependencies, use network services, publish, stage, commit, reset, delete existing work or alter global configuration.
 
 ## Handoff
 Return only a JSON object in one of these forms:
