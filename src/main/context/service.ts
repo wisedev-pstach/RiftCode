@@ -269,41 +269,38 @@ export async function createContextService(options: ContextServiceOptions): Prom
                 return { id: d.id, label: d.label, content: current.text, format: /\.md$/i.test(d.rel) ? 'markdown' as const : 'text' as const, truncated: false, focusLine: null };
             });
         },
-        chooseReference(input) {
-            return run(input, ['scope', 'requestId', 'kind'], async ({ check, onFailure }) => {
+        async chooseReference(input) {
+            let ownsPicker = false;
+            const result = await run(input, ['scope', 'requestId', 'kind'], async ({ check, onFailure }) => {
                 if (!['file', 'directory'].includes(input.kind))
                     throw new ContextFault('invalid', 'Invalid reference kind.');
                 if (pickerActive)
                     throw new ContextFault('unavailable', 'A native Context picker is already active.');
-                pickerActive = true;
-                let selected: string | null;
-                try {
-                    selected = await options.chooseReference(input.kind);
-                }
-                finally {
-                    pickerActive = false;
-                }
+                pickerActive = ownsPicker = true;
+                const selected = await options.chooseReference(input.kind);
                 check();
                 await checkRoot();
                 check();
                 if (selected === null)
                     return null;
-                const grant = await store.add(selected, input.kind, check);
-                onFailure(async () => {
-                    if (store.list().some(reference => reference.id === grant.id))
-                        await store.remove(grant.id, () => {});
+                const grant = await store.add(selected, input.kind, check, added => {
+                    onFailure(async () => {
+                        if (store.list().some(reference => reference.id === added.id))
+                            await store.remove(added.id, () => {});
+                    });
                 });
                 check();
-                if (!(await store.roots(check)).some(reference => reference.id === grant.id)) {
-                    await store.remove(grant.id, check);
+                if (!(await store.roots(check, new Set([grant.id]))).some(reference => reference.id === grant.id))
                     throw new ContextFault('stale', 'Native selection changed before publication; select it again.');
-                }
                 check();
                 for (const [requestId, pending] of requests)
                     if (requestId !== input.requestId)
                         pending.cancelled = true;
                 return { referenceId: grant.id, label: grant.label, resource: { path: grant.path, kind: grant.kind, label: grant.label } };
             });
+            if (ownsPicker)
+                pickerActive = false;
+            return result;
         },
         forgetReference(input) {
             return run(input, ['scope', 'requestId', 'referenceId'], async ({ check }) => {

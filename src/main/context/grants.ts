@@ -12,6 +12,10 @@ export interface Grant {
     label: string;
 }
 
+function sameGrant(a: Grant, b: Pick<Grant, 'path' | 'kind' | 'dev' | 'ino'>): boolean {
+    return a.path === b.path && a.kind === b.kind && a.dev === b.dev && a.ino === b.ino;
+}
+
 const DEVOPS_CACHE_FILE = /^pull-request-\d+-[a-f0-9]{16}\.md$/;
 
 /** macOS can assign a different device number after rebooting with the same cache files. */
@@ -92,7 +96,8 @@ export class GrantStore {
             for (const row of data) {
                 if (!row || typeof row !== 'object' || Object.keys(row).sort().join(',') !== 'dev,id,ino,kind,label,path' || typeof row.id !== 'string' || !/^[\w-]{1,128}$/.test(row.id) || typeof row.path !== 'string' || !path.isAbsolute(row.path) || row.path.length > 4096 || /[\x00-\x1f]/.test(row.path) || !['file', 'directory'].includes(row.kind) || !Number.isInteger(row.dev) || !Number.isInteger(row.ino) || typeof row.label !== 'string' || row.label !== path.basename(row.path))
                     throw new Error('shape');
-                store.grants.push(row as Grant);
+                if (!store.grants.some(grant => sameGrant(grant, row)))
+                    store.grants.push(row as Grant);
             }
         }
         catch (error) {
@@ -186,7 +191,7 @@ export class GrantStore {
         this.serial = operation.then(() => { }, () => { });
         return operation;
     }
-    add(selected: string, kind: 'file' | 'directory', check: () => void) {
+    add(selected: string, kind: 'file' | 'directory', check: () => void, onAdded?: (grant: Grant) => void) {
         return this.queue(async () => {
             check();
             if (!path.isAbsolute(selected) || selected.length > 4096 || /[\x00-\x1f]/.test(selected))
@@ -198,16 +203,20 @@ export class GrantStore {
             check();
             if (kind === 'file' ? !stat.isFile() : !stat.isDirectory())
                 throw new ContextFault('invalid', 'Native selection kind changed.');
-            if (this.grants.length >= LIMITS.grants)
-                throw new ContextFault('unavailable', 'Local reference limit reached.');
             const grant: Grant = { id: randomUUID(), path: canonical, kind, dev: stat.dev, ino: stat.ino, label: path.basename(canonical) };
             await this.assert(check);
+            const existing = this.grants.find(reference => sameGrant(reference, grant));
+            if (existing)
+                return existing;
+            if (this.grants.length >= LIMITS.grants)
+                throw new ContextFault('unavailable', 'Local reference limit reached.');
             await noLinks(canonical);
             const final = await fs.lstat(canonical);
             check();
             if (final.dev !== stat.dev || final.ino !== stat.ino)
                 throw new ContextFault('stale', 'Native selection changed.');
             await this.write([...this.grants, grant], check);
+            onAdded?.(grant);
             return grant;
         });
     }
