@@ -1,7 +1,7 @@
 import {join} from 'node:path';
 import {isUtf8} from 'node:buffer';
 import {lstat} from 'node:fs/promises';
-import {hasFactoryBrief,MAX_FACTORY_CONTEXT_MARKDOWN_BYTES,MAX_FACTORY_CONTEXT_SOURCES,type FactoryApi,type FactoryWorkspaceView,type FactoryReviewView,type FactoryReviewSummary,type FactoryArtifactView,type FactoryDraftInput,type FactoryApprovalInput,type FactoryGenerateInput,type FactoryReviewInput,type FactoryPlanningProgress,type FactoryContextSource} from '../../shared/factory-api';
+import {hasFactoryBrief,MAX_FACTORY_CONTEXT_MARKDOWN_BYTES,MAX_FACTORY_CONTEXT_SOURCES,type FactoryApi,type FactoryWorkspaceView,type FactoryReviewView,type FactoryReviewSummary,type FactoryArtifactView,type FactoryDraftInput,type FactoryApprovalInput,type FactoryGenerateInput,type FactoryReviewInput,type FactoryPlanningProgress,type FactoryRunProgress,type FactoryContextSource} from '../../shared/factory-api';
 import type {FactoryManifest,FactorySnapshot,FactoryArtifact} from '../../shared/factory';
 import type {VerificationReceipt} from '../../shared/factory-verification';
 import {openFactoryStore,readManifest,createManifest,writeManifest,sha256,assertId,newId,safeRead,publishBytes,withStoreLock,assertScope,type FactoryLimits} from './store';
@@ -16,7 +16,7 @@ import {createProviderRuntime,type ProviderDiscovery,type ResolvedProvider} from
 import {loadFactorySkill,buildFactoryPrompt} from './skills';
 import {findVerificationTools,implementationPlanSpec,readImplementationPlan} from './implementation-plan';
 import {GrantStore} from '../context/grants';
-import {readPlanningContext,registerPlanningFolder} from './planning-context';
+import {approvedRequirements,readPlanningContext,registerPlanningFolder} from './planning-context';
 const PLANNING_TIMEOUT_MS=5*60*1000;
 interface PlanningSession {
  progress:FactoryPlanningProgress|null;
@@ -85,6 +85,7 @@ export async function createFactoryService(options:FactoryServiceOptions):Promis
     });
    },
    async planningProgress(){assertCurrent();return copy(planning.progress);},
+   async runProgress(){assertCurrent();return services.get(index.active)?.runProgress?.()??null;},
    async chooseContextFolder(){
     assertCurrent();
     const selected=await options.chooseContextFolder?.();
@@ -136,6 +137,11 @@ async function createPlanService(options:FactoryServiceOptions,checkParent:()=>P
  const session=await openSession(store);const rootIdentity=await lstat(store.scope.canonicalRoot);const s=session.state;if(s.draftRevision===0&&s.manifestDigest===null)s.draftRevision=initialRevision;const runtime=createProviderRuntime({root:store.scope.canonicalRoot,environment:options.environment,discovery:options.providerDiscovery,mode:options.providerMode,observeCleanupFailure:observeUncertainty,observeSettlement:()=>gitCheck()});
  let disposed=false;let closing=false;let disposal:Promise<void>|null=null;let resolved:ResolvedProvider|null=null;let job:Promise<void>|null=null;let controller:AbortController|null=null;let stopRequested=false;let budgetExpired=false;let verifier:VerificationRunner|null=null;let mutex=Promise.resolve();
  let verifierCleanupFailure:string|null=null;
+ let activity:Pick<FactoryRunProgress,'startedAt'|'stage'|'snapshot'|'checks'|'lastOutputAt'>|null=null;
+ const setStage=(stage:FactoryRunProgress['stage'])=>{
+  if(activity)activity={startedAt:activity.startedAt,stage};
+  return activity;
+ };
  const cleanupFailure=()=>verifierCleanupFailure??runtime.cleanupFailure();
  let gitFailure:string|null=null;
  const gitCheck=async()=>{if(gitFailure)throw new Error(gitFailure);try{const root=await lstat(store.scope.canonicalRoot);if(root.dev!==rootIdentity.dev||root.ino!==rootIdentity.ino||root.isSymbolicLink())throw new Error('Git repository root identity changed; manual reconciliation required.');await assertGitState(store.scope.canonicalRoot,s.gitBaseline);}catch(error){gitFailure=String(error).slice(0,2048);observeGitFailure(gitFailure);throw error;}};
@@ -156,7 +162,14 @@ async function createPlanService(options:FactoryServiceOptions,checkParent:()=>P
  const idle=()=>{assertRootExecutable();if(cleanupFailure())throw new Error(cleanupFailure()!);if(job||s.runState==='running'||s.runState==='stopping')throw new Error('Factory active; Stop and await cleanup before editing/review/rework.');};
  const serial=<T>(action:()=>Promise<T>):Promise<T>=>{const result=mutex.then(action);mutex=result.then(()=>{},()=>{});return result;};
  const summaries=async(m:FactoryManifest|null):Promise<FactoryReviewSummary[]>=>{const result:FactoryReviewSummary[]=[];for(const id of m?.revisionIds??[]){const r=await readTaskRevision(store,id);const decisions=await listReviewDecisions(store,id);const stale=s.superseded.includes(id);result.push({id,taskId:r.taskId,title:(stale?'[Superseded / needs re-review] ':'')+(s.approvedDraft?.tasks.find(t=>t.id===r.taskId)?.title??r.taskId),createdAt:r.createdAt,files:r.changes.length,checksPassed:true,decision:decisions.at(-1)?.decision??'unreviewed',previousRevisionId:r.previousRevisionId});}return result;};
- const view=async():Promise<FactoryWorkspaceView>=>{const m=await check();const artifacts:FactoryArtifact[]=[];for(const id of m?.artifactIds??[])artifacts.push((await readStoredArtifact(store,id)).record);const result=copy({workspaceId:store.scope.workspaceId,repositoryRoot:store.scope.canonicalRoot,draft:s.draft,draftRevision:s.draftRevision,approvedRevision:s.approval?.draftRevision??null,approval:s.approval,runState:s.runState,activeTaskId:s.activeTaskId,message:s.message,tasks:s.tasks,reviews:await summaries(m),artifacts,providers:(await runtime.inspect()).map(status=>resolved?.provider===status.provider?resolved.status:status)});await check();return result;};
+ const view=async():Promise<FactoryWorkspaceView>=>{
+  const m=await check();const artifacts:FactoryArtifact[]=[];for(const id of m?.artifactIds??[])artifacts.push((await readStoredArtifact(store,id)).record);
+  let message=s.message;
+  if(['blocked','failed'].includes(s.runState)&&message==='Running sequential approved tasks; reviews queue without human pauses.'){
+   message=s.tasks.find(task=>task.attempts&&task.status===s.runState)?.message??'The run stopped before all tasks could finish.';
+  }
+  const result=copy({workspaceId:store.scope.workspaceId,repositoryRoot:store.scope.canonicalRoot,draft:s.draft,draftRevision:s.draftRevision,approvedRevision:s.approval?.draftRevision??null,approval:s.approval,runState:s.runState,activeTaskId:s.activeTaskId,message,tasks:s.tasks,reviews:await summaries(m),artifacts,providers:(await runtime.inspect()).map(status=>resolved?.provider===status.provider?resolved.status:status)});await check();return result;
+ };
  const persistManifest=(m:FactoryManifest)=>withMetadata(async()=>{await rawCheck();if(s.approval)await gitCheck();await writeManifest(store,m);s.manifestDigest=digest(m);await session.save();});
  const assertBaseline=async<T>(capture:()=>Promise<T>,sourceFingerprint:(value:T)=>string):Promise<T>=>{
   await gitCheck();const result=await capture();await check();
@@ -169,47 +182,70 @@ async function createPlanService(options:FactoryServiceOptions,checkParent:()=>P
   const current=()=>alive()&&!signal.aborted&&Date.now()<deadline&&s.approval===approval;
   const checkCurrent=()=>{assertRootExecutable();if(!current())throw new Error('Factory stopped, elapsed budget exhausted or session obsolete.');};
   const fence=async()=>{checkCurrent();await check();checkCurrent();};
-  const snapshotForRun=()=>captureSnapshot(store,checkCurrent);
+  const snapshotForRun=async()=>{
+   const snapshot=await captureSnapshot(store,checkCurrent,progress=>{if(activity)activity.snapshot=progress;});
+   if(activity)delete activity.snapshot;
+   return snapshot;
+  };
   const timer=setTimeout(()=>{budgetExpired=true;controller?.abort();runtime.stop();verifier?.stop();},approval.maxRunMs);
   const failDependents=(id:string)=>{const failed=new Set([id]);for(const t of s.tasks){if(draft.tasks.find(x=>x.id===t.id)!.dependencies.some(d=>failed.has(d))&&t.status==='pending'){t.status='blocked';t.message='Prerequisite did not produce a verified queued revision.';failed.add(t.id);}}};
   try{
-   await fence();const commands=new Map<string,ApprovedCommand>();for(const dto of draft.commands){commands.set(dto.commandId,await approveCommand(dto,{repositoryRoot:store.scope.canonicalRoot,policyId:'factory-approved-plan',approvalRevision:approval.draftRevision,environment:options.environment}));await fence();}
+   await fence();const manifest=(await check())!;
+   const requirements=manifest.requirements.filter(section=>section.trim()).join('\n\n');
+   if(!requirements)throw new Error('This approval is missing its feature context. Revise the plan and approve it again to include the attached sources.');
+   const commands=new Map<string,ApprovedCommand>();for(const dto of draft.commands){commands.set(dto.commandId,await approveCommand(dto,{repositoryRoot:store.scope.canonicalRoot,policyId:'factory-approved-plan',approvalRevision:approval.draftRevision,environment:options.environment}));await fence();}
    resolved=await observeProvider(()=>runtime.resolve(approval.provider,approval.consents,approval.draftRevision,signal,current));await fence();if(!resolved.status.supported)throw new Error('Blocked: '+resolved.status.reason);if(providerBinding(resolved)!==s.providerBinding)throw new Error('Approved provider executable/version/capability changed; explicit reconciliation required.');
    for(const progress of s.tasks){
     if(progress.status!=='pending')continue;await fence();const task=draft.tasks.find(t=>t.id===progress.id)!;
     if(task.dependencies.some(id=>s.tasks.find(t=>t.id===id)?.status!=='readyforreview')){progress.status='blocked';progress.message='Prerequisite lacks a current verified revision.';s.runState='blocked';break;}
-    progress.message='Saving the workspace snapshot before implementation.';
-    const before=await assertBaseline(snapshotForRun,snapshot=>snapshot.fingerprint);await fence();s.activeTaskId=task.id;const taskRevision=newId('attempt');let succeeded=false;let feedback:VerificationReceipt[]=[];const trustedReceiptArtifacts=new Map<string,string>();
+    s.activeTaskId=task.id;progress.message='Saving the workspace snapshot before implementation.';setStage('workspace-snapshot');
+    const before=await assertBaseline(snapshotForRun,snapshot=>snapshot.fingerprint);await fence();const taskRevision=newId('attempt');let succeeded=false;let feedback:VerificationReceipt[]=[];const trustedReceiptArtifacts=new Map<string,string>();
     for(let attempt=1;attempt<=approval.maxTaskAttempts;attempt++){
      await gitCheck();await fence();progress.attempts=attempt;progress.status=attempt===1?'implementing':'repairing';progress.message=attempt===1?'Implementing approved task.':'Repairing from actual command evidence.';await session.save();
+     const providerActivity=setStage(progress.status);
      const skill=await loadFactorySkill(options.resourcesRoot,attempt===1?'factory-implement-task':'factory-test-repair');await fence();
-     const prompt=buildFactoryPrompt(skill,{acceptedRequirements:draft.requirements,plan:JSON.stringify({architecture:draft.architecture,diagram:draft.diagram,tasks:draft.tasks}),taskSpec:{...task,baselineFingerprint:before.fingerprint,instruction:'Do not commit, stage, reset, merge, install dependencies, or change scope. Return only JSON object {"summary":string} as final result. Test commands are app-owned; do not invent receipts.'},dependencySummaries:s.tasks.filter(t=>task.dependencies.includes(t.id)).map(t=>({id:t.id,status:t.status})),testReceipts:feedback.map(r=>({commandId:r.process.commandId,reason:r.process.reason,stdout:r.process.stdout,stderr:r.process.stderr,stale:r.stale,checksPassed:r.checksPassed}))});
-     const output=await observeProvider(()=>runtime.run(resolved!,prompt,approval.draftRevision,signal,current,Math.max(1,deadline-Date.now())));await fence();
+     const checks=draft.commands.filter(command=>task.testCommandIds.includes(command.commandId))
+      .map(({commandId,executable,args,cwdRelative})=>({commandId,executable,args,cwdRelative}));
+     const prompt=buildFactoryPrompt(skill,{acceptedRequirements:requirements,plan:JSON.stringify({id:manifest.id,draftRevision:approval.draftRevision,architecture:draft.architecture,diagram:draft.diagram,tasks:draft.tasks}),taskSpec:{...task,draftRevision:approval.draftRevision,taskRevision,baselineFingerprint:before.fingerprint,checks},dependencySummaries:s.tasks.filter(t=>task.dependencies.includes(t.id)).map(t=>({id:t.id,status:t.status})),testReceipts:feedback.map(r=>({commandId:r.process.commandId,reason:r.process.reason,stdout:r.process.stdout,stderr:r.process.stderr,stale:r.stale,checksPassed:r.checksPassed}))});
+     const output=await observeProvider(()=>runtime.run(resolved!,prompt,approval.draftRevision,signal,current,Math.max(1,deadline-Date.now()),'implementation',()=>{if(providerActivity)providerActivity.lastOutputAt=Date.now();}));await fence();
      if(output.status!=='candidate'){progress.status=output.status==='blocked'?'blocked':'failed';progress.message=output.reason;s.runState=progress.status;break;}
-     try{if(Buffer.byteLength(output.text)>16384)throw new Error('Oversized provider result.');const value=exact(JSON.parse(output.text),['summary']);text(value.summary,8192,1);}catch{progress.status='blocked';progress.message='Provider final text violates bounded JSON summary contract; no verified completion.';s.runState='blocked';break;}
-     progress.status='verifying';await session.save();let stableReceipts:VerificationReceipt[]=[];let finalSnapshot:FactorySnapshot|null=null;
+     try{
+      if(Buffer.byteLength(output.text)>16384)throw new Error('Oversized provider result.');
+      const value=JSON.parse(output.text);
+      if(value&&typeof value==='object'&&Object.hasOwn(value,'blockedReason')){
+       const reason=text(exact(value,['blockedReason']).blockedReason,600,1).trim();
+       if(!reason)throw new Error('Missing blocker details.');
+       progress.status='blocked';progress.message=reason;s.runState='blocked';break;
+      }
+      text(exact(value,['summary']).summary,8192,1);
+     }catch{progress.status='blocked';progress.message='The provider returned an invalid task result. Review the task and try again.';s.runState='blocked';break;}
+     progress.status='verifying';progress.message='Running the approved checks.';const verificationActivity=setStage('verifying');await session.save();let stableReceipts:VerificationReceipt[]=[];let finalSnapshot:FactorySnapshot|null=null;
      // At most three complete command sweeps: a source-changing check invalidates every earlier receipt.
      for(let sweep=0;sweep<3;sweep++){
+      const checks={completed:0,total:task.testCommandIds.length};
+      if(verificationActivity)verificationActivity.checks=checks;
       await fence();const start=await snapshotForRun();await fence();const receipts:VerificationReceipt[]=[];
       for(const commandId of task.testCommandIds){verifier=new VerificationRunner(receipt=>{if(receipt.cleanup==='failed'||receipt.reason==='cleanup-failed'){verifierCleanupFailure='Verifier owned process cleanup could not be confirmed; manual recovery required.';observeUncertainty(verifierCleanupFailure);}},gitCheck);const receipt=await verifier.verify({taskId:task.id,taskRevision,command:commands.get(commandId)!,approvalRevision:approval.draftRevision,signal,isCurrent:current,captureSource:async()=>{await gitCheck();await fence();const snapshot=await snapshotForRun();await gitCheck();await fence();return {taskRevision,fingerprint:snapshot.fingerprint};}});await fence();
        // Preserve every genuine failure/stale receipt as durable diagnostic evidence, never queue it as success.
-       const diagnostic=await writeArtifact(store,{kind:'receipt',content:JSON.stringify(receipt)});await fence();trustedReceiptArtifacts.set(receipt.receiptId,diagnostic.id);const manifest=(await check())!;await persistManifest({...manifest,artifactIds:[...manifest.artifactIds,diagnostic.id]});await fence();receipts.push(receipt);verifier.dispose();verifier=null;
+       const diagnostic=await writeArtifact(store,{kind:'receipt',content:JSON.stringify(receipt)});await fence();trustedReceiptArtifacts.set(receipt.receiptId,diagnostic.id);const manifest=(await check())!;await persistManifest({...manifest,artifactIds:[...manifest.artifactIds,diagnostic.id]});await fence();receipts.push(receipt);checks.completed=receipts.length;verifier.dispose();verifier=null;
       }
       finalSnapshot=await snapshotForRun();await fence();feedback=receipts;
       if(receipts.every(r=>r.checksPassed&&!r.stale&&r.before.fingerprint===finalSnapshot!.fingerprint&&r.after.fingerprint===finalSnapshot!.fingerprint)&&start.fingerprint===finalSnapshot.fingerprint){stableReceipts=receipts;break;}
       if(receipts.some(r=>!r.stale&&r.process.reason!=='success'))break;
      }
      if(stableReceipts.length){
+      setStage('saving-review');
       const receiptIds=stableReceipts.map(r=>{const id=trustedReceiptArtifacts.get(r.receiptId);if(!id)throw new Error('Missing durable native receipt provenance.');return id;});
       const last=await snapshotForRun();await fence();if(last.fingerprint!==finalSnapshot!.fingerprint)throw new Error('Final source changed after last verification receipt; blocked, no stale review publication.');
       const m=(await check())!;const previous=s.rework[task.id];const revision=await createTaskRevision(store,{taskId:task.id,previousRevisionId:previous,beforeSnapshotId:before.id,afterSnapshotId:last.id,receiptIds,artifactIds:m.artifactIds});await fence();
       // Recheck final source after immutable evidence construction as well as immediately before queueing.
       const publishTree=await snapshotForRun();await fence();if(publishTree.fingerprint!==last.fingerprint)throw new Error('Source changed during review construction; no stale queue publication.');
-      s.baseline=last.fingerprint;progress.status='readyforreview';progress.message='Verified immutable revision queued; not human accepted.';delete s.rework[task.id];await persistManifest({...m,state:'readyforreview',revisionIds:[...m.revisionIds,revision.id]});succeeded=true;break;
+      await persistManifest({...m,state:'readyforreview',revisionIds:[...m.revisionIds,revision.id]});
+      s.baseline=last.fingerprint;progress.status='readyforreview';progress.message='Checks passed. Revision saved for review.';delete s.rework[task.id];succeeded=true;break;
      }
      progress.message='Actual checks failed or source was unstable; bounded repair required.';
     }
-    if(!succeeded){if(!['blocked','failed'].includes(progress.status))progress.status='failed';s.runState=progress.status==='blocked'?'blocked':'failed';progress.message=progress.message||'Approved attempts exhausted.';failDependents(task.id);break;}
+    if(!succeeded){if(!['blocked','failed'].includes(progress.status))progress.status='failed';s.runState=progress.status==='blocked'?'blocked':'failed';progress.message=progress.message||'Approved attempts exhausted.';s.message=progress.message;failDependents(task.id);break;}
     s.activeTaskId=null;await session.save();
    }
    if(current()&&s.tasks.every(t=>t.status==='readyforreview')){s.runState='completed';s.message='All tasks queued for individual review. Nothing accepted, committed or merged.';}
@@ -227,6 +263,11 @@ async function createPlanService(options:FactoryServiceOptions,checkParent:()=>P
  };
  const api:FactoryService={
   isBusy:()=>!!job||!!controller||s.runState==='running'||s.runState==='stopping',
+  async runProgress(){
+   if(!alive())throw new Error('Factory repository session disposed or obsolete.');
+   const {runState,activeTaskId,tasks}=s;
+   return activity&&(runState==='running'||runState==='stopping')?copy({...activity,runState,activeTaskId,tasks}):null;
+  },
   load:()=>serial(view),
   saveDraft:(input:FactoryDraftInput)=>{const draft=validateDraft(input,true);return serial(async()=>{idle();await check();if(s.approval)throw new Error('Approved plan is immutable. Creating another plan requires a new owned plan root/index; current service retains all previous evidence.');s.draft=copy(draft);s.gitBaseline=null;gitFailure=null;observeGitFailure(null);s.draftRevision++;if(s.draftRevision>1000000)throw new Error('Draft revision limit exceeded.');s.message='Draft saved locally; no provider executed.';await session.save();return view();});},
   generate:(input:FactoryGenerateInput)=>{const generation=validateGenerate(input);return serial(async()=>{
@@ -282,10 +323,12 @@ async function createPlanService(options:FactoryServiceOptions,checkParent:()=>P
    // approveCommand registers only these exact user-approved commands, never provider output.
    for(const command of draft.commands){await approveCommand(command,{repositoryRoot:store.scope.canonicalRoot,policyId:'factory-approved-plan',approvalRevision:approval.draftRevision,environment:options.environment});await check();}
    resolved=await observeProvider(()=>runtime.resolve(approval.provider,approval.consents,approval.draftRevision,undefined,alive));await check();if(!resolved.status.supported){s.runState='blocked';s.message=resolved.status.reason;await session.save();return view();}
-   const baseline=await workingTreeFingerprint(store);await check();const artifacts:FactoryArtifact[]=[];for(const [kind,content] of [['markdown',draft.requirements],['markdown',draft.architecture],['mermaid',draft.diagram],['markdown',JSON.stringify({draft,approval,provider:{provider:resolved.provider,version:resolved.version,identity:resolved.identity,executable:resolved.executable,verification:resolved.verification??null,mode:options.providerMode??'production'}},null,2)]] as const){artifacts.push(await writeArtifact(store,{kind,content}));await check();}
-   await gitCheck();const m=await createManifest(store,{title:draft.title,requirements:[draft.requirements],tasks:draft.tasks.map(({id,title,dependencies,pathScope,testCommandIds})=>({id,title,dependencies,pathScope,testCommandIds}))});s.manifestDigest=digest(m);await session.save();await persistManifest({...m,artifactIds:artifacts.map(a=>a.id)});
+   const sources=draft.sources?.length?await planning.readSources(draft.sources,()=>{if(!alive())throw new Error('Factory repository session disposed or obsolete.');}):undefined;
+   const requirements=approvedRequirements(draft.requirements,sources);
+   const baseline=await workingTreeFingerprint(store);await check();const artifacts:FactoryArtifact[]=[];for(const [kind,content] of [['markdown',requirements.join('\n\n')],['markdown',draft.architecture],['mermaid',draft.diagram],['markdown',JSON.stringify({draft,approval,provider:{provider:resolved.provider,version:resolved.version,identity:resolved.identity,executable:resolved.executable,verification:resolved.verification??null,mode:options.providerMode??'production'}},null,2)]] as const){artifacts.push(await writeArtifact(store,{kind,content}));await check();}
+   await gitCheck();const m=await createManifest(store,{title:draft.title,requirements,tasks:draft.tasks.map(({id,title,dependencies,pathScope,testCommandIds})=>({id,title,dependencies,pathScope,testCommandIds}))});s.manifestDigest=digest(m);await session.save();await persistManifest({...m,artifactIds:artifacts.map(a=>a.id)});
    s.approval=copy(approval);s.providerBinding=providerBinding(resolved);s.approvedDraft=copy(draft);s.baseline=baseline;s.tasks=draft.tasks.map(t=>({id:t.id,title:t.title,status:'pending',attempts:0,message:'Approved, waiting to start.'}));s.runState='idle';s.message='Plan approved. Start implementation when you’re ready.';await session.save();return view();}catch(error){if(alive()&&(cleanupFailure()||gitFailure||/Git/i.test(String(error)))){s.runState='blocked';s.message=(cleanupFailure()??gitFailure??String(error)).slice(0,2048);await session.save();return view();}throw error;}});},
-  start:()=>serial(async()=>{idle();await check();if(!s.approval||!s.approvedDraft||s.approval.draftRevision!==s.draftRevision)throw new Error('Explicit current plan approval required.');if(s.runState==='interrupted'||s.tasks.some(t=>['failed','blocked','stopped','interrupted'].includes(t.status)))throw new Error('Interrupted/failed work requires explicit reconciliation, not automatic resume.');if(!s.tasks.some(t=>t.status==='pending'))throw new Error('No pending tasks.');await checkBaseline();controller=new AbortController();stopRequested=false;budgetExpired=false;s.runState='running';s.message='Running sequential approved tasks; reviews queue without human pauses.';await session.save();const result=await view();job=Promise.resolve().then(execute).finally(()=>{job=null;controller=null;});return result;}),
+  start:()=>serial(async()=>{idle();await check();if(!s.approval||!s.approvedDraft||s.approval.draftRevision!==s.draftRevision)throw new Error('Explicit current plan approval required.');if(s.runState==='interrupted'||s.tasks.some(t=>['failed','blocked','stopped','interrupted'].includes(t.status)))throw new Error('Interrupted/failed work requires explicit reconciliation, not automatic resume.');if(!s.tasks.some(t=>t.status==='pending'))throw new Error('No pending tasks.');await checkBaseline();controller=new AbortController();stopRequested=false;budgetExpired=false;s.runState='running';s.message='Checking the execution provider.';await session.save();const result=await view();activity={startedAt:Date.now(),stage:'checking-provider'};job=Promise.resolve().then(execute).finally(()=>{job=null;controller=null;activity=null;});return result;}),
   stop:()=>{stopRequested=true;if(job&&s.runState==='running')s.runState='stopping';controller?.abort();runtime.stop();verifier?.stop();return serial(async()=>{await check();if(job)await job;return view();});},
   review:(input:FactoryReviewInput)=>{const review=validateReview(input);return serial(async()=>{idle();const m=await check();if(!m?.revisionIds.includes(review.revisionId))throw new Error('Unknown queued revision.');if(s.superseded.includes(review.revisionId)&&review.decision==='accepted')throw new Error('Superseded revision needs re-review/rework; historical evidence remains available.');await appendReviewDecision(store,review);await check();return view();});},
   rework:(revisionId:string)=>{assertId(revisionId);return serial(async()=>{idle();const m=await check();if(!s.approval||!m?.revisionIds.includes(revisionId))throw new Error('Unknown approved queued revision.');const r=await readTaskRevision(store,revisionId);if(m.revisionIds.some(id=>id!==revisionId&&s.rework[r.taskId]===id))throw new Error('A rework is already pending.');const revisions=await Promise.all(m.revisionIds.map(id=>readTaskRevision(store,id)));if(revisions.filter(x=>x.taskId===r.taskId).at(-1)?.id!==r.id)throw new Error('Rework must target latest task revision.');await checkBaseline();const affected=new Set([r.taskId]);for(const t of s.approvedDraft!.tasks)if(t.dependencies.some(d=>affected.has(d)))affected.add(t.id);

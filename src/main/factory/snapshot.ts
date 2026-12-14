@@ -5,6 +5,7 @@ import {isUtf8} from 'node:buffer';
 import {lstat,open,opendir,realpath,mkdtemp,writeFile,rm,readdir} from 'node:fs/promises';
 import {join,relative,isAbsolute,sep} from 'node:path';
 import type {FactorySnapshot,FactorySnapshotFile,FactoryTaskRevision,FactoryChangedFile,FactoryReviewDecision} from '../../shared/factory';
+import type {FactorySnapshotProgress} from '../../shared/factory-api';
 import {type FactoryStore,newId,sha256,safeDirectory,assertStore,withStoreLock,withStoreWriteBatch,publishRecord,readRecord,readManifest} from './store';
 import {readArtifact,writeArtifactUnlocked} from './artifacts';
 const exec=promisify(execFile);
@@ -15,7 +16,7 @@ async function git(root:string,args:string[]):Promise<Buffer>{return (await exec
 export {git as readOnlyGit};
 function pathOK(p:string):void{if(!p||p.length>4096||isAbsolute(p)||p.includes('\\')||p.includes('\0')||p.split('/').some(v=>!v||v==='.'||v==='..'||v.toLowerCase()==='.git'))throw new Error('Unsafe snapshot path.');}
 function fingerprint(files:Pick<FactorySnapshotFile,'path'|'mode'|'sha256'|'bytes'>[]):string{return sha256(JSON.stringify(files.map(f=>[f.path,f.mode,f.sha256,f.bytes])));}
-async function workingImages(store:FactoryStore):Promise<{path:string;mode:number;content:Buffer}[]>{
+async function workingImages(store:FactoryStore,checkCurrent?:()=>void,onProgress?:(progress:FactorySnapshotProgress)=>void):Promise<{path:string;mode:number;content:Buffer}[]>{
  await assertStore(store);const root=store.scope.canonicalRoot;await safeDirectory(root);
  if((await git(root,['rev-parse','--show-toplevel'])).toString().trim()!==root)throw new Error('Snapshot requires canonical repository root.');
  const listed=await git(root,['ls-files','-z','--cached','--others','--exclude-standard']);if(!isUtf8(listed))throw new Error('Snapshot requires UTF-8 paths.');
@@ -24,16 +25,20 @@ async function workingImages(store:FactoryStore):Promise<{path:string;mode:numbe
  const ignored=(await git(root,['ls-files','-z','--others','--ignored','--exclude-standard','--directory'])).toString().split('\0').filter(Boolean);
  let scanned=0;
  const inspect=async(directory:string,prefix:string):Promise<void>=>{await safeDirectory(directory);for await(const entry of await opendir(directory)){
+  checkCurrent?.();
   if(entry.name.toLowerCase()==='.git')continue;const path=prefix+entry.name;
   if(ignored.some(i=>path===i||i.endsWith('/')&&path.startsWith(i))&&!paths.some(p=>p===path||p.startsWith(path+'/')))continue;
   if(++scanned>store.limits.maxScanEntries)throw new Error('Snapshot scan entry limit exceeded; blocked.');
   if(entry.isDirectory())await inspect(join(directory,entry.name),path+'/');else if(!entry.isFile())throw new Error('Snapshot requires regular files, no symlink/special objects.');
  }};await inspect(root,'');
  const images:{path:string;mode:number;content:Buffer}[]=[];let total=0;
- for(const path of paths){const file=join(root,path);let info;
+ let completed=0;
+ const reportRead=()=>onProgress?.({stage:'reading',completed,total:paths.length});
+ reportRead();
+ for(const path of paths){checkCurrent?.();const file=join(root,path);let info;
   // Cached Git paths survive directory deletion/rename. Only a genuinely absent
   // parent/file is deletion; linked/special parents and other errors still block.
-  try{await safeDirectory(join(file,'..'));info=await lstat(file);}catch(e){if((e as NodeJS.ErrnoException).code==='ENOENT')continue;throw e;}
+  try{await safeDirectory(join(file,'..'));info=await lstat(file);}catch(e){if((e as NodeJS.ErrnoException).code==='ENOENT'){completed++;reportRead();continue;}throw e;}
   if(!info.isFile()||info.isSymbolicLink()||info.nlink!==1)throw new Error('Snapshot requires regular non-linked files.');if(info.size>store.limits.maxFileBytes)throw new Error('Snapshot file byte limit exceeded; blocked.');
   const fd=await open(file,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
   try{const start=await fd.stat();if(!start.isFile()||start.nlink!==1||start.ino!==info.ino||start.dev!==info.dev)throw new Error('Snapshot file changed during capture.');
@@ -43,6 +48,8 @@ async function workingImages(store:FactoryStore):Promise<{path:string;mode:numbe
    if(n>store.limits.maxFileBytes)throw new Error('Snapshot file byte limit exceeded; blocked.');total+=n;if(total>store.limits.maxSnapshotBytes)throw new Error('Snapshot total byte limit exceeded; blocked.');
    images.push({path,mode:start.mode&0o111?0o100755:0o100644,content:Buffer.from(buffer.subarray(0,n))});
   }finally{await fd.close();}
+  completed++;
+  reportRead();
  }
  if(!(await git(root,['ls-files','-z','--cached','--others','--exclude-standard'])).equals(listed))throw new Error('Snapshot file set changed during capture.');
  return images;
@@ -53,15 +60,17 @@ export async function workingTreeFingerprint(store:FactoryStore):Promise<string>
  return fingerprint(images.map(({path,mode,content})=>({path,mode,sha256:sha256(content),bytes:content.length})));
 }
 /** Captures actual working bytes, never HEAD; unsupported objects block the whole capture. */
-export async function captureSnapshot(store:FactoryStore,checkCurrent:()=>void=()=>{}):Promise<FactorySnapshot>{
+export async function captureSnapshot(store:FactoryStore,checkCurrent:()=>void=()=>{},onProgress?:(progress:FactorySnapshotProgress)=>void):Promise<FactorySnapshot>{
  checkCurrent();
- const images=await workingImages(store);
+ const images=await workingImages(store,checkCurrent,onProgress);
+ onProgress?.({stage:'saving',completed:0,total:images.length});
  return withStoreWriteBatch(store,async publish=>{
   const files:FactorySnapshotFile[]=[];
   for(const image of images){
    checkCurrent();
    const object=await writeArtifactUnlocked(store,{kind:'source',content:image.content},publish);
    files.push({path:image.path,mode:image.mode,sha256:object.sha256,bytes:object.bytes,objectId:object.id,binary:image.content.includes(0)||!isUtf8(image.content)});
+   onProgress?.({stage:'saving',completed:files.length,total:images.length});
   }
   checkCurrent();
   const snapshot:FactorySnapshot={version:1,id:newId('snapshot'),scope:store.scope,files,fingerprint:fingerprint(files),createdAt:new Date().toISOString()};

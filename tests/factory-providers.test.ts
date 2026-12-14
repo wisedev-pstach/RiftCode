@@ -53,7 +53,7 @@ test('Codex read-only planning can recover from a search with no matches',()=>{
   assert.equal(parseFactoryProviderOutput('codex',capture({...search,permission_denials:[{tool:'command'}]}),'planning').status,'blocked');
   assert.equal(parseFactoryProviderOutput('codex',capture({...search,error:{message:'tool transport failed'}}),'planning').status,'failed');
 });
-test('Codex planning separates startup warnings and repository prose from permission failures',()=>{
+test('Codex planning and implementation separate startup warnings and repository prose from permission failures',()=>{
   const warning='Loaded only 32768 of 85774 bytes from `/repo/AGENTS.md` in environment `local` under the 32768-byte project instruction budget.';
   const result={type:'item.completed',item:{type:'agent_message',text:JSON.stringify({blockedReason:'Specify how the deferred send queue handles permission denied receipts.'})}};
   const stdout=jsonl(...codexStart,
@@ -61,13 +61,15 @@ test('Codex planning separates startup warnings and repository prose from permis
     {type:'item.completed',item:{type:'command_execution',status:'completed',exit_code:0,aggregated_output:'class PermissionDeniedDeferredJob {}'}},
     result,{type:'turn.completed'});
   const capture={stdout,exitCode:0,stderr:'WARN deferred tools initialized'};
-  const parsed=parseFactoryProviderOutput('codex',capture,'planning');
-  assert.equal(parsed.status,'candidate');
-  assert.equal(parsed.text,result.item.text);
-  assert.equal(parseFactoryProviderOutput('codex',{...capture,stderr:'permission denied'},'planning').status,'blocked');
-  assert.equal(parseFactoryProviderOutput('codex',{...capture,stderr:'Authentication failed'},'planning').status,'failed');
-  const denied={type:'item.completed',item:{type:'command_execution',status:'denied',exit_code:1}};
-  assert.equal(parseFactoryProviderOutput('codex',{...capture,stdout:jsonl(...codexStart,denied,result,{type:'turn.completed'})},'planning').status,'blocked');
+  for(const intent of ['planning','implementation'] as const){
+    const parsed=parseFactoryProviderOutput('codex',capture,intent);
+    assert.equal(parsed.status,'candidate');
+    assert.equal(parsed.text,result.item.text);
+    assert.equal(parseFactoryProviderOutput('codex',{...capture,stderr:'permission denied'},intent).status,'blocked');
+    assert.equal(parseFactoryProviderOutput('codex',{...capture,stderr:'Authentication failed'},intent).status,'failed');
+    const denied={type:'item.completed',item:{type:'command_execution',status:'denied',exit_code:1}};
+    assert.equal(parseFactoryProviderOutput('codex',{...capture,stdout:jsonl(...codexStart,denied,result,{type:'turn.completed'})},intent).status,'blocked');
+  }
 });
 
 

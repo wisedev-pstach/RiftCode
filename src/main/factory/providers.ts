@@ -89,11 +89,13 @@ export function parseFactoryProviderOutput(provider:FactoryProvider,capture:Fact
   let sessionId:string|undefined,text='',terminal=false,blocked=false,failed=false,malformed=false;
   let turnStarted=false,messageSeen=false;
   const finish=(status:FactoryProviderOutput['status'],reason:string):FactoryProviderOutput=>({status,reason,sessionId,events,text});
+  const codex=provider==='codex';
   const codexPlanning=provider==='codex'&&intent==='planning';
+  let commandFailure=false;
   const stderr=diagnosticText(capture.stderr??'');
   if(capture.truncated||Buffer.byteLength(capture.stdout)>16*1024*1024||Buffer.byteLength(capture.stderr??'')>1024*1024)return finish('blocked','Incomplete or oversized protocol capture.');
   if(capture.cancelled||capture.timedOut||capture.exitCode===null)return finish('blocked','Process did not complete normally.');
-  if((codexPlanning?PERMISSION_DIAGNOSTIC:BLOCKED_DIAGNOSTIC).test(stderr)||AUTH_TRUST_DIAGNOSTIC.test(stderr))blocked=true;
+  if((codex?PERMISSION_DIAGNOSTIC:BLOCKED_DIAGNOSTIC).test(stderr)||AUTH_TRUST_DIAGNOSTIC.test(stderr))blocked=true;
   if(ERROR_DIAGNOSTIC.test(stderr)||(!codexPlanning&&/\berror\b/i.test(stderr)))failed=true;
   const lines=capture.stdout.split(/\r?\n/).filter(line=>line.trim());
   if(lines.length>50000)return finish('blocked','Protocol event limit exceeded.');
@@ -103,7 +105,7 @@ export function parseFactoryProviderOutput(provider:FactoryProvider,capture:Fact
     const type=e.type as string;
     const blockedBefore=blocked,failedBefore=failed;
     const item=record(e.item);
-    if(codexPlanning){
+    if(codex){
       const notice=record(e.error).message??e.message;
       if(type==='error'&&isCodexProjectInstructionWarning(notice))continue;
       if(type==='item.completed'&&item.type==='error'&&isCodexProjectInstructionWarning(item.message))continue;
@@ -115,7 +117,7 @@ export function parseFactoryProviderOutput(provider:FactoryProvider,capture:Fact
     let kind:FactoryProviderEvent['kind']='progress';
     // Scan values, not keys (an empty permission_denials array is not a refusal).
     // Conservative diagnostic matches can block quoted examples: prefer manual review to false autonomy.
-    const values:unknown[]=codexPlanning?[]:[e];let visited=0;
+    const values:unknown[]=codex?[]:[e];let visited=0;
     while(values.length){
       if(++visited>100000){malformed=true;break;}
       const value=values.pop();
@@ -156,11 +158,11 @@ export function parseFactoryProviderOutput(provider:FactoryProvider,capture:Fact
         if(item.type==='agent_message'&&type==='item.completed'&&typeof item.text==='string'&&item.text.trim()){text=item.text;messageSeen=true;}
         const commandFailed=item.type==='command_execution'&&typeof item.exit_code==='number'&&item.exit_code!==0;
         // A read-only probe can miss and the planner can continue to a valid terminal result.
-        const planningCommandExit=intent==='planning'&&type==='item.completed'&&commandFailed&&['completed','failed'].includes(String(item.status));
+        const planningCommandExit=codexPlanning&&type==='item.completed'&&commandFailed&&['completed','failed'].includes(String(item.status));
         if(['declined','denied','blocked','deferred'].includes(String(item.status))||
-          populated(item.permission_denials)||populated(item.blocked_reason)||populated(item.deferred_reason)||
-          !planningCommandExit&&(item.status==='failed'||commandFailed)){blocked=true;kind='blocked';}
-        if(populated(item.error)||codexPlanning&&item.type==='error'){failed=true;kind='error';}
+          populated(item.permission_denials)||populated(item.blocked_reason)||populated(item.deferred_reason)){blocked=true;kind='blocked';}
+        if(!planningCommandExit&&(item.status==='failed'||commandFailed)){commandFailure=true;kind='blocked';}
+        if(populated(item.error)||item.type==='error'){failed=true;kind='error';}
       }
       if(type==='turn.completed'){terminal=turnStarted&&messageSeen&&!!sessionId;kind='terminal';turnStarted=false;}
     }else{
@@ -179,7 +181,8 @@ export function parseFactoryProviderOutput(provider:FactoryProvider,capture:Fact
     else if(failed&&!failedBefore)kind='error';
     events.push({kind,type,...(sessionId?{sessionId}:{})});
   }
-  if(blocked)return finish('blocked','Provider reported denied, deferred or unresolved permission work.');
+  if(blocked)return finish('blocked','The provider could not access something this task needs. Check its permissions or revise the task scope before starting again.');
+  if(commandFailure)return finish('blocked','A command failed during the provider session. Review the task’s steps and required tools before starting again.');
   if(capture.exitCode!==0||failed)return finish('failed','Provider process or protocol reported failure.');
   if(malformed)return finish('blocked','Malformed protocol capture; completion cannot be proven.');
   if(!terminal||!sessionId)return finish('blocked','No verified terminal result/session; use manual native session.');

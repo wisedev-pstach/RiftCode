@@ -86,6 +86,21 @@ export interface FactoryTaskProgress {
   attempts:number;
   message:string;
 }
+export interface FactorySnapshotProgress {
+  stage:'reading'|'saving';
+  completed:number;
+  total:number;
+}
+export interface FactoryRunProgress {
+  runState:'running'|'stopping';
+  activeTaskId:string|null;
+  tasks:FactoryTaskProgress[];
+  startedAt:number;
+  stage:'checking-provider'|'workspace-snapshot'|'implementing'|'verifying'|'repairing'|'saving-review';
+  snapshot?:FactorySnapshotProgress;
+  checks?:{completed:number;total:number};
+  lastOutputAt?:number;
+}
 export interface FactoryReviewSummary {
   id:string;
   taskId:string;
@@ -125,6 +140,7 @@ export interface FactoryApi {
   saveDraft(input:FactoryDraftInput):Promise<FactoryWorkspaceView>;
   generate(input:FactoryGenerateInput):Promise<FactoryWorkspaceView>;
   planningProgress?():Promise<FactoryPlanningProgress|null>;
+  runProgress?():Promise<FactoryRunProgress|null>;
   chooseContextFolder?():Promise<Extract<FactoryContextSource,{kind:'folder'}>|null>;
   contextChat?:ReviewChatApi;
   saveContextDocument?(input:FactoryContextDocumentInput):Promise<FactoryWorkspaceView>;

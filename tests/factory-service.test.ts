@@ -48,6 +48,7 @@ test('guided feature plan preserves edited tasks and starts only with approval o
     commands:[{commandId:'check',tool:'node',cwdRelative:'.',args:['-e','process.exit(require("node:fs").readFileSync("work.txt","utf8").includes("good")?0:1)']}]};
   }else{
    if(c.taskSpec.id==='export'&&c.taskSpec.comment!=='Keep the existing report filters.')process.exit(4);
+   if(!c.acceptedRequirements.includes('Add an export action')||!c.acceptedRequirements.includes('Only export visible rows')||!c.taskSpec.taskRevision||JSON.parse(c.plan).draftRevision!==c.taskSpec.draftRevision||c.taskSpec.checks[0]?.commandId!=='check')process.exit(6);
    fs.writeFileSync('work.txt',c.taskSpec.id+'-good\n');
    result={summary:'Local fixture implementation'};
   }
@@ -55,12 +56,18 @@ test('guided feature plan preserves edited tasks and starts only with approval o
  });
  `);
  f.options.environment={PATH:dirname(process.execPath)};
+ const specs=join(f.dir,'specs');
+ await mkdir(specs);
+ await writeFile(join(specs,'notes.md'),'Only export visible rows.');
+ f.options.chooseContextFolder=async()=>specs;
  const service=await createFactoryService(f.options);
  try{
   const initial=await service.load();
-  const brief=await service.saveContextDocument!({draft:initial.draft,draftRevision:initial.draftRevision,markdown:'# Export\nAdd an export action to the existing report.'});
+  const folder=await service.chooseContextFolder!();
+  assert.ok(folder);
+  const brief=await service.saveContextDocument!({draft:{...initial.draft,sources:[folder]},draftRevision:initial.draftRevision,markdown:'# Export\nAdd an export action to the existing report.'});
   assert.equal(brief.draft.requirements,'');
-  const [source]=brief.draft.sources!;
+  const source=brief.draft.sources!.find(source=>source.kind==='markdown')!;
   assert.equal(source.kind,'markdown');
   assert.ok('id' in source);
   assert.match(await readFile(join(f.options.userData,'factory-v1',brief.workspaceId,source.id+'.md'),'utf8'),/^# Export/);
@@ -98,9 +105,28 @@ test('guided feature plan preserves edited tasks and starts only with approval o
   const started=await service.approveAndStart!(approval);
   assert.equal(started.runState,'running',started.message);
   assert.ok(started.approval);
+  assert.equal((await service.runProgress!())?.runState,'running');
   const finished=await wait(service);
   assert.equal(finished.runState,'completed',finished.message);
   assert.deepEqual(finished.reviews.map(item=>item.taskId),['export','format']);
+  assert.equal(await service.runProgress!(),null);
+ }finally{await service.disposeAsync();await f.cleanup();}
+});
+
+test('implementation returns the concrete blocker and leaves later tasks unstarted',async()=>{
+ const reason='The requested update belongs in the API repository. Open that repository and revise the plan.';
+ const finalResult={type:'result',subtype:'success',is_error:false,session_id:'blocked-fixture',result:JSON.stringify({blockedReason:reason})};
+ const f=await fixture(`process.stdin.resume();process.stdin.on('end',()=>console.log(${JSON.stringify(JSON.stringify(finalResult))}));`);
+ const service=await createFactoryService(f.options);
+ try{
+  await approved(service,f.draft);
+  await service.start();
+  const result=await wait(service);
+  assert.equal(result.runState,'blocked');
+  assert.equal(result.message,reason);
+  assert.equal(result.tasks[0].message,reason);
+  assert.equal(result.tasks[1].attempts,0);
+  assert.deepEqual(result.reviews,[]);
  }finally{await service.disposeAsync();await f.cleanup();}
 });
 

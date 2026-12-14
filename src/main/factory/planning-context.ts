@@ -67,3 +67,15 @@ export async function readPlanningContext(sources:readonly FactoryContextSource[
   }
   return {links,documents,...(markdown.length?{markdown}:{})};
 }
+
+export function approvedRequirements(brief:string,sources?:Awaited<ReturnType<typeof readPlanningContext>>):string[]{
+  const requirements=[brief.trim()].filter(Boolean);
+  if(!sources)return requirements;
+  for(const {file,text} of sources.markdown??[])requirements.push(`## ${file}\n\n${text}`);
+  for(const {folder,entries,partial} of sources.documents){
+    const heading=partial?`## ${folder} (partially read)`:`## ${folder}`;
+    requirements.push([heading,...entries.map(({file,text})=>`### ${file}\n\n${text}`)].join('\n\n'));
+  }
+  for(const link of sources.links)requirements.push(link.body);
+  return requirements;
+}

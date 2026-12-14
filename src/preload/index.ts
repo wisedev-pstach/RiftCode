@@ -7,6 +7,7 @@ const api: RiftApi = {
     saveDraft:input=>ipcRenderer.invoke('factory:save-draft',input),
     generate:input=>ipcRenderer.invoke('factory:generate',input),
     planningProgress:()=>ipcRenderer.invoke('factory:planning-progress'),
+    runProgress:()=>ipcRenderer.invoke('factory:run-progress'),
     chooseContextFolder:()=>ipcRenderer.invoke('factory:choose-context-folder'),
     saveContextDocument:input=>ipcRenderer.invoke('factory:save-context-document',input),
     contextChat:{

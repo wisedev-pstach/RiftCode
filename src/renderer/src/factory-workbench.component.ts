@@ -1,6 +1,6 @@
 import {NgTemplateOutlet} from '@angular/common';
 import {ChangeDetectionStrategy, Component, EventEmitter, Input, OnDestroy, Output, signal} from '@angular/core';
-import {hasFactoryBrief,MAX_FACTORY_CONTEXT_SOURCES,validFactoryContextLink,type FactoryApi,type FactoryDraftInput,type FactoryWorkspaceView,type FactoryReviewView,type FactoryArtifactView,type FactoryProjectKind,type FactoryTaskInput,type FactoryPlanningProgress,type FactoryPlanningStage,type FactoryContextSource} from '../../shared/factory-api';
+import {hasFactoryBrief,MAX_FACTORY_CONTEXT_SOURCES,validFactoryContextLink,type FactoryApi,type FactoryDraftInput,type FactoryWorkspaceView,type FactoryReviewView,type FactoryArtifactView,type FactoryProjectKind,type FactoryTaskInput,type FactoryTaskStatus,type FactoryPlanningProgress,type FactoryPlanningStage,type FactoryRunProgress,type FactoryContextSource} from '../../shared/factory-api';
 import {factoryPlanningConsents,type FactoryProvider,type FactoryProviderConsent} from '../../shared/factory-provider';
 import {FactoryDocuments} from './factory-documents.component';
 import {ReviewChatComponent} from './review-chat.component';
@@ -16,6 +16,22 @@ const planningStages:Record<FactoryPlanningStage,string>={
  'validating':'Validating the plan',
  'saving':'Saving the plan'
 };
+const runStages:Record<FactoryRunProgress['stage'],string>={
+ 'checking-provider':'Checking the provider',
+ 'workspace-snapshot':'Preparing the workspace snapshot',
+ 'implementing':'Implementing the task',
+ 'verifying':'Verifying the changes',
+ 'repairing':'Making repairs from check results',
+ 'saving-review':'Saving the revision for review'
+};
+const taskLabels:Record<FactoryTaskStatus,string>={
+ pending:'Queued',implementing:'Working',verifying:'Verifying',repairing:'Repairing',
+ readyforreview:'Ready for review',blocked:'Blocked',failed:'Failed',stopped:'Stopped',interrupted:'Interrupted'
+};
+function elapsedTime(milliseconds:number):string{
+ const seconds=Math.max(0,Math.floor(milliseconds/1000));
+ return `${Math.floor(seconds/60)}:${String(seconds%60).padStart(2,'0')}`;
+}
 @Component({selector:'rift-factory-workbench',standalone:true,imports:[FactoryDocuments,NgTemplateOutlet,ReviewChatComponent],changeDetection:ChangeDetectionStrategy.OnPush,templateUrl:'./factory-workbench.component.html',styles:[`
 :host{display:flex;flex-direction:column;height:100%;min-height:0;min-width:0;color:var(--fw-text,#e1e6ed);background:var(--fw-bg,#0b0d10);font:13px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;--fw-bg:#0b0d10;--fw-surface:#13171c;--fw-hover:#20262d;--fw-line:#303842;--fw-text:#e1e6ed;--fw-muted:#a0acb8;--fw-accent:#c8ff63;--fw-ink:#18210d;--fw-add:#a0e4b8;--fw-del:#f2aaa2}
 :host-context([data-theme=light]),:host-context(.light){color-scheme:light;--fw-bg:#fafbfc;--fw-surface:#fff;--fw-hover:#edf1f4;--fw-line:#cbd3dc;--fw-text:#25313e;--fw-muted:#586675;--fw-accent:#476a1c;--fw-ink:#fff;--fw-add:#236240;--fw-del:#9b342b}
@@ -43,7 +59,16 @@ nav button.advanced-toggle{border-color:var(--fw-line)}
 .plan-button{display:inline-flex;align-items:center;justify-content:center;gap:7px}
 .plan-button[aria-busy=true]::before{content:'';width:11px;height:11px;border:1.5px solid currentColor;border-right-color:transparent;border-radius:50%;animation:planning-spin .8s linear infinite}
 @keyframes planning-spin{to{transform:rotate(360deg)}}
-@media(prefers-reduced-motion:reduce){.plan-button[aria-busy=true]::before{animation:none}}
+.run-summary{margin:18px 0;padding:14px 0;border-top:1px solid var(--fw-line);border-bottom:1px solid var(--fw-line)}
+.run-summary p{margin:6px 0 0;overflow-wrap:anywhere}
+.run-summary .row{column-gap:8px;row-gap:4px}
+.run-summary progress{display:block;width:100%;height:6px;margin-top:8px;accent-color:var(--fw-accent)}
+.run-summary time{font-variant-numeric:tabular-nums}
+.run-spinner{flex:none;width:11px;height:11px;border:1.5px solid var(--fw-accent);border-right-color:transparent;border-radius:50%;animation:planning-spin .8s linear infinite}
+.status-row.active{color:var(--fw-accent)}
+.status-row .task-message{margin-top:3px;overflow-wrap:anywhere}
+.run-review{margin:16px 0}
+@media(prefers-reduced-motion:reduce){.plan-button[aria-busy=true]::before,.run-spinner{animation:none}}
 .planning-note,.plan-title{margin:12px 0 0;color:var(--fw-muted)}
 .context-sources{margin:0 0 18px;padding:12px 0 14px;border-block:1px solid var(--fw-line)}
 .context-sources h2{margin-bottom:3px}
@@ -105,13 +130,15 @@ export class FactoryWorkbench implements OnDestroy {
  readonly contextLinkError=signal('');
  readonly maxContextSources=MAX_FACTORY_CONTEXT_SOURCES;
  readonly planningProgress=signal<FactoryPlanningProgress|null>(null);
+ readonly runActivity=signal<FactoryRunProgress|null>(null);
+ readonly taskLabels=taskLabels;
  readonly planningSince=signal<number|null>(null);
  readonly planningClock=signal(0);
  readonly planningStages=planningStages;
  readonly planningError=signal('');
  readonly planningStep=signal('');
  private planningTimer:ReturnType<typeof setTimeout>|null=null;
- private reset():void{this.context++;this.request++;this.reviewRequest++;this.artifactRequest++;this.cancelPoll();this.resetPlanning();this.contextChatOpen.set(false);this.state.set(null);this.draft.set(emptyDraft());this.dirty.set(false);this.error.set('');this.pending.set('');this.step.set('requirements');this.advanced.set(false);this.newTaskTitle.set('');this.contextLink.set('');this.contextLinkError.set('');this.clearConsent();this.clearEvidence();this.argumentTexts.set({});this.invalidArguments.set([]);void this.refresh();}
+ private reset():void{this.context++;this.request++;this.reviewRequest++;this.artifactRequest++;this.cancelPoll();this.resetPlanning();this.runActivity.set(null);this.contextChatOpen.set(false);this.state.set(null);this.draft.set(emptyDraft());this.dirty.set(false);this.error.set('');this.pending.set('');this.step.set('requirements');this.advanced.set(false);this.newTaskTitle.set('');this.contextLink.set('');this.contextLinkError.set('');this.clearConsent();this.clearEvidence();this.argumentTexts.set({});this.invalidArguments.set([]);void this.refresh();}
  private cancelPoll():void{if(this.timer)clearTimeout(this.timer);this.timer=null;}
  ngOnDestroy():void{this.destroyed=true;this.context++;this.cancelPoll();this.resetPlanning();}
  private valid(context:number):boolean{return !this.destroyed&&context===this.context;}
@@ -125,9 +152,45 @@ export class FactoryWorkbench implements OnDestroy {
    if(value.approval||['running','stopping'].includes(value.runState))this.step.set('run');
   }
   if(previous&&previous.draftRevision!==value.draftRevision)this.clearConsent();
-  this.state.set(value);if(replaceDraft||!this.dirty()){this.draft.set(copy(value.draft));this.dirty.set(false);this.argumentTexts.set({});this.invalidArguments.set([]);}this.schedulePoll();
+  this.state.set(value);
+  if(!this.running()||previous?.workspaceId!==value.workspaceId||previous.draftRevision!==value.draftRevision)this.runActivity.set(null);
+  if(replaceDraft||!this.dirty()){this.draft.set(copy(value.draft));this.dirty.set(false);this.argumentTexts.set({});this.invalidArguments.set([]);}this.schedulePoll();
  }
- private schedulePoll():void{this.cancelPoll();if(this.running()&&!this.pending())this.timer=setTimeout(()=>void this.refresh(),1500);}
+ private schedulePoll():void{
+  this.cancelPoll();
+  if(this.running()&&!this.pending()&&!this.loading())this.timer=setTimeout(()=>void this.pollRun(),1000);
+ }
+ private async pollRun():Promise<void>{
+  const api=this.bridge;
+  if(!api?.runProgress||this.step()==='review'){await this.refresh();return;}
+  const context=this.context,id=++this.request;
+  const current=()=>this.valid(context)&&id===this.request;
+  try{
+   const activity=await api.runProgress();
+   if(!current())return;
+   this.runActivity.set(activity);
+   if(!activity){await this.refresh();return;}
+   const {runState,activeTaskId,tasks}=activity;
+   this.state.update(state=>state?{...state,runState,activeTaskId,tasks}:state);
+  }catch{if(current())await this.refresh();}
+  finally{if(current())this.schedulePoll();}
+ }
+ selectStep(step:string):void{
+  this.step.set(step);
+  if(step==='review'&&this.running())void this.refresh();
+ }
+ runStage():string{
+  const progress=this.runActivity();
+  if(progress?.snapshot)return progress.snapshot.stage==='reading'?'Reading workspace files':'Saving the workspace snapshot';
+  return progress?runStages[progress.stage]:'Preparing the run';
+ }
+ runElapsed(startedAt:number):string{return elapsedTime(Date.now()-startedAt);}
+ runTaskTitle():string|undefined{
+  const state=this.state();
+  return state?.tasks.find(task=>task.id===state.activeTaskId)?.title;
+ }
+ reviewReadyCount():number{return this.state()?.tasks.filter(task=>task.status==='readyforreview').length??0;}
+ recoveryNeeded():boolean{return ['blocked','failed','interrupted'].includes(this.state()?.runState??'');}
  async refresh():Promise<void>{if(!this.bridge||this.pending())return;const context=this.context,id=++this.request,api=this.bridge;this.loading.set(true);try{const value=await api.load();if(this.valid(context)&&id===this.request)this.apply(value);}catch(e){if(this.valid(context)&&id===this.request)this.error.set(this.message(e));}finally{if(this.valid(context)&&id===this.request){this.loading.set(false);this.schedulePoll();}}}
  edit(field:'title'|'requirements'|'architecture'|'diagram',event:Event):void{this.draft.update(d=>({...d,[field]:(event.target as HTMLInputElement).value}));this.changed();}
  running():boolean{return this.state()?.runState==='running'||this.state()?.runState==='stopping';}
@@ -244,13 +307,13 @@ export class FactoryWorkbench implements OnDestroy {
   this.changed();
  }
  planningElapsed():string{
-  const seconds=Math.max(0,Math.floor((this.planningClock()-(this.planningSince()??0))/1000));
-  return `${Math.floor(seconds/60)}:${String(seconds%60).padStart(2,'0')}`;
+  return elapsedTime(this.planningClock()-(this.planningSince()??0));
  }
- lastProviderActivity(timestamp:number):string{
-  const seconds=Math.floor((this.planningClock()-timestamp)/1000);
+ lastProviderActivity(timestamp:number,now=this.planningClock()):string{
+  const seconds=Math.floor((now-timestamp)/1000);
   return seconds<5?'just now':`${seconds}s ago`;
  }
+ lastRunActivity(timestamp:number):string{return this.lastProviderActivity(timestamp,Date.now());}
  showPlanningFeedback():boolean{
   return this.planningOnCurrentStep()||(this.planningStep()===this.step()&&!!this.planningError());
  }

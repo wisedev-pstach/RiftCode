@@ -15,11 +15,16 @@ test('existing repository starts with feature context and generates an editable 
    providers:[{provider:'codex',available:true,version:null,supported:false,reason:'Synthetic browser fixture'}]
   };
   const copy=()=>structuredClone(state);
-  w.guidedFactory={calls,read:copy};
+  w.guidedFactory={calls,read:copy,block:()=>{
+   const message='The provider needs a test tool. Update the task or install the tool.';
+   state={...state,runState:'blocked',activeTaskId:null,message,tasks:state.tasks.map((task:any,index:number)=>index?task:{...task,status:'blocked',attempts:1,message})};
+   w.guidedFactory.run=null;
+  }};
   w.rift.factory={
    load:async()=>copy(),
    chooseContextFolder:async()=>({kind:'folder',id:'specs',label:'Project specs'}),
    planningProgress:async()=>w.guidedFactory.progress??null,
+   runProgress:async()=>w.guidedFactory.run??null,
    saveDraft:async(draft:any)=>{calls.push('save');state={...state,draft,draftRevision:state.draftRevision+1,approval:null,approvedRevision:null,runState:'idle',tasks:[]};return copy();},
    generate:async(input:any)=>{
     calls.push(input.keepTasks?'complete':'plan');w.guidedFactory.generation=input;
@@ -40,7 +45,11 @@ test('existing repository starts with feature context and generates an editable 
    approveAndStart:async(approval:any)=>{
     calls.push('approveAndStart');w.guidedFactory.approval=approval;
     await new Promise<void>(resolve=>{w.guidedFactory.finishStart=resolve;});
-    state={...state,approval,approvedRevision:state.draftRevision,runState:'running'};return copy();
+    const tasks=state.draft.tasks.map(({id,title}:any)=>({id,title,status:'pending',attempts:0,message:'Approved, waiting to start.'}));
+    state={...state,approval,approvedRevision:state.draftRevision,runState:'running',tasks};
+    w.guidedFactory.run={runState:'running',activeTaskId:tasks[0].id,tasks,stage:'workspace-snapshot',startedAt:Date.now(),
+     snapshot:{stage:'saving',completed:30,total:100}};
+    return copy();
    },
    stop:async()=>{calls.push('stop');state={...state,runState:'stopped'};return copy();}
   };
@@ -120,14 +129,29 @@ test('existing repository starts with feature context and generates an editable 
  await expect(page.getByRole('button',{name:'Starting…',exact:true})).toHaveAttribute('aria-busy','true');
  await page.evaluate(()=>(window as any).guidedFactory.finishStart());
  await expect(page.getByText('Run state: running',{exact:true})).toBeVisible();
+ const run=page.locator('.run');
+ await expect(run.getByRole('status')).toHaveText('Saving the workspace snapshot');
+ await expect(run.getByRole('progressbar',{name:'Workspace snapshot'})).toHaveAttribute('value','30');
+ await expect(run.getByText('30 of 100 files')).toBeVisible();
+ await expect(run.locator('.status-row.active')).toContainText('Add CSV export');
+ await expect(run.getByText('0 of 2 tasks ready for review')).toBeVisible();
+ await expect(page.getByRole('button',{name:'Start run',exact:true})).toHaveCount(0);
+ await page.evaluate(()=>{
+  const fixture=(window as any).guidedFactory;
+  fixture.run={...fixture.run,stage:'verifying',snapshot:undefined,checks:{completed:1,total:2}};
+ });
+ await expect(run.getByRole('status')).toHaveText('Verifying the changes');
+ await expect(run.getByText('1 of 2 checks finished')).toBeVisible();
  expect(await page.evaluate(()=>(window as any).guidedFactory.approval.consents)).toContain('workspace-write');
  expect(await page.evaluate(()=>(window as any).guidedFactory.calls.filter((name:string)=>name!=='load'))).toEqual(['save','plan','plan','save','complete','approveAndStart']);
  const plan=await page.evaluate(()=>(window as any).guidedFactory.read().draft);
  expect(plan.tasks.map((task:any)=>task.title)).toEqual(['Add CSV export','Cover CSV escaping']);
  expect(plan.tasks[0].comment).toBe('Preserve the report filters.');
  expect(plan.sources).toEqual([{kind:'link',url:'https://example.com/requirements'},{kind:'folder',id:'specs',label:'Project specs'}]);
- await page.getByRole('button',{name:'Stop run',exact:true}).click();
- await page.getByRole('button',{name:'Edit plan',exact:true}).click();
+ await page.evaluate(()=>(window as any).guidedFactory.block());
+ await expect(run.getByRole('alert')).toHaveText('The provider needs a test tool. Update the task or install the tool.');
+ await expect(run.getByText('Waiting',{exact:true})).toBeVisible();
+ await page.getByRole('button',{name:'Review and retry',exact:true}).click();
  await expect(page.getByRole('heading',{name:'Implementation plan',exact:true})).toBeVisible();
  await expect(startImplementation).toBeEnabled();
  expect(await page.evaluate(()=>(window as any).guidedFactory.read().approval)).toBe(null);
@@ -308,7 +332,7 @@ test('repository change resets Creation draft without replacing its component',a
 
 test('running Creation remains available from Home and Review and mode switches never stop it',async({page})=>{
  await installEntryFixture(page);await page.addInitScript(()=>(window as any).factoryRunning=true);await page.goto('/');
- await page.getByRole('button',{name:'Open Creation',exact:true}).click();await expect(page.locator('rift-factory-workbench nav')).toContainText('running');
+ await page.getByRole('button',{name:'Open Creation',exact:true}).click();await expect(page.getByText('Run state: running',{exact:true})).toBeVisible();
  await page.getByRole('button',{name:'Review mode',exact:true}).click();await expect(page.getByRole('button',{name:'Open running Creation',exact:true})).toBeVisible();
  await page.getByRole('button',{name:'Workflows',exact:true}).click();await page.getByRole('button',{name:'Open running Creation',exact:true}).click();
  await expect(page.locator('rift-factory-workbench')).toBeVisible();expect(await page.evaluate(()=>(window as any).factoryCalls.filter((c:string)=>c==='stop'))).toEqual([]);
