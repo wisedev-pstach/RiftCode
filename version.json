@@ -1,5 +1,5 @@
 {
-  "version": "0.9.3",
+  "version": "0.9.30",
   "releaseNotes": [
     "Refreshing a branch briefing or recreating a file explanation uses the current comparison and its provided sources."
   ]
