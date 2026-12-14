@@ -20,6 +20,23 @@ export interface FactoryDraftInput {
   diagram:string;
   tasks:FactoryTaskInput[];
   commands:VerificationCommandDTO[];
+  sources?:FactoryContextSource[];
+}
+export type FactoryContextSource =
+  {kind:'link';url:string} |
+  {kind:'folder';id:string;label:string};
+export const MAX_FACTORY_CONTEXT_SOURCES=12;
+export function validFactoryContextLink(value:string):boolean{
+  if(value.length>4096||/[\x00-\x20\x7f]/.test(value)||!/^https?:\/\//i.test(value))return false;
+  try{
+    const url=new URL(value);
+    return !!url.hostname&&!url.username&&!url.password;
+  }catch{return false;}
+}
+export type FactoryPlanningStage='reading-context'|'checking-provider'|'drafting'|'validating'|'saving';
+export interface FactoryPlanningProgress {
+  stage:FactoryPlanningStage;
+  lastOutputAt:number|null;
 }
 export interface FactoryApprovalInput {
   draftRevision:number;
@@ -96,6 +113,8 @@ export interface FactoryApi {
   load():Promise<FactoryWorkspaceView>;
   saveDraft(input:FactoryDraftInput):Promise<FactoryWorkspaceView>;
   generate(input:FactoryGenerateInput):Promise<FactoryWorkspaceView>;
+  planningProgress?():Promise<FactoryPlanningProgress|null>;
+  chooseContextFolder?():Promise<Extract<FactoryContextSource,{kind:'folder'}>|null>;
   approve(input:FactoryApprovalInput):Promise<FactoryWorkspaceView>;
   start():Promise<FactoryWorkspaceView>;
   stop():Promise<FactoryWorkspaceView>;

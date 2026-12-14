@@ -15,6 +15,20 @@
  <button class="advanced-toggle" [disabled]="!!pending()" [attr.aria-pressed]="advanced()" (click)="toggleAdvanced()">{{advanced()?'Guided planning':'Advanced planning'}}</button>
  <button aria-label="Refresh factory state" [disabled]="!!pending() || loading()" (click)="refresh()">↻</button>
 </nav>
+@if(planningSince()!==null){
+ <section class="planning-progress" aria-label="Planning progress">
+  <div class="row">
+   <strong role="status">@if(planningProgress();as progress){ {{planningStages[progress.stage]}} }@else{ Preparing the planning request }</strong>
+   <small>Elapsed {{planningElapsed()}}</small>
+  </div>
+  @if(planningProgress();as progress){
+   @if(progress.stage==='drafting'){
+    <small>{{progress.lastOutputAt===null?'Waiting for '+providerName()+' to respond':providerName()+' is working · last activity '+lastProviderActivity(progress.lastOutputAt)}}</small>
+   }
+  }
+  <progress aria-label="Generating plan"></progress>
+ </section>
+}
 @if(error()){<div role="alert" class="error">{{error()}}</div>}
 <div class="body" [class.advanced]="advanced()"><main class="scroll">@if(state()){
 @if(!advanced() && step()==='requirements'){
@@ -28,6 +42,26 @@
    <label>{{projectKind==='feature'?'Feature context':'Project brief'}}
     <textarea rows="7" [value]="draft().requirements" (input)="edit('requirements',$event)" [disabled]="!!pending() || running()" [placeholder]="projectKind==='feature'?'Describe the behavior, where it belongs, and how you’ll know it works. Paste any relevant notes or requirements.':'Describe the users, the main workflow, and what the first version needs to do.'"></textarea>
    </label>
+   <section class="context-sources" aria-label="Context sources">
+    <h2>Context sources</h2>
+    <p class="muted">Folders contribute Markdown and text. Links can be read when the provider has access.</p>
+    @if(draft().sources?.length){
+     <ul class="source-list">
+      @for(source of draft().sources;track source.kind==='link'?source.url:source.id;let i=$index){
+       <li><small>{{source.kind==='link'?'Link':'Folder'}}</small><span>{{sourceLabel(source)}}</span>
+        <button type="button" [disabled]="!!pending() || running()" [attr.aria-label]="'Remove source '+sourceLabel(source)" (click)="removeContextSource(i)">Remove</button>
+       </li>
+      }
+     </ul>
+    }
+    <form class="source-actions" (submit)="addLink($event)">
+     <input aria-label="Context link" placeholder="https://…" [value]="contextLink()" (input)="contextLink.set(text($event));contextLinkError.set('')" maxlength="4096" [disabled]="!canEditSources()">
+     <button type="submit" [disabled]="!canEditSources() || !contextLink().trim()">Add link</button>
+     @if(canChooseFolder()){<button type="button" [disabled]="!canEditSources()" (click)="addContextFolder()">Add folder</button>}
+    </form>
+    @if(contextLinkError()){<p role="alert" class="source-error">{{contextLinkError()}}</p>}
+    @if(draft().sources?.length===maxContextSources){<small>Source limit reached</small>}
+   </section>
    <div class="planning-actions">
     <label>Planning provider
      <select [value]="provider()" (change)="chooseProvider($event)" [disabled]="!!pending() || running()">

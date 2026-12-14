@@ -18,9 +18,15 @@ test('existing repository starts with feature context and generates an editable 
   w.guidedFactory={calls,read:copy};
   w.rift.factory={
    load:async()=>copy(),
+   chooseContextFolder:async()=>({kind:'folder',id:'specs',label:'Project specs'}),
+   planningProgress:async()=>w.guidedFactory.progress??null,
    saveDraft:async(draft:any)=>{calls.push('save');state={...state,draft,draftRevision:state.draftRevision+1};return copy();},
    generate:async(input:any)=>{
     calls.push(input.keepTasks?'complete':'plan');w.guidedFactory.generation=input;
+    if(!input.keepTasks){
+     w.guidedFactory.progress={stage:'checking-provider',lastOutputAt:null};
+     await new Promise<void>(resolve=>{w.guidedFactory.finish=resolve;});
+    }
     const makeTask=(id:string,title:string)=>({id,title,description:'Implement '+title,acceptanceCriteria:['The focused check passes'],dependencies:[],pathScope:['src/'],testCommandIds:['check']});
     const tasks=input.keepTasks?state.draft.tasks.map((task:any)=>({...makeTask(task.id,task.title),comment:task.comment})): [makeTask('csv','Add CSV export'),makeTask('docs','Update help text')];
     state={...state,draftRevision:state.draftRevision+1,draft:{...state.draft,title:'Report export',architecture:'Extend the existing report.',tasks,
@@ -39,8 +45,28 @@ test('existing repository starts with feature context and generates an editable 
  await expect(page.getByRole('button',{name:'Add command',exact:true})).toHaveCount(0);
  await expect(page.getByRole('button',{name:'Generate plan',exact:true})).toBeDisabled();
  await page.getByRole('textbox',{name:'Feature context',exact:true}).fill('Add an export action to the existing report.');
+ const link=page.getByRole('textbox',{name:'Context link'});
+ await link.fill('file:///tmp/notes');
+ await page.getByRole('button',{name:'Add link',exact:true}).click();
+ await expect(page.getByRole('alert')).toContainText('HTTP or HTTPS');
+ await link.fill('https://example.com/export');
+ await link.press('Enter');
+ await page.getByRole('button',{name:'Remove source https://example.com/export'}).click();
+ await link.fill('https://example.com/requirements');
+ await page.getByRole('button',{name:'Add link',exact:true}).click();
+ await page.getByRole('button',{name:'Add folder',exact:true}).click();
+ await expect(page.getByText('Project specs',{exact:true})).toBeVisible();
  await page.getByRole('button',{name:'Generate plan',exact:true}).click();
+ const progress=page.getByRole('region',{name:'Planning progress'});
+ await expect(progress.getByRole('status')).toHaveText('Checking the planning provider');
+ await expect(progress.getByText(/Elapsed \d+:\d+/)).toBeVisible();
+ await page.evaluate(()=>{(window as any).guidedFactory.progress={stage:'drafting',lastOutputAt:null};});
+ await expect(progress.getByText('Waiting for Codex to respond')).toBeVisible();
+ await page.evaluate(()=>{(window as any).guidedFactory.progress.lastOutputAt=Date.now();});
+ await expect(progress.getByText('Codex is working · last activity just now')).toBeVisible();
+ await page.evaluate(()=>(window as any).guidedFactory.finish());
  await expect(page.getByRole('heading',{name:'Implementation plan',exact:true})).toBeVisible();
+ await expect(progress).toHaveCount(0);
  const generation=await page.evaluate(()=>(window as any).guidedFactory.generation);
  expect(generation.kind).toBe('feature');
  expect(generation.consents).not.toContain('workspace-write');
@@ -63,6 +89,7 @@ test('existing repository starts with feature context and generates an editable 
  const plan=await page.evaluate(()=>(window as any).guidedFactory.read().draft);
  expect(plan.tasks.map((task:any)=>task.title)).toEqual(['Add CSV export','Cover CSV escaping']);
  expect(plan.tasks[0].comment).toBe('Preserve the report filters.');
+ expect(plan.sources).toEqual([{kind:'link',url:'https://example.com/requirements'},{kind:'folder',id:'specs',label:'Project specs'}]);
  await page.getByRole('button',{name:'Start run',exact:true}).click();
  await expect(page.getByText('Run state: running',{exact:true})).toBeVisible();
 });

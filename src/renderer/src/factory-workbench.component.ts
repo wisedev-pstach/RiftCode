@@ -1,5 +1,5 @@
 import {ChangeDetectionStrategy, Component, EventEmitter, Input, OnDestroy, Output, signal} from '@angular/core';
-import type {FactoryApi,FactoryDraftInput,FactoryWorkspaceView,FactoryReviewView,FactoryArtifactView,FactoryProjectKind,FactoryTaskInput} from '../../shared/factory-api';
+import {MAX_FACTORY_CONTEXT_SOURCES,validFactoryContextLink,type FactoryApi,type FactoryDraftInput,type FactoryWorkspaceView,type FactoryReviewView,type FactoryArtifactView,type FactoryProjectKind,type FactoryTaskInput,type FactoryPlanningProgress,type FactoryPlanningStage,type FactoryContextSource} from '../../shared/factory-api';
 import {factoryPlanningConsents,type FactoryProvider,type FactoryProviderConsent} from '../../shared/factory-provider';
 import {FactoryDocuments} from './factory-documents.component';
 import type {FactoryChangedFile} from '../../shared/factory';
@@ -7,6 +7,13 @@ import type {VerificationCommandDTO} from '../../shared/factory-verification';
 
 const emptyDraft=():FactoryDraftInput=>({title:'',requirements:'',architecture:'',diagram:'',tasks:[],commands:[]});
 const copy=<T>(value:T):T=>structuredClone(value);
+const planningStages:Record<FactoryPlanningStage,string>={
+ 'reading-context':'Reading the repository and brief',
+ 'checking-provider':'Checking the planning provider',
+ 'drafting':'Drafting tasks and verification checks',
+ 'validating':'Validating the plan',
+ 'saving':'Saving the plan'
+};
 @Component({selector:'rift-factory-workbench',standalone:true,imports:[FactoryDocuments],changeDetection:ChangeDetectionStrategy.OnPush,templateUrl:'./factory-workbench.component.html',styles:[`
 :host{display:flex;flex-direction:column;height:100%;min-height:0;min-width:0;color:var(--fw-text,#e1e6ed);background:var(--fw-bg,#0b0d10);font:13px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;--fw-bg:#0b0d10;--fw-surface:#13171c;--fw-hover:#20262d;--fw-line:#303842;--fw-text:#e1e6ed;--fw-muted:#a0acb8;--fw-accent:#c8ff63;--fw-ink:#18210d;--fw-add:#a0e4b8;--fw-del:#f2aaa2}
 :host-context([data-theme=light]),:host-context(.light){color-scheme:light;--fw-bg:#fafbfc;--fw-surface:#fff;--fw-hover:#edf1f4;--fw-line:#cbd3dc;--fw-text:#25313e;--fw-muted:#586675;--fw-accent:#476a1c;--fw-ink:#fff;--fw-add:#236240;--fw-del:#9b342b}
@@ -32,6 +39,20 @@ nav button.advanced-toggle{border-color:var(--fw-line)}
 .planning-actions label{margin:0;min-width:170px}
 .planning-actions button{min-height:37px}
 .planning-note,.plan-title{margin:12px 0 0;color:var(--fw-muted)}
+.context-sources{margin:0 0 18px;padding:12px 0 14px;border-block:1px solid var(--fw-line)}
+.context-sources h2{margin-bottom:3px}
+.context-sources p{margin:0 0 9px}
+.context-sources .source-error{color:var(--fw-del);margin:7px 0 0}
+.source-actions,.source-list li{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.source-actions input{flex:1;min-width:170px}
+.source-list{padding:0;margin:6px 0 9px;list-style:none}
+.source-list li{border-bottom:1px solid var(--fw-line);padding:6px 0}
+.source-list li>span{flex:1;min-width:0;overflow-wrap:anywhere}
+.planning-progress{position:relative;flex-shrink:0;padding:11px 20px 14px;background:var(--fw-surface);border-bottom:1px solid var(--fw-line);overflow:hidden}
+.planning-progress .row{justify-content:space-between}
+.planning-progress small{font-variant-numeric:tabular-nums}
+.planning-progress progress{position:absolute;bottom:0;left:0;width:100%;height:3px;border:0;accent-color:var(--fw-accent)}
+@media(prefers-reduced-motion:reduce){.planning-progress progress{display:none}}
 .plan-title{font-size:15px;margin-top:3px}
 .approach p,.task-description{white-space:pre-wrap;overflow-wrap:anywhere;margin:0;color:var(--fw-muted)}
 .task-heading{margin-top:24px}
@@ -69,15 +90,23 @@ export class FactoryWorkbench implements OnDestroy {
  readonly guidedStages=['requirements','plan','run','review'];
  readonly advanced=signal(false);
  readonly newTaskTitle=signal('');
- private reset():void{this.context++;this.request++;this.reviewRequest++;this.artifactRequest++;this.cancelPoll();this.state.set(null);this.draft.set(emptyDraft());this.dirty.set(false);this.error.set('');this.pending.set('');this.step.set('requirements');this.advanced.set(false);this.newTaskTitle.set('');this.clearConsent();this.clearEvidence();this.argumentTexts.set({});this.invalidArguments.set([]);void this.refresh();}
+ readonly contextLink=signal('');
+ readonly contextLinkError=signal('');
+ readonly maxContextSources=MAX_FACTORY_CONTEXT_SOURCES;
+ readonly planningProgress=signal<FactoryPlanningProgress|null>(null);
+ readonly planningSince=signal<number|null>(null);
+ readonly planningClock=signal(0);
+ readonly planningStages=planningStages;
+ private planningTimer:ReturnType<typeof setTimeout>|null=null;
+ private reset():void{this.context++;this.request++;this.reviewRequest++;this.artifactRequest++;this.cancelPoll();this.stopPlanningProgress();this.state.set(null);this.draft.set(emptyDraft());this.dirty.set(false);this.error.set('');this.pending.set('');this.step.set('requirements');this.advanced.set(false);this.newTaskTitle.set('');this.contextLink.set('');this.contextLinkError.set('');this.clearConsent();this.clearEvidence();this.argumentTexts.set({});this.invalidArguments.set([]);void this.refresh();}
  private cancelPoll():void{if(this.timer)clearTimeout(this.timer);this.timer=null;}
- ngOnDestroy():void{this.destroyed=true;this.context++;this.cancelPoll();}
+ ngOnDestroy():void{this.destroyed=true;this.context++;this.cancelPoll();this.stopPlanningProgress();}
  private valid(context:number):boolean{return !this.destroyed&&context===this.context;}
  private clearEvidence():void{this.reviewRequest++;this.artifactRequest++;this.selectedReview.set(null);this.selectedId.set('');this.file.set(null);this.artifact.set(null);this.reviewLoading.set(false);this.artifactLoading.set(false);this.comment.set('');}
  readonly argumentTexts=signal<Record<number,string>>({});readonly invalidArguments=signal<number[]>([]);
  private apply(value:FactoryWorkspaceView,replaceDraft=false):void{
   if(this.rootValue&&value.repositoryRoot!==this.rootValue){this.error.set('Repository context changed. Reopen Creation for the current repository.');return;}
-  const previous=this.state();if(previous&&(previous.workspaceId!==value.workspaceId||previous.repositoryRoot!==value.repositoryRoot)){this.context++;this.loading.set(false);this.pending.set('');this.clearEvidence();this.clearConsent();this.dirty.set(false);replaceDraft=true;}
+  const previous=this.state();if(previous&&(previous.workspaceId!==value.workspaceId||previous.repositoryRoot!==value.repositoryRoot)){this.context++;this.loading.set(false);this.pending.set('');this.stopPlanningProgress();this.contextLink.set('');this.contextLinkError.set('');this.clearEvidence();this.clearConsent();this.dirty.set(false);replaceDraft=true;}
   if(!previous){
    this.provider.set(value.approval?.provider??(value.providers.some(p=>p.provider==='codex'&&p.available)?'codex':value.providers.some(p=>p.provider==='claude'&&p.available)?'claude':'codex'));
    if(['running','stopping'].includes(value.runState))this.step.set('run');
@@ -146,6 +175,72 @@ export class FactoryWorkbench implements OnDestroy {
   this.clearConsent();
  }
  providerName():string{return this.provider()==='claude'?'Claude Code':this.provider()==='opencode'?'OpenCode':'Codex';}
+ canEditSources():boolean{return !this.pending()&&!this.running()&&(this.draft().sources?.length??0)<MAX_FACTORY_CONTEXT_SOURCES;}
+ sourceLabel(source:FactoryContextSource):string{return source.kind==='link'?source.url:source.label;}
+ private appendSource(source:FactoryContextSource):void{
+  this.draft.update(draft=>({...draft,sources:[...(draft.sources??[]),source]}));
+  this.changed();
+ }
+ addLink(event:Event):void{
+  event.preventDefault();
+  if(!this.canEditSources())return;
+  const url=this.contextLink().trim();
+  if(!validFactoryContextLink(url)){this.contextLinkError.set('Enter an HTTP or HTTPS link without credentials.');return;}
+  if(this.draft().sources?.some(source=>source.kind==='link'&&source.url===url)){this.contextLinkError.set('This link is already in the brief.');return;}
+  this.appendSource({kind:'link',url});
+  this.contextLink.set('');
+  this.contextLinkError.set('');
+ }
+ canChooseFolder():boolean{return !!this.bridge?.chooseContextFolder;}
+ addContextFolder():void{
+  if(!this.canEditSources()||!this.canChooseFolder())return;
+  void this.action('Choosing a folder',async(api,current)=>{
+   const state=this.state()!;
+   const folder=await api.chooseContextFolder?.();
+   if(folder&&current()){
+    if(this.draft().sources?.some(source=>source.kind==='folder'&&source.id===folder.id))throw new Error('This folder is already in the brief.');
+    this.appendSource(folder);
+   }
+   return state;
+  });
+ }
+ removeContextSource(index:number):void{
+  if(this.pending()||this.running())return;
+  this.draft.update(draft=>({...draft,sources:draft.sources?.filter((_,i)=>i!==index)??[]}));
+  this.changed();
+ }
+ planningElapsed():string{
+  const seconds=Math.max(0,Math.floor((this.planningClock()-(this.planningSince()??0))/1000));
+  return `${Math.floor(seconds/60)}:${String(seconds%60).padStart(2,'0')}`;
+ }
+ lastProviderActivity(timestamp:number):string{
+  const seconds=Math.floor((this.planningClock()-timestamp)/1000);
+  return seconds<5?'just now':`${seconds}s ago`;
+ }
+ private stopPlanningProgress():void{
+  if(this.planningTimer)clearTimeout(this.planningTimer);
+  this.planningTimer=null;this.planningSince.set(null);this.planningProgress.set(null);
+ }
+ private async planAction(name:string,operation:(api:FactoryApi,current:()=>boolean)=>Promise<FactoryWorkspaceView>):Promise<void>{
+  if(!this.bridge||this.pending())return;
+  const api=this.bridge,context=this.context;
+  let active=true;
+  const started=Date.now();
+  const current=()=>active&&this.valid(context);
+  this.planningSince.set(started);this.planningClock.set(started);
+  const tick=async()=>{
+   if(!current())return;
+   this.planningClock.set(Date.now());
+   try{
+    const progress=await api.planningProgress?.();
+    if(current()&&progress)this.planningProgress.set(progress);
+   }catch{/* The planning response reports failures. */}
+   if(current())this.planningTimer=setTimeout(()=>void tick(),500);
+  };
+  this.planningTimer=setTimeout(()=>void tick(),250);
+  try{await this.action(name,operation,true);}
+  finally{active=false;if(this.valid(context))this.stopPlanningProgress();}
+ }
  canGeneratePlan():boolean{
   return !!this.state()&&!this.pending()&&!this.running()&&!this.invalidArguments().length
    &&this.provider()!=='opencode'&&this.providerReady()&&!!this.draft().requirements.trim();
@@ -160,7 +255,7 @@ export class FactoryWorkbench implements OnDestroy {
   if(!this.canGeneratePlan()||keepTasks&&!this.draft().tasks.length)return;
   const draft=copy(this.draft()),kind=this.projectKind,provider=this.provider();
   const currentState=this.state()!, saveDraft=this.dirty()||!currentState.draftRevision;
-  void this.action('Drafting the implementation plan',async(api,current)=>{
+  void this.planAction('Drafting the implementation plan',async(api,current)=>{
    const saved=saveDraft?await api.saveDraft(draft):currentState;
    if(!current())return saved;
    const result=await api.generate({stage:'implementation-plan',kind,keepTasks,draftRevision:saved.draftRevision,provider,
@@ -171,7 +266,7 @@ export class FactoryWorkbench implements OnDestroy {
     else this.step.set('plan');
    }
    return result;
-  },true);
+  });
  }
  guidedApprovalReady():boolean{
   const draft=this.draft();
@@ -204,7 +299,7 @@ export class FactoryWorkbench implements OnDestroy {
  commandArgs(command:VerificationCommandDTO,index:number):string{return this.argumentTexts()[index]??command.args.map(arg=>JSON.stringify(arg)).join('\n');}
  removeCommand(index:number):void{this.draft.update(d=>({...d,commands:d.commands.filter((_,i)=>i!==index)}));this.argumentTexts.update(v=>Object.fromEntries(Object.entries(v).filter(([i])=>Number(i)!==index).map(([i,t])=>[Number(i)>index?Number(i)-1:Number(i),t])));this.invalidArguments.update(v=>v.filter(i=>i!==index).map(i=>i>index?i-1:i));this.changed();}
  approve():void{if(!this.approvalReady())return;void this.action('Approving plan',api=>api.approve({draftRevision:this.state()!.draftRevision,provider:this.provider(),consents:[...this.consents()],maxTaskAttempts:this.attempts(),maxRunMs:this.runMs()}));}
- generate():void{if(!this.consentReady()||this.dirty()||this.running()||!['requirements','architecture','plan'].includes(this.step()))return;void this.action('Generating',api=>api.generate({stage:this.step() as 'requirements'|'architecture'|'plan',instruction:this.instruction(),provider:this.provider(),consents:[...this.consents()]}),true);}
+ generate():void{if(!this.consentReady()||this.dirty()||this.running()||!['requirements','architecture','plan'].includes(this.step()))return;void this.planAction('Generating',api=>api.generate({stage:this.step() as 'requirements'|'architecture'|'plan',instruction:this.instruction(),provider:this.provider(),consents:[...this.consents()]}));}
  start():void{if(this.startReady())void this.action('Starting run',api=>api.start());}
  stop():void{if(this.running())void this.action('Stopping — waiting for native confirmation',api=>api.stop());}
  readonly selectedReview=signal<FactoryReviewView|null>(null);readonly selectedId=signal('');readonly reviewLoading=signal(false);readonly artifactLoading=signal(false);readonly artifact=signal<FactoryArtifactView|null>(null);readonly file=signal<FactoryChangedFile|null>(null);readonly tab=signal('code');readonly comment=signal('');readonly reviewGroups=['unreviewed','accepted','changesrequested'] as const;

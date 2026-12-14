@@ -1,5 +1,5 @@
 import {isAbsolute} from 'node:path';
-import type {FactoryDraftInput,FactoryApprovalInput,FactoryGenerateInput,FactoryReviewInput} from '../../shared/factory-api';
+import {MAX_FACTORY_CONTEXT_SOURCES,validFactoryContextLink,type FactoryContextSource,type FactoryDraftInput,type FactoryApprovalInput,type FactoryGenerateInput,type FactoryReviewInput} from '../../shared/factory-api';
 import type {FactoryProviderConsent} from '../../shared/factory-provider';
 import {validateVerificationCommand} from '../../shared/factory-verification';
 import {assertId} from './store';
@@ -14,14 +14,28 @@ function integer(v:unknown,min:number,max:number):number{if(!Number.isSafeIntege
 export function provider(v:unknown):'claude'|'codex'|'opencode'{if(v!=='claude'&&v!=='codex'&&v!=='opencode')throw new Error('Unknown provider.');return v;}
 const consentValues:FactoryProviderConsent[]=['provider-execution','provider-config-execution','claude-print-startup','workspace-write','opencode-private-server'];
 function consents(v:unknown):FactoryProviderConsent[]{return unique(list(v,5,x=>{if(!consentValues.includes(x as FactoryProviderConsent))throw new Error('Unknown consent.');return x as FactoryProviderConsent;})) as FactoryProviderConsent[];}
+export function validateContextSources(value:unknown):FactoryContextSource[]{
+ const sources=list<FactoryContextSource>(value,MAX_FACTORY_CONTEXT_SOURCES,item=>{
+  if(item&&typeof item==='object'&&'kind' in item&&item.kind==='link'){
+   const url=text(exact(item,['kind','url']).url,4096,1);
+   if(!validFactoryContextLink(url))throw new Error('Enter a valid HTTP or HTTPS link without credentials.');
+   return {kind:'link',url};
+  }
+  const folder=exact(item,['kind','id','label']);
+  if(folder.kind!=='folder')throw new Error('Unknown planning source.');
+  return {kind:'folder',id:id(folder.id),label:text(folder.label,1024,1)};
+ });
+ unique(sources.map(source=>source.kind==='link'?source.url:source.id));
+ return sources;
+}
 export function validateDraft(value:unknown,allowIncompleteTasks=false):FactoryDraftInput{
- const v=exact(value,['title','requirements','architecture','diagram','tasks','commands']);
+ const v=exact(value,['title','requirements','architecture','diagram','tasks','commands'],['sources']);
  const commands=list(v.commands,64,x=>{const c=validateVerificationCommand(x);if(!isAbsolute(c.executable)||/\.(cmd|bat|ps1|sh)$/i.test(c.executable)||Buffer.byteLength(JSON.stringify(c))>65536)throw new Error('Commands require bounded native absolute executable and argv.');return c;});unique(commands.map(c=>id(c.commandId)));
  const seen=new Set<string>();const tasks=list(v.tasks,100,x=>{const t=exact(x,['id','title','description','acceptanceCriteria','dependencies','pathScope','testCommandIds'],['comment']);const taskId=id(t.id);if(seen.has(taskId))throw new Error('Duplicate task.');const dependencies=unique(list(t.dependencies,100,id));if(dependencies.some(d=>!seen.has(d)))throw new Error('Dependencies must precede tasks.');seen.add(taskId);
  const pathScope=unique(list(t.pathScope,100,p=>{const s=text(p,4096,1);if(isAbsolute(s)||s.includes('\\')||s.includes(':')||s.replace(/\/$/,'').split('/').some(a=>!a||a==='.'||a==='..'||a.toLowerCase()==='.git'))throw new Error('Unsafe task scope.');return s;}));
  const testCommandIds=unique(list(t.testCommandIds,64,id));if((!allowIncompleteTasks&&(!pathScope.length||!testCommandIds.length))||testCommandIds.some(c=>!commands.some(a=>a.commandId===c)))throw new Error('Task requires scope and approved command IDs.');
  return {id:taskId,title:text(t.title,256,1),description:text(t.description,16384,allowIncompleteTasks?0:1),acceptanceCriteria:list(t.acceptanceCriteria,50,c=>text(c,2048,1)),dependencies,pathScope,testCommandIds,...(Object.hasOwn(t,'comment')?{comment:text(t.comment,8192)}:{})};});
- const result={title:text(v.title,256),requirements:text(v.requirements,65536),architecture:text(v.architecture,65536),diagram:text(v.diagram,16384),tasks,commands};if(Buffer.byteLength(JSON.stringify(result))>512*1024)throw new Error('Factory draft total bound exceeded.');return result;
+ const result={title:text(v.title,256),requirements:text(v.requirements,65536),architecture:text(v.architecture,65536),diagram:text(v.diagram,16384),tasks,commands,...(Object.hasOwn(v,'sources')?{sources:validateContextSources(v.sources)}:{})};if(Buffer.byteLength(JSON.stringify(result))>512*1024)throw new Error('Factory draft total bound exceeded.');return result;
 }
 export function validateApproval(value:unknown):FactoryApprovalInput{const v=exact(value,['draftRevision','provider','consents','maxTaskAttempts','maxRunMs']);return {draftRevision:integer(v.draftRevision,1,1000000),provider:provider(v.provider),consents:consents(v.consents),maxTaskAttempts:integer(v.maxTaskAttempts,1,5),maxRunMs:integer(v.maxRunMs,100,3600000)};}
 export function validateGenerate(value:unknown):FactoryGenerateInput{

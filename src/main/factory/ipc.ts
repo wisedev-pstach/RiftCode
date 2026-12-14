@@ -1,5 +1,6 @@
 import type {FactoryApi,FactoryDraftInput,FactoryApprovalInput,FactoryGenerateInput,FactoryReviewInput} from '../../shared/factory-api';
 import {validateVerificationCommand} from '../../shared/factory-verification';
+import {validateContextSources} from './draft';
 
 type Handler=(event:unknown,...args:unknown[])=>Promise<unknown>;
 interface Registrar {handle(name:string,handler:Handler):unknown}
@@ -18,7 +19,8 @@ function stringList(value:unknown,count:number,max:number,label:string){list(val
 function provider(value:unknown){if(typeof value!=='string'||!providers.includes(value))throw Error('Invalid provider');}
 function consents(value:unknown){list(value,5,'consents');if(new Set(value).size!==value.length||value.some(v=>typeof v!=='string'||!consentIds.includes(v)))throw Error('Invalid consents');}
 function draft(value:unknown):FactoryDraftInput{
- const v=record(value,['title','requirements','architecture','diagram','tasks','commands'],'factory draft');
+ const v=record(value,['title','requirements','architecture','diagram','tasks','commands'],'factory draft',['sources']);
+ if(Object.hasOwn(v,'sources'))validateContextSources(v.sources);
  text(v.title,200,'title');text(v.requirements,262144,'requirements');text(v.architecture,262144,'architecture');text(v.diagram,65536,'diagram');
  list(v.tasks,100,'tasks');for(const task of v.tasks){const t=record(task,['id','title','description','acceptanceCriteria','dependencies','pathScope','testCommandIds'],'task',['comment']);id(t.id);text(t.title,200,'task title');text(t.description,32768,'description');if(Object.hasOwn(t,'comment'))text(t.comment,8192,'task comment');stringList(t.acceptanceCriteria,100,4096,'criteria');stringList(t.dependencies,100,128,'dependencies');stringList(t.pathScope,100,4096,'scope');stringList(t.testCommandIds,64,128,'commands');}
  list(v.commands,64,'commands');for(const command of v.commands)validateVerificationCommand(command);
@@ -48,6 +50,8 @@ export function registerFactoryIpc(ipc:Registrar,getApi:()=>Promise<FactoryApi>,
   load:{arity:0,call:api=>api.load()},
   'save-draft':{arity:1,parse:draft,call:(api,value)=>api.saveDraft(value as FactoryDraftInput)},
   generate:{arity:1,parse:generate,call:(api,value)=>api.generate(value as FactoryGenerateInput)},
+  'planning-progress':{arity:0,call:async api=>api.planningProgress?.()??null},
+  'choose-context-folder':{arity:0,call:async api=>api.chooseContextFolder?.()??null},
   approve:{arity:1,parse:approval,call:(api,value)=>api.approve(value as FactoryApprovalInput)},
   start:{arity:0,call:api=>api.start()},
   stop:{arity:0,call:api=>api.stop()},

@@ -122,6 +122,11 @@ const factoryManager = new FactoryManager(() => {
     root: !contextQuitting && contextRootPending === null && snapshot?.root === currentRepositoryPath ? snapshot.root : '',
     userData:app.getPath('userData'),
     resourcesRoot:app.isPackaged?process.resourcesPath:join(app.getAppPath(),'resources'),
+    chooseContextFolder:async()=>{
+      if(!mainWindow||mainWindow.isDestroyed())throw new Error('Factory workspace is unavailable.');
+      const result=await dialog.showOpenDialog(mainWindow,{title:'Add a folder to the planning brief',buttonLabel:'Add folder',properties:['openDirectory']});
+      return result.canceled?null:result.filePaths[0]??null;
+    },
     environment,epoch:factoryGeneration
   };
 });

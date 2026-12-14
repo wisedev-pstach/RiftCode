@@ -28,13 +28,13 @@ export function createProviderRuntime(options:ProviderRuntimeOptions){
    }catch(e){if(!['ENOENT','EACCES','ENOTDIR'].includes((e as NodeJS.ErrnoException).code??''))throw e;}
   }return null;
  };
- const execute=async(executable:FactoryExecutable,args:string[],revision:number,signal:AbortSignal|undefined,isCurrent:()=>boolean,timeoutMs:number,stdin?:string)=>{
+ const execute=async(executable:FactoryExecutable,args:string[],revision:number,signal:AbortSignal|undefined,isCurrent:()=>boolean,timeoutMs:number,stdin?:string,onOutput?:()=>void)=>{
   const command=await approveCommand({commandId:'factory-provider',executable:executable.file,args:executable.kind==='node-cli'?[executable.entrypoint,...args]:args,cwdRelative:'',timeoutMs,stdoutBytes:1024*1024,stderrBytes:65536,environmentKeys:Object.keys(environment)}, {repositoryRoot:options.root,policyId:'factory-provider-native',approvalRevision:revision,environment});
   if(cleanupFailure)throw new Error(cleanupFailure);
   if(disposed||!isCurrent()||signal?.aborted)throw new Error('Provider cancelled or obsolete.');
   const runner=new BoundedProcessRunner();active.add(runner);
   // Include native observers in pending settlement, not merely child close.
-  const promise=(async()=>{try{const receipt=await runner.run(command,{signal,isCurrent:()=>!disposed&&isCurrent(),stdin});if(receipt.cleanup==='failed'||receipt.reason==='cleanup-failed'){cleanupFailure='Provider owned process cleanup could not be confirmed; manual recovery required.';options.observeCleanupFailure?.(cleanupFailure);throw new Error(cleanupFailure);}return receipt;}
+  const promise=(async()=>{try{const receipt=await runner.run(command,{signal,isCurrent:()=>!disposed&&isCurrent(),stdin,onOutput});if(receipt.cleanup==='failed'||receipt.reason==='cleanup-failed'){cleanupFailure='Provider owned process cleanup could not be confirmed; manual recovery required.';options.observeCleanupFailure?.(cleanupFailure);throw new Error(cleanupFailure);}return receipt;}
    finally{try{await options.observeSettlement?.();}finally{active.delete(runner);runner.dispose();}}
   })();pending.add(promise);try{return await promise;}finally{pending.delete(promise);}
  };
@@ -72,12 +72,17 @@ export function createProviderRuntime(options:ProviderRuntimeOptions){
    const resolved:ResolvedProvider={identity:originalIdentity,provider,executable,version,consents:[...consents],verification,status:{provider,available:!!executable,version:version||null,supported:false,reason:''}};
    const p=plan(resolved,'Capability check; not executed.',1000,intent);resolved.status.supported=p.status==='ready'&&process.platform!=='win32';resolved.status.reason=process.platform==='win32'?'Native Windows process-tree cleanup unverified; unsupported.':p.status==='blocked'?p.reason:options.mode==='fixture'?'Fixture process only; not authenticated-provider acceptance.':'Trusted native command and version resolved.';return resolved;
   },
-  async run(resolved:ResolvedProvider,prompt:string,revision:number,signal:AbortSignal,isCurrent:()=>boolean,timeoutMs:number,intent:FactoryProviderIntent='implementation'):Promise<FactoryProviderOutput>{
+  async run(resolved:ResolvedProvider,prompt:string,revision:number,signal:AbortSignal,isCurrent:()=>boolean,timeoutMs:number,intent:FactoryProviderIntent='implementation',onOutput?:()=>void):Promise<FactoryProviderOutput>{
    if(await identity(resolved.executable)!==resolved.identity)throw new Error('Provider executable changed since approved capability discovery.');
    const p=plan(resolved,prompt,timeoutMs,intent);if(p.status==='blocked')return {status:'blocked',reason:p.reason,text:'',events:[]};
    // Request overlays are restricted to known keys; never inherit process.env or API tokens.
    for(const [key,value] of Object.entries(p.request.env)){if(key!=='PWD'||value!==options.root)throw new Error('Unexpected provider environment overlay.');}
-   const receipt=await execute(resolved.executable!,p.request.args.slice(resolved.executable!.kind==='node-cli'?1:0),revision,signal,isCurrent,Math.max(1,Math.min(timeoutMs,600000)),p.request.stdin);
+   const receipt=await execute(resolved.executable!,p.request.args.slice(resolved.executable!.kind==='node-cli'?1:0),revision,signal,isCurrent,p.request.limits.timeoutMs,p.request.stdin,onOutput);
+   if(intent==='planning'&&receipt.reason==='timeout'){
+    const seconds=Math.ceil(p.request.limits.timeoutMs/1000);
+    const duration=seconds%60===0?`${seconds/60} min`:`${seconds} sec`;
+    return {status:'blocked',reason:`Planning timed out after ${duration}. Try a shorter brief or fewer sources, then generate the plan again.`,text:'',events:[]};
+   }
    if(receipt.reason!=='success')return {status:receipt.reason==='nonzero'?'failed':'blocked',reason:`Provider process ${receipt.reason}; no verified completion.`,text:'',events:[]};
    return parseFactoryProviderOutput(resolved.provider,{stdout:receipt.stdout,stderr:receipt.stderr,exitCode:receipt.exitCode,truncated:false,cancelled:signal.aborted});
   },

@@ -13,6 +13,24 @@ test('Codex consented real native help/version probes produce exact-version main
 
 test('provider runtime uses real bounded native process and refuses discovery without config consent',async()=>{const dir=await mkdtemp(join(process.env.TMPDIR!,'factory-provider-runtime-'));try{await mkdir(join(dir,'repo'));const cli=join(dir,'fixture.cjs');await writeFile(cli,`let input='';process.stdin.on('data',x=>input+=x);process.stdin.on('end',()=>console.log(JSON.stringify({type:'result',subtype:'success',is_error:false,session_id:'fixture',result:JSON.stringify({summary:'fixture only'})})));`);let probes=0;const runtime=createProviderRuntime({root:join(dir,'repo'),environment:{},mode:'fixture',discovery:{locate:async()=>{probes++;return {kind:'node-cli',file:process.execPath,entrypoint:cli,validatedEntrypoint:true};},detectVersion:async()=> '2.1.259'}});await assert.rejects(runtime.resolve('claude',[],1),/consent/i);assert.equal(probes,0);const resolved=await runtime.resolve('claude',['provider-execution','provider-config-execution','claude-print-startup'],1);assert.equal(resolved.status.supported,true);const result=await runtime.run(resolved,'fixture input',1,new AbortController().signal,()=>true,1000);assert.equal(result.status,'candidate');assert.equal(JSON.parse(result.text).summary,'fixture only');await runtime.disposeAsync();}finally{await rm(dir,{recursive:true,force:true});}});
 import {BoundedProcessRunner} from '../src/main/factory/process';
+test('planning reports the provider deadline distinctly from stopping',async()=>{
+ const dir=await mkdtemp(join(process.env.TMPDIR!,'factory-planning-timeout-'));
+ try{
+  const root=join(dir,'repo'),cli=join(dir,'fixture.cjs');
+  await mkdir(root);
+  await writeFile(cli,'process.stdin.resume();setInterval(()=>{},1000);');
+  const runtime=createProviderRuntime({root,environment:{},mode:'fixture',discovery:{
+   locate:async()=>({kind:'node-cli',file:process.execPath,entrypoint:cli,validatedEntrypoint:true}),
+   detectVersion:async()=>'2.1.259'
+  }});
+  try{
+   const resolved=await runtime.resolve('claude',['provider-execution','provider-config-execution','claude-print-startup'],1,undefined,()=>true,'planning');
+   const output=await runtime.run(resolved,'fixture',1,new AbortController().signal,()=>true,300,'planning');
+   assert.equal(output.status,'blocked');
+   assert.match(output.reason,/Planning timed out.*generate the plan again/);
+  }finally{await runtime.disposeAsync();}
+ }finally{await rm(dir,{recursive:true,force:true});}
+});
 test('obsolete native provider cleanup latches before async settlement and disposal awaits the observer',async()=>{
  const dir=await mkdtemp(join(process.env.TMPDIR!,'factory-provider-observer-'));const original=BoundedProcessRunner.prototype.run;let current=true,latched=false,observed=false,disposed=false;let enter!:()=>void,release!:()=>void;const entered=new Promise<void>(r=>enter=r),barrier=new Promise<void>(r=>release=r);let runtime:ReturnType<typeof createProviderRuntime>|undefined;
  try{await mkdir(join(dir,'repo'));const cli=join(dir,'fixture.cjs');await writeFile(cli,`process.stdin.resume();process.stdin.on('end',()=>console.log('harmless settled child'));`);

@@ -118,9 +118,11 @@ export class GrantStore {
         if (stat.dev !== this.identity?.dev || stat.ino !== this.identity.ino)
             throw new ContextFault('stale', 'Context storage changed.');
     }
-    async roots(check: () => void) {
+    async roots(check: () => void, selectedIds?: ReadonlySet<string>) {
         const roots: AuthorizedRoot[] = [];
         for (const g of this.grants) {
+            if (selectedIds && !selectedIds.has(g.id))
+                continue;
             check();
             try {
                 const target = await noLinks(g.path);

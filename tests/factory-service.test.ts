@@ -150,6 +150,64 @@ for(const phase of ['execution','cancelled','obsolete','planning','version','hel
  await assert.rejects(service.disposeAsync(),/cleanup.*manual recovery/i);current=true;await assert.rejects(createFactoryService(f.options),/writer/);
  }finally{BoundedProcessRunner.prototype.run=original;await service.disposeAsync().catch(()=>{});await f.cleanup();}
 });
+test('planning shows provider activity and re-reads only selected sources after reopening',async()=>{
+ const f=await fixture();
+ const release=join(f.dir,'release-planning');
+ await writeFile(join(f.dir,'provider-fixture.cjs'),`
+  const fs=require('node:fs');
+  let prompt='';
+  process.stdin.on('data',chunk=>{prompt+=chunk;});
+  process.stdin.on('end',()=>{
+   const context=JSON.parse(prompt.slice(prompt.indexOf('\\n{"acceptedRequirements"')+1));
+   const sources=context.taskSpec.providedSources;
+   console.log(JSON.stringify({type:'system',subtype:'init',session_id:'planning-context-fixture'}));
+   const timer=setInterval(()=>{
+    if(!fs.existsSync(${JSON.stringify(release)}))return;
+    clearInterval(timer);
+    console.log(JSON.stringify({type:'result',subtype:'success',is_error:false,session_id:'planning-context-fixture',result:JSON.stringify({requirements:JSON.stringify(sources)})}));
+   },10);
+  });
+ `);
+ const folder=join(f.dir,'selected-notes'),unselected=join(f.dir,'unselected-notes');
+ await mkdir(folder);await mkdir(unselected);
+ await writeFile(join(folder,'requirements.md'),'Initial source');
+ await writeFile(join(unselected,'requirements.md'),'Unselected source');
+ let selected=unselected;
+ f.options.chooseContextFolder=async()=>selected;
+ let service=await createFactoryService(f.options);
+ try{
+  await service.chooseContextFolder!();
+  selected=folder;
+  const reference=await service.chooseContextFolder!();
+  assert.ok(reference);
+  await service.saveDraft({...f.draft,sources:[reference,{kind:'link',url:'https://example.com/brief'}]});
+  const request={stage:'requirements',instruction:'Read selected sources',provider:'claude'} as const;
+  const initial=service.generate({...request,consents:[...consent]});
+  const deadline=Date.now()+5000;
+  for(;;){
+   const progress=await service.planningProgress!();
+   if(progress?.stage==='drafting'&&progress.lastOutputAt!==null)break;
+   if(Date.now()>deadline)assert.fail('expected provider activity before generation completes');
+   await new Promise(resolve=>setTimeout(resolve,10));
+  }
+  await writeFile(release,'');
+  const result=await initial;
+  assert.equal(await service.planningProgress!(),null);
+  assert.equal(result.runState,'idle',result.message);
+  assert.match(result.draft.requirements,/Initial source/);
+  assert.match(result.draft.requirements,/https:\/\/example\.com\/brief/);
+  assert.doesNotMatch(result.draft.requirements,/Unselected source/);
+  await service.disposeAsync();
+  await writeFile(join(folder,'requirements.md'),'Revised source');
+  service=await createFactoryService(f.options);
+  await service.saveDraft({...f.draft,sources:[reference]});
+  const regenerated=await service.generate({...request,consents:[...consent]});
+  assert.equal(regenerated.runState,'idle',regenerated.message);
+  assert.match(regenerated.draft.requirements,/Revised source/);
+  assert.doesNotMatch(regenerated.draft.requirements,/Initial source|example\.com|Unselected source/);
+ }finally{await service.disposeAsync();await f.cleanup();}
+});
+
 async function runtimeFile(f:Awaited<ReturnType<typeof fixture>>,service:FactoryService){const id=(await service.load()).workspaceId;const index=JSON.parse(await readFile(join(f.options.userData,'factory-v1',id,'plans.json'),'utf8'));return join(f.options.userData,'factory-plans',id,index.active,'factory-v1',id,'runtime.json');}
 async function waitPid(file:string){const deadline=Date.now()+5000;for(;;){try{const pid=Number(await readFile(file,'utf8'));if(pid)return pid;}catch{}if(Date.now()>deadline)throw new Error('Native marker not observed');await new Promise(r=>setTimeout(r,10));}}
 for(const mode of ['stop','obsolete'] as const)test(`post-settlement verifier Git fence survives ${mode} without rollback or obsolete writes`,async()=>{

@@ -5,11 +5,15 @@ import {registerFactoryIpc} from '../src/main/factory/ipc';
 test('factory IPC rejects unknown senders and malformed arity before obtaining a native workspace',async()=>{
  const handlers=new Map<string,(event:unknown,...args:unknown[])=>unknown>();let obtained=0;
  registerFactoryIpc({handle:(name,fn)=>{handlers.set(name,fn);}},async()=>{obtained++;return {} as never;},event=>{if(event!=='trusted')throw Error('Untrusted sender');});
- assert.deepEqual([...handlers.keys()].sort(),['load','save-draft','generate','approve','start','stop','review','rework','revision','artifact'].map(name=>'factory:'+name).sort());
+ assert.deepEqual([...handlers.keys()].sort(),['load','save-draft','generate','planning-progress','choose-context-folder','approve','start','stop','review','rework','revision','artifact'].map(name=>'factory:'+name).sort());
  await assert.rejects(async()=>handlers.get('factory:load')!('untrusted'),/Untrusted/);
  await assert.rejects(async()=>handlers.get('factory:load')!('trusted','unexpected'),/arguments/);
  await assert.rejects(async()=>handlers.get('factory:artifact')!('trusted','../escape'),/ID/);
  await assert.rejects(async()=>handlers.get('factory:save-draft')!('trusted',{title:'incomplete'}),/draft/);
+ await assert.rejects(async()=>handlers.get('factory:choose-context-folder')!('trusted','/arbitrary/path'),/arguments/);
+ const draft={title:'',requirements:'',architecture:'',diagram:'',tasks:[],commands:[]};
+ await assert.rejects(async()=>handlers.get('factory:save-draft')!('trusted',{...draft,sources:[{kind:'link',url:'file:///tmp/notes'}]}),/HTTP/);
+ await assert.rejects(async()=>handlers.get('factory:save-draft')!('trusted',{...draft,sources:[{kind:'folder',id:'id',label:'Folder',path:'/arbitrary/path'}]}),/keys/);
  await assert.rejects(async()=>handlers.get('factory:approve')!('trusted',{draftRevision:1,provider:'unknown',consents:[],maxTaskAttempts:3,maxRunMs:1000}),/provider/);
  assert.equal(obtained,0);
 });
