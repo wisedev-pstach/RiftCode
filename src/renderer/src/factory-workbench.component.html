@@ -11,31 +11,23 @@
   <button [class.selected]="step()===stage" [attr.aria-current]="step()===stage?'step':null" (click)="step.set(stage)">{{stageLabel(stage)}}</button>
  }
  <span class="grow"></span>
- @if(loading() || (state()?.runState && state()?.runState!=='idle')){<small>{{loading()?'Loading…':state()?.runState}}</small>}
+ @if(loading() || (state()?.runState && state()?.runState!=='idle' && !showPlanningFeedback())){<small>{{loading()?'Loading…':state()?.runState}}</small>}
  <button class="advanced-toggle" [disabled]="!!pending()" [attr.aria-pressed]="advanced()" (click)="toggleAdvanced()">{{advanced()?'Guided planning':'Advanced planning'}}</button>
  <button aria-label="Refresh factory state" [disabled]="!!pending() || loading()" (click)="refresh()">↻</button>
 </nav>
-<dialog #planningDialog class="planning-dialog" aria-labelledby="planning-dialog-title" (close)="syncPlanningDialog()">
- <h2 id="planning-dialog-title">{{planningError()?'Plan needs attention':'Generating plan'}}</h2>
+<ng-template #planningFeedback>
  @if(planningError()){
   <p role="alert" class="planning-message">{{planningError()}}</p>
- }@else if(planningSince()!==null){
-  <div class="row">
-   <strong role="status">{{planningProgress() ? planningStages[planningProgress()!.stage] : 'Preparing the planning request'}}</strong>
-   <small>Elapsed {{planningElapsed()}}</small>
-  </div>
-  <progress aria-label="Generating plan"></progress>
-  @if(planningProgress();as progress){
-   @if(progress.stage==='drafting'){
-    <small>{{progress.lastOutputAt===null?'Waiting for '+providerName()+' to respond':providerName()+' is working · last activity '+lastProviderActivity(progress.lastOutputAt)}}</small>
+ }@else{
+  <div class="planning-status">
+   @if(planningProgress();as progress){
+    <span role="status">{{progress.stage==='drafting' && progress.lastOutputAt===null ? 'Waiting for '+providerName() : planningStages[progress.stage]}}</span>
+    @if(progress.stage==='drafting' && progress.lastOutputAt!==null){<span>Last activity {{lastProviderActivity(progress.lastOutputAt)}}</span>}
+   }@else{
+    <span role="status">Preparing the brief</span>
    }
-  }
- }
- <div class="dialog-actions"><button type="button" (click)="hidePlanningDialog()">{{planningError()?'Close':'Hide progress'}}</button></div>
-</dialog>
-<ng-template #planningFeedback>
- @if(planningError() && planningStep()===step() && !planningDialogOpen()){
-  <p role="alert" class="planning-message">{{planningError()}}</p>
+   <time aria-label="Elapsed time">{{planningElapsed()}}</time>
+  </div>
  }
 </ng-template>
 @if(error()){<div role="alert" class="error">{{error()}}</div>}
@@ -81,9 +73,11 @@
     </label>
     <button class="primary" [disabled]="!canGeneratePlan()" (click)="generatePlan()">{{pending()==='Drafting the implementation plan'?'Generating plan…':draft().tasks.length?'Regenerate plan':'Generate plan'}}</button>
    </div>
-   <ng-container *ngTemplateOutlet="planningFeedback"></ng-container>
-   @if(!providerReady()){<p class="planning-note">Install {{providerName()}} or choose another planning provider.</p>}
-   @else{<p class="planning-note">{{providerName()}} reads this repository using your CLI configuration and drafts the tasks and checks. Usage charges may apply.</p>}
+   <div class="planning-note">
+    @if(showPlanningFeedback()){<ng-container *ngTemplateOutlet="planningFeedback"></ng-container>}
+    @else if(!providerReady()){Install {{providerName()}} or choose another planning provider.}
+    @else{ {{providerName()}} uses your CLI configuration to draft tasks and checks. Usage charges may apply. }
+   </div>
   </div>
  </section>
 }
@@ -126,9 +120,9 @@
   @if(draft().tasks.length){
    <div class="plan-completion">
     <button [disabled]="!canGeneratePlan()" (click)="generatePlan(true)">Complete plan details</button>
-    <small>Ask {{providerName()}} to work out steps and checks for your edited task list.</small>
+    @if(showPlanningFeedback()){<ng-container *ngTemplateOutlet="planningFeedback"></ng-container>}
+    @else{<small>Generate steps and checks for your edited tasks.</small>}
    </div>
-   <ng-container *ngTemplateOutlet="planningFeedback"></ng-container>
    <section class="verification planning-card" aria-label="Verification checks">
     <h2>Verification checks</h2>
     @if(draft().commands.length){
@@ -258,8 +252,11 @@ stdout bytes: {{receipt.process.stdoutBytes}} · stderr bytes: {{receipt.process
 <p class="muted">Provider execution may incur model usage charges, run installed provider configuration, and use native tools, the OS and network. No blanket tool approval. Native trust and permission prompts remain yours to answer.</p>
 @for(consent of requiredConsents();track consent){<label class="check"><input type="checkbox" [checked]="consents().includes(consent)" (change)="toggleConsent(consent,$event)" [disabled]="!!pending() || running()">{{consentLabels[consent]}}</label>}
 <label class="check"><input type="checkbox" [checked]="contextConsent()" (change)="contextConsent.set(check($event))" [disabled]="!!pending() || running()">Execution context and exact commands</label><small>I authorize this repository, scope and exact saved command definitions. Commands are native OS execution, not a sandbox; network and dependency changes are not silently approved by Rift.</small>
-<label>Generation instruction<textarea [value]="instruction()" (input)="instruction.set(text($event))" [disabled]="!!pending() || running()"></textarea></label><button [disabled]="!consentReady() || dirty() || !!pending() || running()" (click)="generate()">Generate {{step()}}</button><small> Save manual edits before generation. Native provider failures remain explicit.</small>
-<ng-container *ngTemplateOutlet="planningFeedback"></ng-container>
+<label>Generation instruction<textarea [value]="instruction()" (input)="instruction.set(text($event))" [disabled]="!!pending() || running()"></textarea></label><button [disabled]="!consentReady() || dirty() || !!pending() || running()" (click)="generate()">Generate {{step()}}</button>
+<div class="planning-note">
+ @if(showPlanningFeedback()){<ng-container *ngTemplateOutlet="planningFeedback"></ng-container>}
+ @else{<small>Save manual edits before generating.</small>}
+</div>
 }@else{<h2>Factory workspace</h2><p class="muted">Plan, implement and test sequentially. Review each saved revision when you choose.</p>}
 <hr><span class="pill">Local documents · not in PR</span><p class="muted">Supporting artifacts are stored by the native service outside the checkout.</p>
 @if(step()!=='review'){@for(a of state()?.artifacts || [];track a.id){<button class="artifact" (click)="openWorkspaceArtifact(a.id)">{{a.fileName}}<small>{{a.id}} · {{a.kind}}</small></button>}@if(!selectedId() && artifact();as a){<rift-factory-documents [content]="a.content" [kind]="a.record.kind" />}}
@@ -267,8 +264,7 @@ stdout bytes: {{receipt.process.stdoutBytes}} · stderr bytes: {{receipt.process
 </aside>
 }
 </div>
-<footer><small>{{pending() || (dirty()?'Unsaved draft':state()?'Draft r'+state()!.draftRevision:'Waiting for workspace')}}</small><span class="grow"></span>
-@if(planningSince()!==null && !planningDialogOpen()){<button (click)="showPlanningDialog()">View progress</button>}
+<footer><small>{{(planningSince()===null && pending()) || (dirty()?'Unsaved draft':state()?'Draft r'+state()!.draftRevision:'Waiting for workspace')}}</small><span class="grow"></span>
 @if(['requirements','architecture','plan'].includes(step())){<button [disabled]="!state() || !!pending() || running() || !dirty() || !!invalidArguments().length" (click)="save()">Save draft</button>}
 @if(step()==='plan'){
  @if(advanced()){<button class="primary" [disabled]="!approvalReady()" (click)="approve()">Approve plan</button>}

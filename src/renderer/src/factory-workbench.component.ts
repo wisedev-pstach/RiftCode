@@ -1,5 +1,5 @@
 import {NgTemplateOutlet} from '@angular/common';
-import {ChangeDetectionStrategy, Component, ElementRef, EventEmitter, Input, OnDestroy, Output, ViewChild, signal} from '@angular/core';
+import {ChangeDetectionStrategy, Component, EventEmitter, Input, OnDestroy, Output, signal} from '@angular/core';
 import {MAX_FACTORY_CONTEXT_SOURCES,validFactoryContextLink,type FactoryApi,type FactoryDraftInput,type FactoryWorkspaceView,type FactoryReviewView,type FactoryArtifactView,type FactoryProjectKind,type FactoryTaskInput,type FactoryPlanningProgress,type FactoryPlanningStage,type FactoryContextSource} from '../../shared/factory-api';
 import {factoryPlanningConsents,type FactoryProvider,type FactoryProviderConsent} from '../../shared/factory-provider';
 import {FactoryDocuments} from './factory-documents.component';
@@ -49,15 +49,9 @@ nav button.advanced-toggle{border-color:var(--fw-line)}
 .source-list{padding:0;margin:6px 0 9px;list-style:none}
 .source-list li{border-bottom:1px solid var(--fw-line);padding:6px 0}
 .source-list li>span{flex:1;min-width:0;overflow-wrap:anywhere}
-.planning-dialog{width:min(440px,calc(100% - 32px));max-height:calc(100% - 32px);padding:24px;color:var(--fw-text);background:var(--fw-surface);border:1px solid var(--fw-line);border-radius:12px;box-shadow:0 12px 48px #0005}
-.planning-dialog::backdrop{background:#090c12a0}
-.planning-dialog h2{margin:0 0 16px;font-size:19px}
-.planning-dialog .row{justify-content:space-between}
-.planning-dialog small{font-variant-numeric:tabular-nums}
-.planning-dialog progress{display:block;width:100%;height:6px;margin:12px 0 8px;accent-color:var(--fw-accent)}
-.planning-dialog .dialog-actions{display:flex;justify-content:flex-end;margin-top:20px}
-.planning-message{color:var(--fw-del);overflow-wrap:anywhere;white-space:pre-wrap;margin:10px 0}
-@media(prefers-reduced-motion:reduce){.planning-dialog progress{display:none}}
+.planning-status{display:flex;align-items:baseline;gap:4px 10px;flex-wrap:wrap;color:var(--fw-muted);font-size:12px}
+.planning-status time{font-variant-numeric:tabular-nums}
+.planning-message{color:var(--fw-del);overflow-wrap:anywhere;white-space:pre-wrap;margin:0}
 .plan-title{font-size:15px;margin-top:3px}
 .approach p,.task-description{white-space:pre-wrap;overflow-wrap:anywhere;margin:0;color:var(--fw-muted)}
 .task-heading{margin-top:24px}
@@ -104,8 +98,6 @@ export class FactoryWorkbench implements OnDestroy {
  readonly planningStages=planningStages;
  readonly planningError=signal('');
  readonly planningStep=signal('');
- readonly planningDialogOpen=signal(false);
- @ViewChild('planningDialog',{static:true}) private planningDialog?:ElementRef<HTMLDialogElement>;
  private planningTimer:ReturnType<typeof setTimeout>|null=null;
  private reset():void{this.context++;this.request++;this.reviewRequest++;this.artifactRequest++;this.cancelPoll();this.resetPlanning();this.state.set(null);this.draft.set(emptyDraft());this.dirty.set(false);this.error.set('');this.pending.set('');this.step.set('requirements');this.advanced.set(false);this.newTaskTitle.set('');this.contextLink.set('');this.contextLinkError.set('');this.clearConsent();this.clearEvidence();this.argumentTexts.set({});this.invalidArguments.set([]);void this.refresh();}
  private cancelPoll():void{if(this.timer)clearTimeout(this.timer);this.timer=null;}
@@ -226,18 +218,10 @@ export class FactoryWorkbench implements OnDestroy {
   const seconds=Math.floor((this.planningClock()-timestamp)/1000);
   return seconds<5?'just now':`${seconds}s ago`;
  }
- showPlanningDialog():void{
-  const dialog=this.planningDialog?.nativeElement;
-  if(dialog&&!dialog.open)dialog.showModal();
-  this.syncPlanningDialog();
+ showPlanningFeedback():boolean{
+  return this.planningStep()===this.step()&&(this.planningSince()!==null||!!this.planningError());
  }
- hidePlanningDialog():void{
-  this.planningDialog?.nativeElement.close();
-  this.syncPlanningDialog();
- }
- syncPlanningDialog():void{this.planningDialogOpen.set(!!this.planningDialog?.nativeElement.open);}
  private resetPlanning():void{
-  this.hidePlanningDialog();
   this.stopPlanningProgress();
   this.planningError.set('');
   this.planningStep.set('');
@@ -255,7 +239,6 @@ export class FactoryWorkbench implements OnDestroy {
   this.planningStep.set(this.step());
   this.planningError.set('');
   this.planningSince.set(started);this.planningClock.set(started);
-  this.showPlanningDialog();
   const tick=async()=>{
    if(!current())return;
    this.planningClock.set(Date.now());
@@ -278,7 +261,6 @@ export class FactoryWorkbench implements OnDestroy {
     const error=this.error();
     this.planningError.set(error);
     if(error)this.error.set('');
-    else this.hidePlanningDialog();
     this.stopPlanningProgress();
    }
   }

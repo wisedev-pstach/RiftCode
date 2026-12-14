@@ -23,7 +23,7 @@ test('existing repository starts with feature context and generates an editable 
    saveDraft:async(draft:any)=>{calls.push('save');state={...state,draft,draftRevision:state.draftRevision+1};return copy();},
    generate:async(input:any)=>{
     calls.push(input.keepTasks?'complete':'plan');w.guidedFactory.generation=input;
-    if(!input.keepTasks){
+    if(!input.keepTasks||w.guidedFactory.holdCompletion){
      w.guidedFactory.progress={stage:'checking-provider',lastOutputAt:null};
      const blocked=await new Promise<boolean>(resolve=>{w.guidedFactory.finish=resolve;});
      if(blocked){
@@ -61,24 +61,20 @@ test('existing repository starts with feature context and generates an editable 
  await page.getByRole('button',{name:'Add folder',exact:true}).click();
  await expect(page.getByText('Project specs',{exact:true})).toBeVisible();
  await page.getByRole('button',{name:'Generate plan',exact:true}).click();
- const progress=page.getByRole('dialog',{name:'Generating plan'});
- await expect(progress).toBeVisible();
- expect(await progress.evaluate(dialog=>dialog.matches(':modal'))).toBe(true);
+ const brief=page.locator('.brief');
+ const progress=brief.locator('.planning-status');
+ await expect(page.getByRole('dialog')).toHaveCount(0);
  await expect(progress.getByRole('status')).toHaveText('Checking the planning provider');
- await expect(progress.getByText(/Elapsed \d+:\d+/)).toBeVisible();
+ await expect(progress.getByLabel('Elapsed time')).toHaveText(/\d+:\d+/);
  await page.evaluate(()=>{(window as any).guidedFactory.progress={stage:'drafting',lastOutputAt:null};});
- await expect(progress.getByText('Waiting for Codex to respond')).toBeVisible();
+ await expect(progress.getByRole('status')).toHaveText('Waiting for Codex');
  await page.evaluate(()=>{(window as any).guidedFactory.progress.lastOutputAt=Date.now();});
- await expect(progress.getByText('Codex is working · last activity just now')).toBeVisible();
- await page.keyboard.press('Escape');
- await expect(progress).toHaveCount(0);
- await page.getByRole('button',{name:'View progress'}).click();
- await expect(progress).toBeVisible();
+ await expect(progress.getByText('Last activity just now')).toBeVisible();
+ await expect(brief.getByRole('button',{name:'Generating plan…'})).toBeDisabled();
  await page.evaluate(()=>(window as any).guidedFactory.finish(true));
- const blocker=page.getByRole('dialog',{name:'Plan needs attention'});
- await expect(blocker.getByRole('alert')).toHaveText('Open the backend repository to plan this feature.');
- await blocker.getByRole('button',{name:'Close',exact:true}).click();
- await expect(page.getByRole('alert')).toHaveText('Open the backend repository to plan this feature.');
+ await expect(brief.getByRole('alert')).toHaveText('Open the backend repository to plan this feature.');
+ await expect(page.getByRole('alert')).toHaveCount(1);
+ await expect(progress).toHaveCount(0);
  await expect(page.getByRole('textbox',{name:'Feature context',exact:true})).toHaveValue('Add an export action to the existing report.');
  await page.getByRole('button',{name:'Generate plan',exact:true}).click();
  await expect(progress.getByRole('status')).toHaveText('Checking the planning provider');
@@ -95,8 +91,14 @@ test('existing repository starts with feature context and generates an editable 
  await page.getByRole('textbox',{name:'New task title',exact:true}).fill('Cover CSV escaping');
  await page.getByRole('button',{name:'Add task',exact:true}).click();
  await expect(page.getByText('Needs planning',{exact:true})).toBeVisible();
+ await page.evaluate(()=>{(window as any).guidedFactory.holdCompletion=true;});
  await page.getByRole('button',{name:'Complete plan details',exact:true}).click();
+ const completion=page.locator('.plan-completion');
+ await expect(completion.getByRole('status')).toHaveText('Checking the planning provider');
+ await expect(page.getByRole('dialog')).toHaveCount(0);
+ await page.evaluate(()=>(window as any).guidedFactory.finish());
  await expect(page.getByText('Needs planning',{exact:true})).toHaveCount(0);
+ await expect(completion.getByRole('status')).toHaveCount(0);
  await page.getByText('Review 1 proposed command',{exact:true}).click();
  await expect(page.getByText('/usr/bin/node --test test/export.test.js',{exact:true})).toBeVisible();
  await expect(page.getByRole('button',{name:'Approve plan',exact:true})).toBeDisabled();
