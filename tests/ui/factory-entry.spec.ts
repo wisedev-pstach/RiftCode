@@ -15,7 +15,7 @@ test('existing repository starts with feature context and generates an editable 
    providers:[{provider:'codex',available:true,version:null,supported:false,reason:'Synthetic browser fixture'}]
   };
   const copy=()=>structuredClone(state);
-  w.guidedFactory={calls,read:copy,activity:{},block:()=>{
+  w.guidedFactory={calls,read:copy,activity:{},lockCleanup:(locked:boolean)=>{state={...state,cleanupUnconfirmed:locked};},block:()=>{
    const message='The provider needs a test tool. Update the task or install the tool.';
    state={...state,runState:'blocked',activeTaskId:null,message,tasks:state.tasks.map((task:any,index:number)=>index?task:{...task,status:'blocked',attempts:1,message})};
    w.guidedFactory.run=null;
@@ -181,6 +181,13 @@ test('existing repository starts with feature context and generates an editable 
  await page.evaluate(()=>(window as any).guidedFactory.block());
  await expect(run.getByRole('alert')).toHaveText('The provider needs a test tool. Update the task or install the tool.');
  await expect(run.getByText('Waiting',{exact:true})).toBeVisible();
+ const refresh=page.getByRole('button',{name:'Refresh factory state'});
+ await page.evaluate(()=>(window as any).guidedFactory.lockCleanup(true));
+ await refresh.click();
+ await expect(run.getByText('Confirm the check and its child processes have exited before reopening Rift.')).toBeVisible();
+ await expect(run.getByRole('button',{name:'Review and retry',exact:true})).toHaveCount(0);
+ await page.evaluate(()=>(window as any).guidedFactory.lockCleanup(false));
+ await refresh.click();
  await page.getByRole('button',{name:'Review and retry',exact:true}).click();
  await expect(page.getByRole('heading',{name:'Implementation plan',exact:true})).toBeVisible();
  await expect(startImplementation).toBeEnabled();

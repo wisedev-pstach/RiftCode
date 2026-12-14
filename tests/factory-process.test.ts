@@ -1,5 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { mkdtemp, realpath, readFile, symlink, unlink } from 'node:fs/promises'
 import { validateVerificationCommand } from '../src/shared/factory-verification'
 import { nativeNodeCli } from '../src/main/factory/process'
@@ -88,6 +89,24 @@ test('Stop waits for actual parent/child exit and permanently prevents next laun
     try { const status = await readFile(`/proc/${pid}/stat`, 'utf8'); assert.equal(status.slice(status.lastIndexOf(')') + 2).split(' ')[0], 'Z') } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e }
   }
   assert.equal((await runner.run(command)).cleanup, 'not-started')
+})
+
+test('a successful native wrapper keeps its exit status after an owned child exits', async () => {
+  const { command } = await fixture(`const { spawn } = require('node:child_process');
+    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 100)'], { stdio: 'ignore' });
+    console.log(child.pid);
+    setTimeout(() => process.exit(0), 100);`)
+  const receipt = await new BoundedProcessRunner().run(command)
+  assert.equal(receipt.exitCode, 0)
+  assert.equal(receipt.cleanup, 'posix-group-exited', receipt.error)
+  assert.equal(receipt.reason, 'success', receipt.error)
+  if (process.platform === 'darwin') {
+    const pid = receipt.stdout.trim()
+    assert.match(pid, /^\d+$/)
+    const states = execFileSync('/bin/ps', ['-axo', 'pid=,stat='], { encoding: 'utf8' })
+    const entry = states.split('\n').map(line => line.trim().split(/\s+/)).find(([id]) => id === pid)
+    assert.ok(!entry || entry[1].startsWith('Z'), `Owned child remained live: ${entry}`)
+  }
 })
 
 test('async prerequisite cancellation prevents process launch', async () => {

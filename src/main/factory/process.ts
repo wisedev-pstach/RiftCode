@@ -1,8 +1,9 @@
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { realpath, stat, readdir, readFile } from 'node:fs/promises'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { StringDecoder } from 'node:string_decoder'
+import { promisify } from 'node:util'
 import { validateVerificationCommand, type ProcessReceipt, type ProcessTerminationReason } from '../../shared/factory-verification'
 
 export interface ApprovalPolicy {
@@ -27,6 +28,7 @@ export interface ApprovedCommand {
   readonly environment: Readonly<Record<string, string>>
 }
 const approvals = new WeakSet<object>()
+const exec = promisify(execFile)
 const allowedEnvironment = /^(PATH|HOME|USERPROFILE|SYSTEMROOT|WINDIR|TMP|TEMP|TMPDIR|LANG|LC_ALL|CI|TERM|PATHEXT|JAVA_HOME|GOPATH|GOROOT|CARGO_HOME|RUSTUP_HOME)$/i
 
 export async function canonicalCwd(root: string, relative: string): Promise<{ root: string; cwd: string }> {
@@ -73,7 +75,19 @@ export interface RunOptions {
 
 async function groupHasLiveMembers(group: number): Promise<boolean> {
   if (process.platform !== 'linux') {
-    try { process.kill(-group, 0); return true } catch (e) { if ((e as NodeJS.ErrnoException).code === 'ESRCH') return false; throw e }
+    try { process.kill(-group, 0) } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code
+      if (code === 'ESRCH') return false
+      if (process.platform !== 'darwin' || code !== 'EPERM') throw e
+    }
+    if (process.platform !== 'darwin') return true
+
+    // macOS can return EPERM for an exiting group. Inspect process state to
+    // distinguish an exited or zombie-only group from live descendants.
+    const { stdout } = await exec('/bin/ps', ['-axo', 'pgid=,stat='], { env: { LC_ALL: 'C' }, timeout: 750, maxBuffer: 1024 * 1024 })
+    const entries = stdout.trim().split(/\r?\n/).map(line => /^\s*(\d+)\s+(\S+)\s*$/.exec(line))
+    if (entries.some(entry => !entry)) throw new Error('Could not read the macOS process group state')
+    return entries.some(entry => Number(entry![1]) === group && !entry![2].startsWith('Z'))
   }
   // Host init can retain orphan zombies. They have exited and cannot execute or hold pipes.
   for (const entry of await readdir('/proc')) {
@@ -122,6 +136,7 @@ export class BoundedProcessRunner {
       let reason: ProcessTerminationReason | undefined
       let error: string | undefined
       let cleanupFailed = false
+      let cleanupSignalError: string | undefined
       let drainTimer: ReturnType<typeof setTimeout> | undefined
       let stdoutBytes = 0, stderrBytes = 0
       const stdout: Buffer[] = [], stderr: Buffer[] = []
@@ -131,7 +146,12 @@ export class BoundedProcessRunner {
       } catch (e) { resolve(early('spawn-error', String(e))); return }
       const killGroup = () => {
         if (!child.pid) return
-        try { process.kill(-child.pid, 'SIGKILL') } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ESRCH') { cleanupFailed = true; error = String(e) } }
+        try { process.kill(-child.pid, 'SIGKILL') } catch (e) {
+          const code = (e as NodeJS.ErrnoException).code
+          if (code === 'ESRCH') return
+          if (process.platform === 'darwin' && code === 'EPERM') cleanupSignalError = String(e)
+          else { cleanupFailed = true; error = String(e) }
+        }
       }
       const terminate = (why: ProcessTerminationReason) => {
         reason ??= why; killGroup()
@@ -177,7 +197,10 @@ export class BoundedProcessRunner {
               await new Promise(r => setTimeout(r, 10))
             }
           }
-        } catch (e) { cleanupFailed = true; error = String(e) }
+        } catch (e) {
+          cleanupFailed = true
+          error = cleanupSignalError ? `${String(e)} (${cleanupSignalError})` : String(e)
+        }
         clearTimeout(drainTimer)
         options.signal?.removeEventListener('abort', stop)
         this.active.delete(stop)

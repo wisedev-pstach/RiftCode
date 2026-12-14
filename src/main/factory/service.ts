@@ -62,7 +62,7 @@ export async function createFactoryService(options:FactoryServiceOptions):Promis
    const result=operations.then(async()=>{await checkIndex();return work();}).finally(()=>{if(exclusive)pendingOperations--;});
    operations=result.then(()=>{},()=>{});return result;
   };
-  const combined=async():Promise<FactoryWorkspaceView>=>{const result=await (await get()).load();const previous:FactoryReviewSummary[]=[];for(const id of index.plans){if(id===index.active)continue;previous.push(...(await (await get(id)).load()).reviews);}result.reviews=[...previous,...result.reviews];const failure=uncertainty??gitFailures.get(index.active);if(failure){result.runState='blocked';result.message=failure;}await checkIndex();return result;};
+  const combined=async():Promise<FactoryWorkspaceView>=>{const result=await (await get()).load();const previous:FactoryReviewSummary[]=[];for(const id of index.plans){if(id===index.active)continue;previous.push(...(await (await get(id)).load()).reviews);}result.reviews=[...previous,...result.reviews];const failure=uncertainty??gitFailures.get(index.active);if(failure){result.runState='blocked';result.message=failure;}if(uncertainty)result.cleanupUnconfirmed=true;await checkIndex();return result;};
   const revisionOwner=async(revisionId:string):Promise<FactoryService>=>{assertId(revisionId);for(const id of [...index.plans].reverse()){const service=await get(id);if((await service.load()).reviews.some(r=>r.id===revisionId))return service;}throw new Error('Unknown queued revision.');};
   const writeIndex=async(next:PlanIndex)=>{await checkIndex();const content=Buffer.from(JSON.stringify(next));await withStoreLock(indexStore,async()=>{await checkIndex();await publishBytes(indexStore,'plans.json',content,true);});index=next;indexHash=sha256(content);};
   const newDraft=async(draft:FactoryDraftInput)=>{executable();const current=await get();const old=await current.load();executable();if(['running','stopping'].includes(old.runState))throw new Error('Factory active; Stop and await child cleanup before editing.');if(!old.approval)return current.saveDraft(draft);if(index.plans.length>=8)throw new Error('Owned plan retention bound (8) reached; explicit archival/retention integration required. No evidence deleted.');const id=newId('plan');const child=await get(id,old.draftRevision);await child.saveDraft(draft);executable();await writeIndex({...index,active:id,plans:[...index.plans,id]});return child.load();};
@@ -248,7 +248,14 @@ async function createPlanService(options:FactoryServiceOptions,checkParent:()=>P
        const command=commands.get(commandId)!;
        const {detail}=describeInvocation(store.scope.canonicalRoot,command.cwd,command.executable,command.args);
        const entry=taskLog.add('Run verification check',[commandId,detail].filter(Boolean).join(' · '),'running');
-       verifier=new VerificationRunner(receipt=>{if(receipt.cleanup==='failed'||receipt.reason==='cleanup-failed'){verifierCleanupFailure='Verifier owned process cleanup could not be confirmed; manual recovery required.';observeUncertainty(verifierCleanupFailure);}},gitCheck);const receipt=await verifier.verify({taskId:task.id,taskRevision,command,approvalRevision:approval.draftRevision,signal,isCurrent:current,captureSource:async()=>{await gitCheck();await fence();const snapshot=await snapshotForRun();await gitCheck();await fence();return {taskRevision,fingerprint:snapshot.fingerprint};}});await fence();
+       verifier=new VerificationRunner(process=>{
+        if(process.cleanup!=='failed'&&process.reason!=='cleanup-failed')return;
+        verifierCleanupFailure=`Process cleanup for verification check “${commandId}” could not be confirmed. Manual recovery is required.`;
+        const exit=process.exitCode===null?'':` (exit code ${process.exitCode})`;
+        taskLog.settle(entry,'failed',`Process cleanup could not be confirmed${exit}.`);
+        observeUncertainty(verifierCleanupFailure);
+       },gitCheck);
+       const receipt=await verifier.verify({taskId:task.id,taskRevision,command,approvalRevision:approval.draftRevision,signal,isCurrent:current,captureSource:async()=>{await gitCheck();await fence();const snapshot=await snapshotForRun();await gitCheck();await fence();return {taskRevision,fingerprint:snapshot.fingerprint};}});await fence();
        const passed=receipt.checksPassed&&!receipt.stale;
        taskLog.settle(entry,passed?'done':'failed',passed?undefined:verificationFailure(receipt));
        // Preserve every genuine failure/stale receipt as durable diagnostic evidence, never queue it as success.
@@ -279,7 +286,7 @@ async function createPlanService(options:FactoryServiceOptions,checkParent:()=>P
    else if(s.runState==='running'){s.runState='blocked';s.message='No safe task available.';}
   }catch(error){
    const active=s.tasks.find(t=>t.id===s.activeTaskId);const stopped=stopRequested&&!budgetExpired&&!cleanupFailure()&&!gitFailure;
-   s.runState=stopped?'stopped':'blocked';s.message=stopped?'Stopped after actual child cleanup; no next task started.':budgetExpired?'Approved elapsed run budget exhausted; no next task started.':String(error).slice(0,2048);
+   s.runState=stopped?'stopped':'blocked';s.message=cleanupFailure()??(stopped?'Stopped after actual child cleanup; no next task started.':budgetExpired?'Approved elapsed run budget exhausted; no next task started.':String(error).slice(0,2048));
    if(active&&!['readyforreview','failed','blocked'].includes(active.status)){active.status=stopped?'stopped':'blocked';active.message=s.message;failDependents(active.id);}
   }finally{
    if(s.activeTaskId)taskLogs.get(s.activeTaskId)?.close();

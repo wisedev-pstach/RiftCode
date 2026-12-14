@@ -128,6 +128,7 @@ export interface FactoryWorkspaceView {
   runState:'idle'|'running'|'stopping'|'completed'|'blocked'|'failed'|'stopped'|'interrupted';
   activeTaskId:string|null;
   message:string;
+  cleanupUnconfirmed?:boolean;
   tasks:FactoryTaskProgress[];
   reviews:FactoryReviewSummary[];
   artifacts:FactoryArtifact[];

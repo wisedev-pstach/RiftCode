@@ -222,7 +222,9 @@
  }@else if(recoveryNeeded()){
   <div class="run-summary">
    <p role="alert">{{state()!.message}}</p>
-   @if(state()!.approval){
+   @if(state()!.cleanupUnconfirmed){
+    <p class="muted">Confirm the check and its child processes have exited before reopening Rift.</p>
+   }@else if(state()!.approval){
     <p class="muted">Check Workspace for any changes from this attempt. Review or update the plan, then approve it to start a new run.</p>
     <button class="run-review" (click)="editPlan()">Review and retry</button>
    }
