@@ -6,6 +6,12 @@
  </div>
  <button (click)="exit.emit('home')">Workspace</button><button (click)="exit.emit('review')">Review mode</button>
 </header>
+@if(contextChatOpen() && contextChat){
+ @if(error()){<div role="alert" class="error">{{error()}}</div>}
+ <rift-review-chat class="context-chat" [chatApi]="contextChat" [root]="state()?.repositoryRoot ?? ''"
+  [initialProvider]="provider()" [initialMessage]="draft().requirements || draft().title" [attaching]="!!pending()"
+  (useAsContext)="attachContextDocument($event)" (back)="closeContextChat()" />
+}@else{
 <nav aria-label="Factory stages">
  @for(stage of advanced()?stages:guidedStages;track stage){
   <button [class.selected]="step()===stage" [attr.aria-current]="step()===stage?'step':null" (click)="step.set(stage)">{{stageLabel(stage)}}</button>
@@ -44,12 +50,14 @@
     <textarea rows="5" [value]="draft().requirements" (input)="edit('requirements',$event)" [disabled]="!!pending() || running()" [placeholder]="projectKind==='feature'?'Describe the behavior, where it belongs, and how you’ll know it works.':'Describe the users, the main workflow, and what the first version needs to do.'"></textarea>
    </label>
    <section class="context-sources" aria-label="Context sources">
-    <h2>Context sources</h2>
+    <div class="row"><h2>Context sources</h2>
+     @if(contextChat){<button class="context-chat-launch" type="button" [disabled]="!canDraftContext()" (click)="openContextChat()">Draft with Agent</button>}
+    </div>
     <p class="muted">Folders contribute Markdown and text. Links can be read when the provider has access.</p>
     @if(draft().sources?.length){
      <ul class="source-list">
       @for(source of draft().sources;track source.kind==='link'?source.url:source.id;let i=$index){
-       <li><small>{{source.kind==='link'?'Link':'Folder'}}</small><span>{{sourceLabel(source)}}</span>
+       <li><small>{{source.kind==='link'?'Link':source.kind==='folder'?'Folder':'Markdown'}}</small><span>{{sourceLabel(source)}}</span>
         <button type="button" [disabled]="!!pending() || running()" [attr.aria-label]="'Remove source '+sourceLabel(source)" (click)="removeContextSource(i)">Remove</button>
        </li>
       }
@@ -274,3 +282,4 @@ stdout bytes: {{receipt.process.stdoutBytes}} · stderr bytes: {{receipt.process
 @if(step()==='run'){<button [disabled]="!running() || !!pending()" (click)="stop()">Stop run</button><button class="primary" [disabled]="!startReady()" (click)="start()">Start run</button>}
 @if(step()==='review' && selectedReview()){<small>Review only · no commit or merge</small><button [disabled]="!!pending() || running()" (click)="rework()">Queue rework</button><button [disabled]="!!pending()" (click)="decide('changesrequested')">Request changes</button><button class="primary" [disabled]="!!pending()" (click)="decide('accepted')">Accept revision</button>}
 </footer>
+}

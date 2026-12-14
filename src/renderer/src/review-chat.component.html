@@ -1,17 +1,24 @@
 <header class="rc-bar">
  <div class="rc-title">
-  <strong>Review</strong>
+  <strong>{{chatApi?'Feature context':'Review'}}</strong>
   <span class="rc-status" role="status" [class.working]="working()">
-   <i aria-hidden="true"></i>{{ providerLabel() }} · {{ working() ? 'Reviewing… ' + elapsed() : sending() ? 'Sending…' : started() ? 'Ready for follow-ups' : 'Read-only review' }}
+   <i aria-hidden="true"></i>{{ providerLabel() }} · {{ working() ? (chatApi?'Working… ':'Reviewing… ') + elapsed() : sending() ? 'Sending…' : started() ? 'Ready for follow-ups' : chatApi?'Read-only':'Read-only review' }}
   </span>
  </div>
  <div class="rc-bar-actions">
-  @if (started() && !working()) {<button class="rc-ghost" (click)="newConversation()" title="Forget this conversation and start fresh">New conversation</button>}
+  @if(chatApi && !started()){
+   <select class="context-provider" aria-label="Context agent" [value]="provider()" [disabled]="sending() || working()" (change)="provider.set($any($event.target).value)">
+    <option value="claude">Claude Code</option><option value="codex">Codex</option><option value="opencode">OpenCode</option>
+   </select>
+  }
+  @if(chatApi && latestContext()){<button class="primary-button" [disabled]="attaching" (click)="useAsContext.emit(latestContext())">{{attaching?'Saving…':'Use as context'}}</button>}
+  @if (started() && !working()) {<button class="rc-ghost" [disabled]="attaching" (click)="newConversation()" title="Forget this conversation and start fresh">New conversation</button>}
   @if (working()) {<button class="rc-stop" (click)="stop()" aria-label="Stop session">Stop</button>}
-  <button class="rc-ghost" (click)="back.emit()" aria-label="Back to code">← Code</button>
+  <button class="rc-ghost" (click)="back.emit()" [disabled]="attaching" [attr.aria-label]="chatApi?'Back to brief':'Back to code'">{{chatApi?'← Brief':'← Code'}}</button>
  </div>
 </header>
 
+@if(!chatApi){
 <section class="rc-brief" [class.collapsed]="briefCollapsed()" aria-label="Review brief">
  <div class="rc-brief-head">
   <div class="rc-brief-text">
@@ -89,9 +96,12 @@
  <button (click)="copyNotes.emit()" [disabled]="!noteCount()" aria-label="Copy comments">Copy comments</button>
  <button (click)="insertSelection.emit()" [disabled]="!hasSelection()" aria-label="Insert selection" title="Add the selected diff lines to your message">Insert selection</button>
 </section>
+}
 
 <div class="rc-thread" #scroller (scroll)="onScroll()" aria-live="polite">
- @if (!started()) {
+ @if (!started() && chatApi) {
+   <p class="context-chat-intro">Describe the feature and work through the details with the agent. When the draft is ready, use it as Markdown context for the plan.</p>
+ }@else if (!started()) {
   <div class="rc-empty">
    <div class="rc-empty-mark" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M9 11.5l2 2 4-4.5"/><rect x="4" y="4" width="16" height="16" rx="4"/></svg></div>
    <h2>Ready when you are</h2>
@@ -138,7 +148,7 @@
   }
  }
  @if (working()) {
-  <div class="rc-thinking" aria-label="Reviewer is working"><span></span><span></span><span></span><em>{{ elapsed() }}</em></div>
+  <div class="rc-thinking" [attr.aria-label]="chatApi?'Agent is working':'Reviewer is working'"><span></span><span></span><span></span><em>{{ elapsed() }}</em></div>
  }
 </div>
 
@@ -148,9 +158,9 @@
 @if (!available) {<p class="rc-error" role="alert">Review needs the Rift desktop app to run a provider CLI.</p>}
 
 <footer class="rc-composer" [class.disabled]="!started()">
- <textarea #composer aria-label="Follow-up message" rows="1" [placeholder]="started() ? 'Ask a follow-up…' : 'Run a review first, or ask the reviewer anything…'" [value]="draft()" (input)="draft.set($any($event.target).value)" (keydown)="composerKey($event)"></textarea>
- <button class="rc-send" (click)="sendDraft()" [disabled]="!draft().trim() || working() || sending()" aria-label="Send message" title="Send (Enter) · Shift+Enter for a new line">
+ <textarea #composer [attr.aria-label]="chatApi?'Message the agent':'Follow-up message'" rows="1" [disabled]="attaching" [placeholder]="started() ? 'Ask a follow-up…' : chatApi?'Describe the feature…':'Run a review first, or ask the reviewer anything…'" [value]="draft()" (input)="draft.set($any($event.target).value)" (keydown)="composerKey($event)"></textarea>
+ <button class="rc-send" (click)="sendDraft()" [disabled]="!draft().trim() || working() || sending() || attaching" aria-label="Send message" title="Send (Enter) · Shift+Enter for a new line">
   <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M5.5 11.5L12 5l6.5 6.5"/></svg>
  </button>
 </footer>
-<p class="rc-hint">Enter to send · Shift+Enter for a new line · Insert actions add to your message without sending · Click a file reference to open it</p>
+@if(!chatApi){<p class="rc-hint">Enter to send · Shift+Enter for a new line · Insert actions add to your message without sending · Click a file reference to open it</p>}

@@ -92,9 +92,16 @@ test('service: one process per turn, follow-ups resume, Stop keeps the conversat
   assert.deepEqual(state.items.map(i=>i.kind),['user','assistant']);
   assert.equal(state.conversation,'9b01c225-aa2a-4af0-9258-8807d95a30b1');
   assert.deepEqual(parsePrCommentProposals(state.items.filter(i=>i.kind==='assistant').map(i=>(i as any).text).join('\n')),[{filePath:'src/a.ts',line:3,text:'tiny nit'}]);
-  await service.send(process.cwd(),{provider:'claude',text:'and the tests?'});
+  await service.send(process.cwd(),{provider:'claude',text:'and the tests?'},{instructions:'Draft a Markdown brief.'});
   state=await idle();
   assert.deepEqual(runs[1].args.slice(-2),['--resume','9b01c225-aa2a-4af0-9258-8807d95a30b1']);
+  assert.equal(runs[1].input,'Draft a Markdown brief.\n\nand the tests?');
+  assert.equal(state.items.filter(item=>item.kind==='user').at(-1)?.text,'and the tests?');
+  let checks=0;
+  await assert.rejects(service.send(process.cwd(),{provider:'claude',text:'obsolete message'},{assertCurrent:()=>{
+   if(++checks===2)throw new Error('Chat scope changed.');
+  }}),/Chat scope changed/);
+  assert.equal(runs.length,2);
   await assert.rejects(service.send(process.cwd(),{provider:'codex',text:'hi'}),/new conversation/);
   assert.equal(service.read(state.revision),null,'unchanged state is not resent');
   service.reset();

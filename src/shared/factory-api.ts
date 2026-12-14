@@ -1,6 +1,7 @@
 import type {FactoryArtifact,FactoryChangedFile,FactoryTaskRevision} from './factory';
 import type {FactoryProvider,FactoryProviderConsent} from './factory-provider';
 import type {VerificationCommandDTO,VerificationReceipt} from './factory-verification';
+import type {ReviewChatApi} from './review-chat';
 
 /** Inputs are untrusted. Native service parses exact keys, limits and current revisions before I/O. */
 export interface FactoryTaskInput {
@@ -24,8 +25,18 @@ export interface FactoryDraftInput {
 }
 export type FactoryContextSource =
   {kind:'link';url:string} |
-  {kind:'folder';id:string;label:string};
+  {kind:'folder';id:string;label:string} |
+  {kind:'markdown';id:string;label:string};
 export const MAX_FACTORY_CONTEXT_SOURCES=12;
+export const MAX_FACTORY_CONTEXT_MARKDOWN_BYTES=24*1024;
+export function hasFactoryBrief(draft:FactoryDraftInput):boolean{
+  return !!draft.requirements.trim()||!!draft.sources?.length;
+}
+export interface FactoryContextDocumentInput {
+  draft:FactoryDraftInput;
+  draftRevision:number;
+  markdown:string;
+}
 export function validFactoryContextLink(value:string):boolean{
   if(value.length>4096||/[\x00-\x20\x7f]/.test(value)||!/^https?:\/\//i.test(value))return false;
   try{
@@ -115,6 +126,8 @@ export interface FactoryApi {
   generate(input:FactoryGenerateInput):Promise<FactoryWorkspaceView>;
   planningProgress?():Promise<FactoryPlanningProgress|null>;
   chooseContextFolder?():Promise<Extract<FactoryContextSource,{kind:'folder'}>|null>;
+  contextChat?:ReviewChatApi;
+  saveContextDocument?(input:FactoryContextDocumentInput):Promise<FactoryWorkspaceView>;
   approve(input:FactoryApprovalInput):Promise<FactoryWorkspaceView>;
   start():Promise<FactoryWorkspaceView>;
   stop():Promise<FactoryWorkspaceView>;

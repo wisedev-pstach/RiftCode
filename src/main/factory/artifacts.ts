@@ -11,8 +11,8 @@ export async function writeArtifactUnlocked(store:FactoryStore,input:{kind:Facto
  const record:FactoryArtifact={version:1,id,scope:store.scope,kind:input.kind,fileName:`${id}.${extensions[input.kind]}`,sha256:sha256(bytes),bytes:bytes.length,createdAt:new Date().toISOString()};
  await publishBytes(store,record.fileName,bytes);await publishRecord(store,record);return record;
 }
-export async function readArtifact(store:FactoryStore,id:string):Promise<{record:FactoryArtifact;content:Buffer}>{
+export async function readArtifact(store:FactoryStore,id:string,max?:number):Promise<{record:FactoryArtifact;content:Buffer}>{
  const record=await readRecord<FactoryArtifact>(store,id);
  if(!id.startsWith('artifact-')||!Object.hasOwn(extensions,record.kind)||record.fileName!==`${id}.${extensions[record.kind]}`)throw new Error('Invalid factory artifact metadata.');
- const content=await safeRead(store,join(store.directory,record.fileName));if(content.length!==record.bytes||sha256(content)!==record.sha256)throw new Error('Factory artifact integrity mismatch; interrupted.');return {record,content};
+ const content=await safeRead(store,join(store.directory,record.fileName),max);if(content.length!==record.bytes||sha256(content)!==record.sha256)throw new Error('Factory artifact integrity mismatch; interrupted.');return {record,content};
 }

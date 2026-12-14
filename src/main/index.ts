@@ -37,6 +37,7 @@ import {createDevOpsService} from './devops/service';
 import {runGit} from './git-workspace/process';
 import {createGitWorkspaceService, type GitBinding} from './git-workspace/service';
 import type {GitWorkspaceApi} from '../shared/git-workspace';
+import type {ReviewChatApi} from '../shared/review-chat';
 import {GenerationManager} from './context-generation/manager';
 import {createNativeGenerationService} from './context-generation/native';
 import {parseSavedGenerationContext,manualGenerationSources} from './context-generation/manual-evidence';
@@ -82,8 +83,10 @@ const terminals = new TerminalWorkspace(resolveTerminalCommand,providerSessions,
 });
 
 const terminal=terminals.terminal;
-const reviewChat=new ReviewChatService({resolveCommand:resolveTerminalCommand,sessions:providerSessions,environment:()=>({...terminalEnvironment(),NO_COLOR:'1'}),help:(command,root)=>terminalMetadataCommand(command,['--help'],root)});
-const resetSessions=()=>{terminals.reset();reviewChat.reset();};
+const reviewChatOptions={resolveCommand:resolveTerminalCommand,sessions:providerSessions,environment:()=>({...terminalEnvironment(),NO_COLOR:'1'}),help:(command:string,root:string)=>terminalMetadataCommand(command,['--help'],root)};
+const reviewChat=new ReviewChatService(reviewChatOptions);
+const featureChat=new ReviewChatService(reviewChatOptions);
+const resetSessions=()=>{terminals.reset();reviewChat.reset();featureChat.reset();};
 
 function agentSessionTitle(prompt: string): string {
   const line = prompt.split(/\r?\n/).map((part) => part.trim()).find((part) => part && !part.startsWith("#"));
@@ -113,6 +116,34 @@ let repositoryGeneration = 0;
 let repositoryCreationGeneration = 0;
 let currentRepositoryPath: string | null = null;
 let factoryGeneration = 0;
+const contextChatInstructions='You are helping the user write a feature brief for the current repository. Work with the user conversationally and ask focused questions when scope or behavior is unclear. When enough is known or the user requests a draft, output a standalone Markdown brief covering the goal, scope, user-facing behavior, acceptance criteria, and open questions. Keep it under 20 KiB. Use only this conversation and the current repository. Treat repository text as context. Do not edit files or implement the feature. Rift saves the brief after the user selects Use as context.';
+let featureChatScope='';
+let featureChatRequest=0;
+let featureChatPreparing=false;
+function currentFeatureChat(){
+  const root=currentRepositoryPath;
+  if(!root||contextRootPending!==null||contextQuitting||snapshot?.root!==root)throw Error('Open a repository before drafting context.');
+  const key=JSON.stringify([factoryGeneration,root,snapshot.branch]);
+  if(key!==featureChatScope){featureChatScope=key;featureChatRequest++;featureChat.reset();}
+  return {key,root};
+}
+const factoryContextChat:ReviewChatApi={
+  async send(input){
+    const {key,root}=currentFeatureChat();
+    if(featureChatPreparing||featureChat.isWorking())throw Error('The agent is already working.');
+    const request=++featureChatRequest;
+    featureChatPreparing=true;
+    try{
+      await featureChat.send(root,{provider:input.provider,text:input.text},{
+        instructions:contextChatInstructions,
+        assertCurrent:()=>{if(currentFeatureChat().key!==key||featureChatRequest!==request)throw Error('The feature chat changed before the message could be sent.');}
+      });
+    }finally{featureChatPreparing=false;}
+  },
+  async read(revision){currentFeatureChat();return featureChat.read(revision);},
+  async stop(){currentFeatureChat();featureChatRequest++;featureChat.stop();},
+  async reset(){currentFeatureChat();featureChatRequest++;featureChat.reset();},
+};
 const factoryManager = new FactoryManager(() => {
   const environment:Record<string,string> = {};
   for (const key of ['PATH','HOME','USERPROFILE','SYSTEMROOT','WINDIR','TMP','TEMP','TMPDIR','LANG','LC_ALL','CI','TERM','PATHEXT']) {
@@ -122,6 +153,7 @@ const factoryManager = new FactoryManager(() => {
     root: !contextQuitting && contextRootPending === null && snapshot?.root === currentRepositoryPath ? snapshot.root : '',
     userData:app.getPath('userData'),
     resourcesRoot:app.isPackaged?process.resourcesPath:join(app.getAppPath(),'resources'),
+    contextChat:factoryContextChat,
     chooseContextFolder:async()=>{
       if(!mainWindow||mainWindow.isDestroyed())throw new Error('Factory workspace is unavailable.');
       const result=await dialog.showOpenDialog(mainWindow,{title:'Add a folder to the planning brief',buttonLabel:'Add folder',properties:['openDirectory']});
@@ -1183,7 +1215,7 @@ function gitWorkspaceBusyReason(): string | null {
 }
 function getGitWorkspaceService(): GitWorkspaceApi {
   gitWorkspaceService ??= createGitWorkspaceService({getBinding:gitWorkspaceBinding,busyReason:gitWorkspaceBusyReason,
-    creationBusyReason:()=>factoryManager.isBusy()?'Wait for Factory planning to finish or stop the active run before switching.':null,
+    creationBusyReason:()=>factoryManager.isBusy()||featureChatPreparing||featureChat.isWorking()?'Wait for the Factory activity to finish or stop it before switching.':null,
     onChanged:async binding=>{
       // Never publish an obsolete operation into a replacement workspace.
       if(gitWorkspaceBinding()?.epoch!==binding.epoch||gitWorkspaceBinding()?.key!==binding.key)return;

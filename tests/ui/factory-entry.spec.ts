@@ -125,6 +125,55 @@ test('arrival chooses Creation or Review without loading factory before explicit
  await expect.poll(()=>page.evaluate(()=>(window as any).factoryCalls.length)).toBeGreaterThan(0);
 });
 
+test('Creation drafts context through Agent chat and attaches the Markdown to an empty brief',async({page})=>{
+ await installEntryFixture(page);
+ await page.addInitScript(()=>{
+  const w=window as any;
+  const factory=w.rift.factory;
+  let attached:any=null,revision=0;
+  let chat:any={revision:0,provider:null,status:'idle',items:[],startedAt:null,cwd:w.fixtureRepository.root};
+  w.featureContextRequests=[];
+  w.rift.factory={
+   ...factory,load:async()=>({...await factory.load(),...(attached?{draft:attached,draftRevision:revision}:{}) ,
+    providers:[{provider:'codex',available:true,supported:true,version:'0.177.4',reason:'Fixture'}]}),
+   contextChat:{
+    read:async(last:number)=>last===chat.revision?null:chat,
+    send:async(input:any)=>{
+     w.featureContextRequests.push(input);
+     chat={...chat,provider:input.provider,revision:chat.revision+1,items:[...chat.items,
+      {id:chat.items.length+1,kind:'user',text:input.text},
+      {id:chat.items.length+2,kind:'assistant',text:chat.items.length?'# CSV export\nExport the filtered report.':'Should the export keep the current filters?'}]};
+    }
+   },
+   saveContextDocument:async(input:any)=>{
+    w.featureContextRequests.push(input);
+    revision=input.draftRevision+1;
+    attached={...input.draft,sources:[{kind:'markdown',label:'Feature context.md',id:'saved-context'}]};
+    return w.rift.factory.load();
+   }
+  };
+ });
+ await page.goto('/');
+ await page.getByRole('button',{name:'Open Creation',exact:true}).click();
+ await page.getByRole('button',{name:'Draft with Agent'}).click();
+ const chat=page.getByRole('region',{name:'Feature context chat'});
+ const message=chat.getByRole('textbox',{name:'Message the agent'});
+ await expect(page.getByRole('dialog')).toHaveCount(0);
+ await message.fill('I want to add CSV export.');
+ await chat.getByRole('button',{name:'Send message'}).click();
+ await expect(chat.getByText('Should the export keep the current filters?')).toBeVisible();
+ await message.fill('Yes, preserve them and draft the brief.');
+ await chat.getByRole('button',{name:'Send message'}).click();
+ await expect(chat.getByRole('heading',{name:'CSV export'})).toBeVisible();
+ await chat.getByRole('button',{name:'Use as context'}).click();
+ await expect(page.getByText('Feature context.md',{exact:true})).toBeVisible();
+ await expect(page.getByRole('textbox',{name:'Feature context',exact:true})).toHaveValue('');
+ await expect(page.getByRole('button',{name:'Generate plan',exact:true})).toBeEnabled();
+ const requests=await page.evaluate(()=>(window as any).featureContextRequests);
+ expect(requests[0]).toEqual({provider:'codex',text:'I want to add CSV export.'});
+ expect(requests[2]).toMatchObject({draftRevision:1,markdown:'# CSV export\nExport the filtered report.'});
+});
+
 test('Creation asks before discarding worktree changes and refreshes the branch after checkout',async({page})=>{
  await installEntryFixture(page);
  await page.addInitScript(()=>{

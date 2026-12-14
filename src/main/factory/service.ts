@@ -1,7 +1,7 @@
 import {join} from 'node:path';
 import {isUtf8} from 'node:buffer';
 import {lstat} from 'node:fs/promises';
-import type {FactoryApi,FactoryWorkspaceView,FactoryReviewView,FactoryReviewSummary,FactoryArtifactView,FactoryDraftInput,FactoryApprovalInput,FactoryGenerateInput,FactoryReviewInput,FactoryPlanningProgress,FactoryContextSource} from '../../shared/factory-api';
+import {hasFactoryBrief,MAX_FACTORY_CONTEXT_MARKDOWN_BYTES,MAX_FACTORY_CONTEXT_SOURCES,type FactoryApi,type FactoryWorkspaceView,type FactoryReviewView,type FactoryReviewSummary,type FactoryArtifactView,type FactoryDraftInput,type FactoryApprovalInput,type FactoryGenerateInput,type FactoryReviewInput,type FactoryPlanningProgress,type FactoryContextSource} from '../../shared/factory-api';
 import type {FactoryManifest,FactorySnapshot,FactoryArtifact} from '../../shared/factory';
 import type {VerificationReceipt} from '../../shared/factory-verification';
 import {openFactoryStore,readManifest,createManifest,writeManifest,sha256,assertId,newId,safeRead,publishBytes,withStoreLock,assertScope,type FactoryLimits} from './store';
@@ -30,6 +30,7 @@ export interface FactoryServiceOptions {
  /** Parent repository-session/lifetime fence. Also abort/dispose on repository switches. */
  isCurrent?:()=>boolean;
  chooseContextFolder?:()=>Promise<string|null>;
+ contextChat?:FactoryApi['contextChat'];
 }
 export interface FactoryService extends FactoryApi {disposeAsync():Promise<void>;isBusy?():boolean}
 export async function createFactoryService(options:FactoryServiceOptions):Promise<FactoryService>{
@@ -40,7 +41,7 @@ export async function createFactoryService(options:FactoryServiceOptions):Promis
  const getGrants=async()=>grants??=await GrantStore.open(join(options.userData,'factory-context'),indexStore.scope.canonicalRoot,assertCurrent);
  const planning:PlanningSession={
   progress:null,
-  readSources:async(sources,check)=>readPlanningContext(sources,sources.some(source=>source.kind==='folder')?await getGrants():null,check),
+  readSources:async(sources,check)=>readPlanningContext(sources,sources.some(source=>source.kind==='folder')?await getGrants():null,indexStore,check),
  };
  try{
   const readIndex=async()=>{try{return await safeRead(indexStore,file,16384);}catch(e){if((e as NodeJS.ErrnoException).code==='ENOENT')return null;throw e;}};
@@ -63,9 +64,26 @@ export async function createFactoryService(options:FactoryServiceOptions):Promis
   const writeIndex=async(next:PlanIndex)=>{await checkIndex();const content=Buffer.from(JSON.stringify(next));await withStoreLock(indexStore,async()=>{await checkIndex();await publishBytes(indexStore,'plans.json',content,true);});index=next;indexHash=sha256(content);};
   const newDraft=async(draft:FactoryDraftInput)=>{executable();const current=await get();const old=await current.load();executable();if(['running','stopping'].includes(old.runState))throw new Error('Factory active; Stop and await child cleanup before editing.');if(!old.approval)return current.saveDraft(draft);if(index.plans.length>=8)throw new Error('Owned plan retention bound (8) reached; explicit archival/retention integration required. No evidence deleted.');const id=newId('plan');const child=await get(id,old.draftRevision);await child.saveDraft(draft);executable();await writeIndex({...index,active:id,plans:[...index.plans,id]});return child.load();};
   return {
+   contextChat:options.contextChat,
    isBusy:()=>!!pendingOperations||!!uncertainty||[...services.values()].some(service=>service.isBusy?.()),
    load:()=>serial(combined),
    saveDraft(input){const draft=validateDraft(input,true);return serial(async()=>{await newDraft(draft);return combined();});},
+   saveContextDocument(input){
+    const draft=validateDraft(input.draft,true);
+    const output=text(input.markdown,MAX_FACTORY_CONTEXT_MARKDOWN_BYTES,1).trim();
+    const markdown=(/^\x60\x60\x60(?:markdown|md)?\s*\n([\s\S]*?)\n\x60\x60\x60$/i.exec(output)?.[1]??output).trim();
+    if(!markdown)throw new Error('The context document is empty.');
+    const sources=(draft.sources??[]).filter(source=>source.kind!=='markdown');
+    if(sources.length>=MAX_FACTORY_CONTEXT_SOURCES)throw new Error('Remove a source before attaching the Markdown document.');
+    return serial(async()=>{
+     executable();const view=await (await get()).load();
+     if(view.draftRevision!==input.draftRevision)throw new Error('The saved brief changed. Reopen it before attaching the Markdown document.');
+     if(['running','stopping'].includes(view.runState))throw new Error('Wait for the Factory run to finish before attaching context.');
+     const artifact=await writeArtifact(indexStore,{kind:'markdown',content:markdown});
+     await newDraft({...draft,sources:[...sources,{kind:'markdown',id:artifact.id,label:'Feature context.md'}]});
+     return combined();
+    });
+   },
    async planningProgress(){assertCurrent();return copy(planning.progress);},
    async chooseContextFolder(){
     assertCurrent();
@@ -191,7 +209,7 @@ async function createPlanService(options:FactoryServiceOptions,checkParent:()=>P
   generate:(input:FactoryGenerateInput)=>{const generation=validateGenerate(input);return serial(async()=>{
    idle();await check();if(s.approval)throw new Error('Save a new editable draft before generating a new plan.');
    const savedRevision=s.draftRevision;
-   if(generation.stage==='implementation-plan'&&(generation.draftRevision!==savedRevision||!s.draft.requirements.trim()||generation.keepTasks&&!s.draft.tasks.length))throw new Error('Save the current context and tasks before generating an implementation plan.');
+   if(generation.stage==='implementation-plan'&&(generation.draftRevision!==savedRevision||!hasFactoryBrief(s.draft)||generation.keepTasks&&!s.draft.tasks.length))throw new Error('Save the current context and tasks before generating an implementation plan.');
    if(!s.gitBaseline){s.gitBaseline=await captureGitState(store.scope.canonicalRoot);await session.save();}
    const before=await workingTreeFingerprint(store);await check();controller=new AbortController();const signal=controller.signal;const current=()=>alive()&&!signal.aborted&&s.draftRevision===savedRevision;
    try{
@@ -233,7 +251,7 @@ async function createPlanService(options:FactoryServiceOptions,checkParent:()=>P
    }catch(error){if(alive()){s.runState='blocked';s.message=(cleanupFailure()??gitFailure??(error instanceof Error?error.message:String(error))).slice(0,2048);await session.save();return view();}throw error;}
    finally{controller=null;}
   });},
-  approve:(input:FactoryApprovalInput)=>{const approval=validateApproval(input);return serial(async()=>{idle();await check();if(s.approval)throw new Error('Approved plan cannot be overwritten; new plan storage/index integration required.');if(approval.draftRevision!==s.draftRevision)throw new Error('Draft revision changed; approval rejected.');const draft=validateDraft(s.draft);if(!draft.tasks.length||!draft.title||!draft.requirements||draft.tasks.some(t=>!t.acceptanceCriteria.length))throw new Error('Approval requires title, requirements, tasks and acceptance criteria.');
+  approve:(input:FactoryApprovalInput)=>{const approval=validateApproval(input);return serial(async()=>{idle();await check();if(s.approval)throw new Error('Approved plan cannot be overwritten; new plan storage/index integration required.');if(approval.draftRevision!==s.draftRevision)throw new Error('Draft revision changed; approval rejected.');const draft=validateDraft(s.draft);if(!draft.tasks.length||!draft.title||!hasFactoryBrief(draft)||draft.tasks.some(t=>!t.acceptanceCriteria.length))throw new Error('Approval requires title, context, tasks and acceptance criteria.');
    try{if(!s.gitBaseline){s.gitBaseline=await captureGitState(store.scope.canonicalRoot);await session.save();}await gitCheck();
    // approveCommand registers only these exact user-approved commands, never provider output.
    for(const command of draft.commands){await approveCommand(command,{repositoryRoot:store.scope.canonicalRoot,policyId:'factory-approved-plan',approvalRevision:approval.draftRevision,environment:options.environment});await check();}

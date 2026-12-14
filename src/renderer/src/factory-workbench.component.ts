@@ -1,8 +1,9 @@
 import {NgTemplateOutlet} from '@angular/common';
 import {ChangeDetectionStrategy, Component, EventEmitter, Input, OnDestroy, Output, signal} from '@angular/core';
-import {MAX_FACTORY_CONTEXT_SOURCES,validFactoryContextLink,type FactoryApi,type FactoryDraftInput,type FactoryWorkspaceView,type FactoryReviewView,type FactoryArtifactView,type FactoryProjectKind,type FactoryTaskInput,type FactoryPlanningProgress,type FactoryPlanningStage,type FactoryContextSource} from '../../shared/factory-api';
+import {hasFactoryBrief,MAX_FACTORY_CONTEXT_SOURCES,validFactoryContextLink,type FactoryApi,type FactoryDraftInput,type FactoryWorkspaceView,type FactoryReviewView,type FactoryArtifactView,type FactoryProjectKind,type FactoryTaskInput,type FactoryPlanningProgress,type FactoryPlanningStage,type FactoryContextSource} from '../../shared/factory-api';
 import {factoryPlanningConsents,type FactoryProvider,type FactoryProviderConsent} from '../../shared/factory-provider';
 import {FactoryDocuments} from './factory-documents.component';
+import {ReviewChatComponent} from './review-chat.component';
 import type {FactoryChangedFile} from '../../shared/factory';
 import type {VerificationCommandDTO} from '../../shared/factory-verification';
 
@@ -15,7 +16,7 @@ const planningStages:Record<FactoryPlanningStage,string>={
  'validating':'Validating the plan',
  'saving':'Saving the plan'
 };
-@Component({selector:'rift-factory-workbench',standalone:true,imports:[FactoryDocuments,NgTemplateOutlet],changeDetection:ChangeDetectionStrategy.OnPush,templateUrl:'./factory-workbench.component.html',styles:[`
+@Component({selector:'rift-factory-workbench',standalone:true,imports:[FactoryDocuments,NgTemplateOutlet,ReviewChatComponent],changeDetection:ChangeDetectionStrategy.OnPush,templateUrl:'./factory-workbench.component.html',styles:[`
 :host{display:flex;flex-direction:column;height:100%;min-height:0;min-width:0;color:var(--fw-text,#e1e6ed);background:var(--fw-bg,#0b0d10);font:13px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;--fw-bg:#0b0d10;--fw-surface:#13171c;--fw-hover:#20262d;--fw-line:#303842;--fw-text:#e1e6ed;--fw-muted:#a0acb8;--fw-accent:#c8ff63;--fw-ink:#18210d;--fw-add:#a0e4b8;--fw-del:#f2aaa2}
 :host-context([data-theme=light]),:host-context(.light){color-scheme:light;--fw-bg:#fafbfc;--fw-surface:#fff;--fw-hover:#edf1f4;--fw-line:#cbd3dc;--fw-text:#25313e;--fw-muted:#586675;--fw-accent:#476a1c;--fw-ink:#fff;--fw-add:#236240;--fw-del:#9b342b}
 *{box-sizing:border-box}button,input,textarea,select{font:inherit;color:inherit}button{border:1px solid var(--fw-line);background:var(--fw-surface);border-radius:5px;min-height:32px;padding:4px 11px;cursor:pointer}button:hover:not(:disabled),button.selected{background:var(--fw-hover)}button:disabled{opacity:.55;cursor:not-allowed}button.primary{background:var(--fw-accent);color:var(--fw-ink);font-weight:600}button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible,summary:focus-visible{outline:2px solid var(--fw-accent);outline-offset:2px}header,nav,footer{display:flex;align-items:center;gap:10px;padding:12px 20px;flex-shrink:0;border-bottom:1px solid var(--fw-line)}header{background:var(--fw-surface)}header strong{letter-spacing:.06em}nav{padding:8px 20px;gap:6px}nav button{border-color:transparent}footer{border-top:1px solid var(--fw-line);border-bottom:0;min-height:60px;flex-wrap:wrap;background:var(--fw-surface)}.grow{flex:1;min-width:0}.muted,small{color:var(--fw-muted)}small{font-size:12px}.body{display:grid;grid-template-columns:minmax(0,1fr) 260px;min-height:0;flex:1;overflow:hidden}.scroll{min-height:0;overflow:auto;padding:24px;min-width:0}aside{border-left:1px solid var(--fw-line);background:var(--fw-surface);padding:18px;overflow:auto;min-width:0}h1{font-size:20px;font-weight:550;letter-spacing:-.4px;margin:0 0 5px}h2{font-size:15px;font-weight:600;margin:0 0 8px}h3{font-size:13px;margin:12px 0 6px}p{margin:0 0 16px}label{display:flex;flex-direction:column;gap:5px;margin:14px 0}input:not([type=checkbox]),textarea,select{width:100%;background:var(--fw-bg);border:1px solid var(--fw-line);border-radius:4px;padding:8px;min-width:0}textarea{resize:vertical;min-height:90px;line-height:1.6}.large{min-height:260px}input[type=checkbox]{accent-color:var(--fw-accent)}.check{flex-direction:row;align-items:flex-start;gap:9px}.check input{margin-top:4px}.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.row>*{min-width:0}.columns{display:grid;grid-template-columns:1fr 1fr;gap:12px}details{border:1px solid var(--fw-line);border-radius:5px;margin:10px 0;padding:10px 12px}summary{cursor:pointer;font-weight:550}.error{padding:10px 20px;background:var(--fw-hover);color:var(--fw-del);border-bottom:1px solid var(--fw-line);white-space:pre-wrap;max-height:110px;overflow:auto}.pill{display:inline-block;border:1px solid var(--fw-line);padding:2px 7px;border-radius:4px;font-size:11px}.artifact{display:block;text-align:left;width:100%;margin:8px 0;overflow-wrap:anywhere;white-space:normal}.artifact small{display:block}pre,code,.mono{font:12px/1.7 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}pre{white-space:pre-wrap;overflow-wrap:anywhere;padding:12px;background:var(--fw-bg);border:1px solid var(--fw-line);border-radius:4px;margin:10px 0;max-height:460px;overflow:auto}.patch{white-space:pre;overflow-wrap:normal}.patch span{display:block}.addition{color:var(--fw-add)}.deletion{color:var(--fw-del)}.hunk{color:var(--fw-muted)}.queue{display:grid;grid-template-columns:220px minmax(0,1fr);gap:20px}.queue-list{min-width:0}.review-head{overflow-wrap:anywhere}.tabs{display:flex;gap:6px;flex-wrap:wrap;margin:12px 0}.diagram{width:100%;max-height:420px;border:1px solid var(--fw-line);background:var(--fw-surface)}.diagram rect{fill:var(--fw-hover);stroke:var(--fw-line)}.diagram text{fill:var(--fw-text);font:13px sans-serif}.diagram line{stroke:var(--fw-muted);stroke-width:2}.status-row{display:grid;grid-template-columns:1fr auto;gap:8px;border-bottom:1px solid var(--fw-line);padding:12px 0}.feedback{min-height:64px} .path{overflow-wrap:anywhere}.source-label{font-size:11px;letter-spacing:.03em;text-transform:uppercase;color:var(--fw-muted)}
@@ -42,6 +43,8 @@ nav button.advanced-toggle{border-color:var(--fw-line)}
 .planning-note,.plan-title{margin:12px 0 0;color:var(--fw-muted)}
 .context-sources{margin:0 0 18px;padding:12px 0 14px;border-block:1px solid var(--fw-line)}
 .context-sources h2{margin-bottom:3px}
+.context-chat{flex:1}
+.context-chat-launch{margin-left:auto}
 .context-sources p{margin:0 0 9px}
 .context-sources .source-error{color:var(--fw-del);margin:7px 0 0}
 .source-actions,.source-list li{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
@@ -77,9 +80,15 @@ nav button.advanced-toggle{border-color:var(--fw-line)}
 export class FactoryWorkbench implements OnDestroy {
  @Output() readonly exit=new EventEmitter<'review'|'home'>();
  @Input() repositoryLabel='';
- @Input() branch='';
+ private branchValue='';
+ @Input() set branch(value:string){
+  if(this.branchValue!==value){this.branchValue=value;this.contextChatOpen.set(false);}
+ }
+ get branch():string{return this.branchValue;}
  @Input() projectKind:FactoryProjectKind='feature';
  private bridge:FactoryApi|null=null;
+ readonly contextChatOpen=signal(false);
+ get contextChat(){return this.bridge?.saveContextDocument?this.bridge.contextChat:undefined;}
  private context=0; private request=0; private reviewRequest=0;private artifactRequest=0;private timer:ReturnType<typeof setTimeout>|null=null;private destroyed=false;private rootValue='';
  @Input() set api(value:FactoryApi){if(this.bridge===value)return;this.bridge=value;this.reset();}
  @Input() set root(value:string){if(value===this.rootValue)return;this.rootValue=value;if(this.bridge)this.reset();}
@@ -99,7 +108,7 @@ export class FactoryWorkbench implements OnDestroy {
  readonly planningError=signal('');
  readonly planningStep=signal('');
  private planningTimer:ReturnType<typeof setTimeout>|null=null;
- private reset():void{this.context++;this.request++;this.reviewRequest++;this.artifactRequest++;this.cancelPoll();this.resetPlanning();this.state.set(null);this.draft.set(emptyDraft());this.dirty.set(false);this.error.set('');this.pending.set('');this.step.set('requirements');this.advanced.set(false);this.newTaskTitle.set('');this.contextLink.set('');this.contextLinkError.set('');this.clearConsent();this.clearEvidence();this.argumentTexts.set({});this.invalidArguments.set([]);void this.refresh();}
+ private reset():void{this.context++;this.request++;this.reviewRequest++;this.artifactRequest++;this.cancelPoll();this.resetPlanning();this.contextChatOpen.set(false);this.state.set(null);this.draft.set(emptyDraft());this.dirty.set(false);this.error.set('');this.pending.set('');this.step.set('requirements');this.advanced.set(false);this.newTaskTitle.set('');this.contextLink.set('');this.contextLinkError.set('');this.clearConsent();this.clearEvidence();this.argumentTexts.set({});this.invalidArguments.set([]);void this.refresh();}
  private cancelPoll():void{if(this.timer)clearTimeout(this.timer);this.timer=null;}
  ngOnDestroy():void{this.destroyed=true;this.context++;this.cancelPoll();this.resetPlanning();}
  private valid(context:number):boolean{return !this.destroyed&&context===this.context;}
@@ -193,6 +202,27 @@ export class FactoryWorkbench implements OnDestroy {
   this.contextLinkError.set('');
  }
  canChooseFolder():boolean{return !!this.bridge?.chooseContextFolder;}
+ canDraftContext():boolean{
+  return !!this.contextChat&&!this.pending()&&!this.running()&&
+   (this.draft().sources??[]).filter(source=>source.kind!=='markdown').length<MAX_FACTORY_CONTEXT_SOURCES;
+ }
+ openContextChat():void{
+  if(this.canDraftContext()){this.error.set('');this.contextChatOpen.set(true);}
+ }
+ closeContextChat():void{
+  if(this.pending())return;
+  this.contextChatOpen.set(false);this.error.set('');
+ }
+ attachContextDocument(markdown:string):void{
+  if(!this.canDraftContext()||!this.contextChatOpen()||!this.state())return;
+  const draft=copy(this.draft()),draftRevision=this.state()!.draftRevision;
+  void this.action('Saving feature context',async(api,current)=>{
+   if(!api.saveContextDocument)throw new Error('Context documents are unavailable.');
+   const saved=await api.saveContextDocument({draft,draftRevision,markdown});
+   if(current())this.contextChatOpen.set(false);
+   return saved;
+  },true);
+ }
  addContextFolder():void{
   if(!this.canEditSources()||!this.canChooseFolder())return;
   void this.action('Choosing a folder',async(api,current)=>{
@@ -267,7 +297,7 @@ export class FactoryWorkbench implements OnDestroy {
  }
  canGeneratePlan():boolean{
   return !!this.state()&&!this.pending()&&!this.running()&&!this.invalidArguments().length
-   &&this.provider()!=='opencode'&&this.providerReady()&&!!this.draft().requirements.trim();
+   &&this.provider()!=='opencode'&&this.providerReady()&&hasFactoryBrief(this.draft());
  }
  needsPlanDetails(task:FactoryTaskInput):boolean{
   return !task.title.trim()||!task.description.trim()||!task.acceptanceCriteria.length||!task.pathScope.length||!task.testCommandIds.length;
@@ -292,7 +322,7 @@ export class FactoryWorkbench implements OnDestroy {
  guidedApprovalReady():boolean{
   const draft=this.draft();
   return !!this.state()&&!this.pending()&&!this.running()&&!this.invalidArguments().length&&this.contextConsent()
-   &&!!draft.title.trim()&&!!draft.requirements.trim()&&!!draft.tasks.length&&!draft.tasks.some(task=>this.needsPlanDetails(task));
+   &&!!draft.title.trim()&&hasFactoryBrief(draft)&&!!draft.tasks.length&&!draft.tasks.some(task=>this.needsPlanDetails(task));
  }
  approveGuided():void{
   if(!this.guidedApprovalReady())return;

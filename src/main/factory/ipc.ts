@@ -1,4 +1,5 @@
-import type {FactoryApi,FactoryDraftInput,FactoryApprovalInput,FactoryGenerateInput,FactoryReviewInput} from '../../shared/factory-api';
+import {MAX_FACTORY_CONTEXT_MARKDOWN_BYTES,type FactoryApi,type FactoryDraftInput,type FactoryApprovalInput,type FactoryGenerateInput,type FactoryReviewInput,type FactoryContextDocumentInput} from '../../shared/factory-api';
+import type {ReviewChatSend} from '../../shared/review-chat';
 import {validateVerificationCommand} from '../../shared/factory-verification';
 import {validateContextSources} from './draft';
 
@@ -52,6 +53,18 @@ export function registerFactoryIpc(ipc:Registrar,getApi:()=>Promise<FactoryApi>,
   generate:{arity:1,parse:generate,call:(api,value)=>api.generate(value as FactoryGenerateInput)},
   'planning-progress':{arity:0,call:async api=>api.planningProgress?.()??null},
   'choose-context-folder':{arity:0,call:async api=>api.chooseContextFolder?.()??null},
+  'save-context-document':{arity:1,parse:value=>{
+   const input=record(value,['draft','draftRevision','markdown'],'context document');
+   if(!Number.isSafeInteger(input.draftRevision)||Number(input.draftRevision)<0)throw Error('Invalid draft revision.');
+   text(input.markdown,MAX_FACTORY_CONTEXT_MARKDOWN_BYTES,'Markdown');
+   return {...input,draft:draft(input.draft)};
+  },call:async(api,value)=>{if(!api.saveContextDocument)throw Error('Context documents are unavailable.');return api.saveContextDocument(value as FactoryContextDocumentInput);}},
+  'context-chat-send':{arity:1,parse:value=>{
+   const input=record(value,['provider','text'],'context chat message');provider(input.provider);text(input.text,65536,'context chat message');return input;
+  },call:async(api,value)=>{if(!api.contextChat)throw Error('Context chat is unavailable.');await api.contextChat.send(value as ReviewChatSend);}},
+  'context-chat-read':{arity:1,parse:value=>{if(!Number.isSafeInteger(value))throw Error('Invalid context chat revision.');return value;},call:async(api,value)=>api.contextChat?.read(value as number)??null},
+  'context-chat-stop':{arity:0,call:async api=>api.contextChat?.stop()},
+  'context-chat-reset':{arity:0,call:async api=>api.contextChat?.reset()},
   approve:{arity:1,parse:approval,call:(api,value)=>api.approve(value as FactoryApprovalInput)},
   start:{arity:0,call:api=>api.start()},
   stop:{arity:0,call:api=>api.stop()},

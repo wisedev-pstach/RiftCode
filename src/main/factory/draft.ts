@@ -22,8 +22,8 @@ export function validateContextSources(value:unknown):FactoryContextSource[]{
    return {kind:'link',url};
   }
   const folder=exact(item,['kind','id','label']);
-  if(folder.kind!=='folder')throw new Error('Unknown planning source.');
-  return {kind:'folder',id:id(folder.id),label:text(folder.label,1024,1)};
+  if(folder.kind!=='folder'&&folder.kind!=='markdown')throw new Error('Unknown planning source.');
+  return {kind:folder.kind,id:id(folder.id),label:text(folder.label,1024,1)};
  });
  unique(sources.map(source=>source.kind==='link'?source.url:source.id));
  return sources;

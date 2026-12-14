@@ -1,8 +1,10 @@
 import {realpath} from 'node:fs/promises';
-import type {FactoryContextSource} from '../../shared/factory-api';
+import {MAX_FACTORY_CONTEXT_MARKDOWN_BYTES,type FactoryContextSource} from '../../shared/factory-api';
 import {GrantStore} from '../context/grants';
 import {documentExtension, readText, walk} from '../context/io';
 import {manualGenerationSources} from '../context-generation/manual-evidence';
+import {readArtifact} from './artifacts';
+import type {FactoryStore} from './store';
 
 type Folder = Extract<FactoryContextSource,{kind:'folder'}>;
 const MAX_SOURCE_BYTES = 64 * 1024;
@@ -21,12 +23,23 @@ export async function registerPlanningFolder(store:GrantStore,selected:string,ch
   return {kind:'folder',id,label};
 }
 
-export async function readPlanningContext(sources:readonly FactoryContextSource[],store:GrantStore|null,check:()=>void){
+export async function readPlanningContext(sources:readonly FactoryContextSource[],store:GrantStore|null,artifactStore:FactoryStore,check:()=>void){
   const folders=sources.filter(source=>source.kind==='folder');
   const roots=await store?.roots(check,new Set(folders.map(folder=>folder.id)))??[];
   const links=manualGenerationSources({details:'',resources:[],links:sources.filter(source=>source.kind==='link').map(source=>source.url)});
   const budget={candidates:0,bytes:0};
   let remainingBytes=MAX_SOURCE_BYTES;
+  const markdown:{file:string;text:string}[]=[];
+  for(const source of sources){
+    if(source.kind!=='markdown')continue;
+    check();
+    const {record,content}=await readArtifact(artifactStore,source.id,MAX_FACTORY_CONTEXT_MARKDOWN_BYTES);
+    if(record.kind!=='markdown')throw new Error('The saved context is not a Markdown document.');
+    const entry={file:source.label,text:content.toString('utf8')};
+    remainingBytes-=Buffer.byteLength(JSON.stringify(entry));
+    if(remainingBytes<=0)throw new Error('Saved Markdown exceeds the planning context limit.');
+    markdown.push(entry);
+  }
   const documents=[];
   for(const folder of folders){
     check();
@@ -52,5 +65,5 @@ export async function readPlanningContext(sources:readonly FactoryContextSource[
     if(!entries.length)throw new Error(`No Markdown or text could be included from “${root.label}”. Choose a folder with readable .md or .txt files, or remove it from the brief.`);
     documents.push({folder:root.label,partial,entries});
   }
-  return {links,documents};
+  return {links,documents,...(markdown.length?{markdown}:{})};
 }

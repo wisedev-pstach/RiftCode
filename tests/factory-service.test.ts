@@ -34,7 +34,7 @@ test('guided feature plan proposes checks, preserves edited tasks, and executes 
   const argv=process.argv.slice(2);
   let result;
   if(c.taskSpec.stage==='implementation-plan'){
-   if(argv[argv.indexOf('--permission-mode')+1]!=='plan'||!c.taskSpec.goal.includes('existing repository')||!c.taskSpec.installedVerificationTools.includes('node'))process.exit(3);
+   if(argv[argv.indexOf('--permission-mode')+1]!=='plan'||!c.taskSpec.goal.includes('existing repository')||!c.taskSpec.installedVerificationTools.includes('node')||!c.taskSpec.providedSources?.markdown?.[0]?.text.includes('Add an export action'))process.exit(3);
    if(c.taskSpec.instruction==='Wrong repository' || c.taskSpec.instruction==='Empty plan'){
     const reason='Open the backend repository that contains the report service.';
     result=c.taskSpec.instruction==='Wrong repository'?{blockedReason:reason}:{title:'Export',architecture:reason,diagram:'',tasks:[],commands:[]};
@@ -56,7 +56,14 @@ test('guided feature plan proposes checks, preserves edited tasks, and executes 
  f.options.environment={PATH:dirname(process.execPath)};
  const service=await createFactoryService(f.options);
  try{
-  const brief=await service.saveDraft({title:'',requirements:'Add an export action to the existing report.',architecture:'',diagram:'',tasks:[],commands:[]});
+  const initial=await service.load();
+  const brief=await service.saveContextDocument!({draft:initial.draft,draftRevision:initial.draftRevision,markdown:'# Export\nAdd an export action to the existing report.'});
+  assert.equal(brief.draft.requirements,'');
+  const [source]=brief.draft.sources!;
+  assert.equal(source.kind,'markdown');
+  assert.ok('id' in source);
+  assert.match(await readFile(join(f.options.userData,'factory-v1',brief.workspaceId,source.id+'.md'),'utf8'),/^# Export/);
+  await assert.rejects(service.saveContextDocument!({draft:brief.draft,draftRevision:initial.draftRevision,markdown:'# Stale'}),/brief changed/);
   const request={stage:'implementation-plan' as const,kind:'feature' as const,instruction:'Plan the feature.',provider:'claude' as const,consents:[...consent]};
   for(const instruction of ['Wrong repository','Empty plan']){
    const blocked=await service.generate({...request,instruction,keepTasks:false,draftRevision:brief.draftRevision});
