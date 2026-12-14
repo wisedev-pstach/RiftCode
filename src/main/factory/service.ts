@@ -251,6 +251,7 @@ async function createPlanService(options:FactoryServiceOptions,checkParent:()=>P
        verifier=new VerificationRunner(process=>{
         if(process.cleanup!=='failed'&&process.reason!=='cleanup-failed')return;
         verifierCleanupFailure=`Process cleanup for verification check “${commandId}” could not be confirmed. Manual recovery is required.`;
+        progress.status='blocked';progress.message=verifierCleanupFailure;failDependents(task.id);
         const exit=process.exitCode===null?'':` (exit code ${process.exitCode})`;
         taskLog.settle(entry,'failed',`Process cleanup could not be confirmed${exit}.`);
         observeUncertainty(verifierCleanupFailure);
