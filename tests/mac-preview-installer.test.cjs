@@ -9,7 +9,7 @@ const asar=require('@electron/asar');
 const plist=require('plist');
 const helper=path.resolve(__dirname,'../scripts/preview-deploy-mac.cjs');
 const scratch=process.env.TMPDIR || os.tmpdir();
-async function fixture(t,version='0.8.0') {
+async function fixture(t,version='0.10.0') {
   const root=fs.mkdtempSync(path.join(scratch,'rift-preview-test-'));
   t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
   const home=path.join(root,'Home with spaces; literal'); fs.mkdirSync(home);
@@ -50,8 +50,11 @@ function runtime(extra={}) {
 test('fresh preview installs real ASAR bundle and preserves relative framework links after source cleanup',async t=>{
   const f=await fixture(t);
   assert.ok(fs.existsSync(helper),'standalone deployment helper must exist');
-  const result=require(helper).deploy(f.source,f.home,runtime());
+  const messages=[];
+  const result=require(helper).deploy(f.source,f.home,runtime({log:m=>messages.push(m)}));
   assert.equal(result.destination,f.destination);
+  assert.equal(require(helper).inspect(f.destination,{asar,plist}).version,'0.10.0');
+  assert.ok(messages.some(m=>m.includes('Installed Rift 0.10.0 preview:')));
   fs.rmSync(f.source,{recursive:true});
   const framework=path.join(f.destination,'Contents/Frameworks/Example.framework');
   assert.equal(fs.readlinkSync(path.join(framework,'Versions/Current')),'A');
@@ -64,7 +67,7 @@ function checked(file,args,options={}) {
   const r=spawnSync(file,args,{encoding:'utf8',...options});
   assert.equal(r.status,0,r.stderr); return r.stdout.trim();
 }
-async function bootstrapFixture(t,version='0.8.0') {
+async function bootstrapFixture(t,version='0.10.0') {
   const f=await fixture(t,version);
   const bin=path.join(f.root,'bin'); fs.mkdirSync(bin);
   const repo=path.join(f.root,'repo'); fs.mkdirSync(repo);
@@ -90,10 +93,24 @@ async function bootstrapFixture(t,version='0.8.0') {
 }
 // Adapters are restricted to imports in this test process or fixture PATH commands.
 const script=path.resolve(__dirname,'../scripts/install-preview-mac.sh');
+test('source bootstrap and real ASAR preview guards accept reviewed 0.8–0.10 builds and 1.0.0',async t=>{
+  const code=fs.readFileSync(script,'utf8').split('\n').find(line=>line.includes('const p=require')).match(/node -e '(.+)'$/)[1];
+  for(const version of ['0.8.5','0.9.1','0.10.0','0.10.1-preview.1','0.7.9','0.11.0','1.0.0','1.0.1','0.100.0','0.10.0/invalid']) {
+    const accepted=['0.8.5','0.9.1','0.10.0','0.10.1-preview.1','1.0.0'].includes(version);
+    const f=await fixture(t,version);
+    fs.writeFileSync(path.join(f.source,'package.json'),JSON.stringify({name:'rift',version,build:{beforePack:'build/before-pack.cjs'}}));
+    const result=spawnSync(process.execPath,['-e',code],{cwd:f.source,encoding:'utf8'});
+    assert.equal(result.status===0,accepted,`source ${version}: ${result.stderr}`);
+    if(accepted) assert.equal(require(helper).inspect(f.app,{asar,plist},true).version,version);
+    else assert.throws(()=>require(helper).inspect(f.app,{asar,plist},true),/preview bundle/);
+  }
+});
 test('bootstrap checks out exact requested commit, builds safely, installs and cleans owned checkout',async t=>{
   const f=await bootstrapFixture(t);
   const r=spawnSync('/bin/bash',[script,'--ref',f.sha],{encoding:'utf8',env:f.env});
   assert.equal(r.status,0,r.stderr);
+  assert.match(r.stdout,/Building Rift 0\.10\.0 preview/);
+  assert.match(r.stdout,/Installed Rift 0\.10\.0 preview:/);
   assert.ok(fs.existsSync(f.destination));
   assert.deepEqual(fs.readdirSync(f.tmp),[],'owned checkout must be removed');
   const calls=fs.readFileSync(f.trace,'utf8').trim().split('\n').map(JSON.parse);
@@ -104,14 +121,14 @@ test('bootstrap checks out exact requested commit, builds safely, installs and c
   assert.ok(!calls.some(a=>a.includes('main')));
 });
 
-test('0.9.1 first-launch candidate deploy and pinned bootstrap report the exact version',async t=>{
-  const f=await fixture(t,'0.9.1');const messages=[];
+test('1.0.0 first-launch candidate deploy and pinned bootstrap report the exact version',async t=>{
+  const f=await fixture(t,'1.0.0');const messages=[];
   require(helper).deploy(f.source,f.home,runtime({log:line=>messages.push(line)}));
   assert.ok(fs.existsSync(f.destination));
-  assert.ok(messages.some(line=>line.includes('Installed Rift 0.9.1 preview:')));
-  const b=await bootstrapFixture(t,'0.9.1');
+  assert.ok(messages.some(line=>line.includes('Installed Rift 1.0.0 preview:')));
+  const b=await bootstrapFixture(t,'1.0.0');
   const result=spawnSync('/bin/bash',[script,'--ref',b.sha],{encoding:'utf8',env:b.env});
-  assert.equal(result.status,0,result.stderr);assert.match(result.stdout,/Installed Rift 0\.9\.1 preview:/);
+  assert.equal(result.status,0,result.stderr);assert.match(result.stdout,/Installed Rift 1\.0\.0 preview:/);
 });
 
 test('0.9 factory preview installs and reports the actual bundle version',async t=>{
@@ -181,7 +198,7 @@ for(const failure of ['native identity','archive identity','executable symlink',
     if(failure==='running') adapters={running:()=>true};
     if(failure==='existing lock') fs.mkdirSync(path.join(f.home,'Applications/.Rift-preview.lock'));
     if(failure==='fresh wrong version') {fs.rmSync(f.app,{recursive:true});await bundle(f.app,f.root,'0.7.0');}
-    if(failure==='ambiguous build') await bundle(path.join(f.source,'release/mac/Rift.app'),f.root,'0.8.0');
+    if(failure==='ambiguous build') await bundle(path.join(f.source,'release/mac/Rift.app'),f.root,'0.10.0');
     assert.throws(()=>require(helper).deploy(f.source,f.home,runtime(adapters)));
     assert.equal(fs.readFileSync(path.join(saved,'do-not-change'),'utf8'),'original');
     assert.equal(fs.readdirSync(path.join(f.home,'Applications')).filter(n=>n.startsWith('.Rift.previous-')).length,0);

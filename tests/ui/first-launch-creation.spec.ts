@@ -1,11 +1,10 @@
 import {test,expect,type Page} from '@playwright/test';
 import {installEntryFixture} from '../fixtures/factory-entry';
-import {mkdtemp,readdir} from 'node:fs/promises';
+import {mkdtemp,readdir,realpath} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createLocalRepository} from '../../src/main/create-repository';
 import {loadRepository} from '../../src/main/git';
-const gallery='/opt/data/output/riftcode/first-launch-creation';
 async function welcome(page:Page,theme='dark'){
  await installEntryFixture(page);
  await page.addInitScript(theme=>{
@@ -122,15 +121,15 @@ test('old native bridges retain Open-only welcome',async({page})=>{
 async function screenshotLabel(page:Page){
  await page.evaluate(()=>{const el=document.createElement('div');el.textContent='Synthetic bridge · actual App · no native picker/provider';el.style.cssText='position:fixed;bottom:10px;right:12px;font:10px sans-serif;background:#252d38;color:white;padding:6px;z-index:9999';document.body.append(el);});
 }
-for(const width of [940,1440])for(const theme of ['dark','light'])test(`first launch screenshots ${theme} ${width}`,async({page})=>{
+for(const width of [940,1440])for(const theme of ['dark','light'])test(`first launch screenshots ${theme} ${width}`,async({page},testInfo)=>{
  await page.setViewportSize({width,height:900});await welcome(page,theme);
  await expect(page.getByRole('button',{name:'Create repository',exact:true})).toBeVisible();await screenshotLabel(page);
- await page.screenshot({path:`${gallery}/synthetic-${theme}-${width}-welcome.png`});
+ await page.screenshot({path:testInfo.outputPath(`synthetic-${theme}-${width}-welcome.png`)});
  await createForm(page,'New project');
  const action=page.getByRole('button',{name:'Choose parent and create',exact:true});
  expect(await action.evaluate(el=>{const b=el.getBoundingClientRect();return b.top>=0&&b.bottom<=innerHeight&&document.elementFromPoint(b.x+b.width/2,b.y+b.height/2)===el;})).toBe(true);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
- await page.screenshot({path:`${gallery}/synthetic-${theme}-${width}-form.png`});
+ await page.screenshot({path:testInfo.outputPath(`synthetic-${theme}-${width}-form.png`)});
  await page.evaluate(()=>{const w=window as any;w.originalCreate=w.rift.createRepository;w.rift.createRepository=()=>{w.pendingCreateCalls=(w.pendingCreateCalls??0)+1;return new Promise((_resolve,reject)=>w.finishCreateError=()=>reject(Error('A folder with this name already exists. Choose another name or parent folder.')));};});
  await action.click();
  await expect(page.getByRole('button',{name:'Creating…',exact:true})).toBeDisabled();
@@ -138,16 +137,16 @@ for(const width of [940,1440])for(const theme of ['dark','light'])test(`first la
  await expect(page.getByRole('textbox',{name:'Project name',exact:true})).toBeDisabled();
  await page.locator('form').evaluate(el=>el.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true})));
  expect(await page.evaluate(()=>(window as any).pendingCreateCalls)).toBe(1);
- await page.screenshot({path:`${gallery}/synthetic-${theme}-${width}-picker-pending.png`});
+ await page.screenshot({path:testInfo.outputPath(`synthetic-${theme}-${width}-picker-pending.png`)});
  await page.evaluate(()=>(window as any).finishCreateError());
  await expect(page.getByRole('alert')).toContainText('already exists');
- await page.screenshot({path:`${gallery}/synthetic-${theme}-${width}-collision.png`});
+ await page.screenshot({path:testInfo.outputPath(`synthetic-${theme}-${width}-collision.png`)});
  await page.evaluate(()=>{const w=window as any;w.rift.createRepository=w.originalCreate;});
  await action.click();await expect(page.locator('rift-factory-workbench')).toBeVisible();
- await page.screenshot({path:`${gallery}/synthetic-${theme}-${width}-creation.png`});
+ await page.screenshot({path:testInfo.outputPath(`synthetic-${theme}-${width}-creation.png`)});
 });
 test('actual App create action opens a real scratch unborn Git checkout directly in Creation',async({page})=>{
- const parent=await mkdtemp(join(tmpdir(),'rift-create-browser-'));let picks=0;
+ const parent=await realpath(await mkdtemp(join(tmpdir(),'rift-create-browser-')));let picks=0;
  await page.exposeFunction('nativeCreateFixture',(name:string)=>createLocalRepository(name,{chooseParent:async()=>{picks++;return parent;},assertCurrent:()=>{},openRepository:loadRepository}));
  await installEntryFixture(page);
  await page.addInitScript(()=>{const w=window as any;w.rift.openRepository=async()=>{throw Error('not a git repository');};w.rift.createRepository=async(name:string)=>{const repository=await w.nativeCreateFixture(name);w.fixtureRepository=repository;return repository;};});

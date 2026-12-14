@@ -1,0 +1,27 @@
+@if(!apiValue()){ @if(view==='sources'){<p class="muted">Remote retrieval is unavailable in this bridge. Manual text, links and local files remain optional and usable.</p>} } @else {
+@if(loading()){<p role="status">Loading saved fetched sources before requests can be sent…</p>}
+@if(error()){<p class="error" role="status">{{error()}}</p>}
+@if((!ready() || !scope()) && !loading()){<div class="actions"><button (click)="load()">Reload saved sources</button><button (click)="localOnly()">Continue explicitly local-only</button></div>}
+@if(view==='sources'){
+<h3>Fetch remote context</h3><p class="muted">Optional Confluence pages or Azure DevOps work items/wiki. Not pull requests. Fetch reads via the selected connection, never via an Agent/Review session. Private content is sent to a provider only after inclusion and an explicit request.</p>
+<label>Source link<input aria-label="Source link" [value]="url()" (input)="setUrl($any($event.target).value)" placeholder="Paste a supported page, work-item or wiki link"></label>
+<label>Connection<select aria-label="Source connection" [value]="connectionId()" (change)="selectConnection($any($event.target).value)"><option value="">Choose connection</option>@for(c of connections();track c.id){<option [value]="c.id" [selected]="c.id===connectionId()">{{c.label}} · {{c.status}}</option>}</select></label>
+<div class="actions"><button [disabled]="!ready() || !scope() || !!busy()['fetch']" (click)="fetch()">Fetch source</button>@if(busy()['fetch']){<button (click)="cancelFetch()">Cancel fetch</button>}<button [attr.aria-expanded]="setup()" (click)="setup.set(!setup())">Connection setup</button></div>
+@if(setup()){
+<p class="muted">Import selects connection metadata only; it does not start a server or reuse undocumented provider OAuth caches. Connect can start trusted configured MCP code or contact the endpoint. Authorize explicitly opens the supported native authorization flow. Provider settings and sessions are not changed. No credentials belong in this form.</p>
+<label>Import provider connection<select aria-label="Import provider connection" #provider><option value="claude">Claude Code</option><option value="codex">Codex</option><option value="opencode">OpenCode</option></select></label><button [disabled]="!ready() || !scope() || !!busy()['setup']" (click)="import($any(provider.value))">Import connections</button>
+<details><summary>Add HTTPS MCP endpoint</summary><label>Connection label<input aria-label="Connection label" [value]="label()" (input)="label.set($any($event.target).value)"></label><label>HTTPS MCP endpoint<input aria-label="HTTPS MCP endpoint" [value]="endpoint()" (input)="endpoint.set($any($event.target).value)"></label>@if(endpointError()){<p role="status">{{endpointError()}}</p>}<button [disabled]="!ready() || !scope() || !!busy()['setup']" (click)="addHttp()">Add HTTPS connection</button><p class="muted">HTTPS OAuth requires server-supported native authorization; not every endpoint supports registration. Do not paste tokens or credential-bearing URLs.</p></details>
+<button [disabled]="!ready() || !scope() || !!busy()['setup']" (click)="addAzure()">Add Azure CLI fallback</button><p class="muted">Azure CLI uses your existing OS login. If needed, run az login yourself in your own terminal; this panel never runs login automatically.</p>
+@for(c of connections();track c.id){<section class="remote-card" [attr.aria-label]="'Connection '+c.label"><strong>{{c.label}}</strong><p class="provenance">{{c.originProvider || 'Rift'}} · {{c.transport}} · {{c.status}} · {{c.endpointOrigin}}</p><p>{{c.detail}}</p><div class="actions"><button [disabled]="!!busy()['connection:'+c.id]" (click)="connect(c)">Connect {{c.label}}</button><button [disabled]="!!busy()['connection:'+c.id]" (click)="connect(c,true)">Authorize {{c.label}}</button></div></section>}
+}
+}
+@if(sources().length){
+@if(view==='file'){<p class="muted">Available fetched source context — workspace-level sources; relevance to this file has not been inferred.</p>}
+@for(source of sources();track source.id){<section class="remote-card" [attr.aria-label]="'Fetched source '+source.title"><strong>{{source.title}}</strong><p class="provenance">{{source.url}}<br>{{connectionLabel(source.connectionId)}}<br>Version {{source.version || 'not supplied'}} · Fetched {{timestamp(source.fetchedAt)}}@if(source.partial){ · Partial source}</p>
+@if(sourceErrors()[source.id] || source.lastError){<p class="error" role="status">Stale saved content · {{sourceErrors()[source.id] || source.lastError}}. Last successful fetch remains {{timestamp(source.fetchedAt)}}.</p>}
+<pre class="remote-body">{{source.body}}</pre>
+<label class="consent"><input type="checkbox" [checked]="source.included" [disabled]="!!busy()['include:'+source.id] || !!busy()['remove:'+source.id]" (change)="changeInclusion(source,$event)">Include in future agent/review requests (all providers)</label>
+@if(view==='sources'){<div class="actions"><button [disabled]="!!busy()['source:'+source.id] || !!busy()['remove:'+source.id]" (click)="fetch(source)">Refresh source</button>@if(busy()['source:'+source.id]){<button (click)="cancelFetch(source)">Cancel refresh</button>}<button [disabled]="!!busy()['remove:'+source.id]" (click)="remove(source)">Remove cached source</button></div><small>Remove deletes only Rift's cached content, not manual references or the remote page.</small>}
+</section>}
+}
+}

@@ -1,0 +1,42 @@
+{
+  "release": "v2.5.0",
+  "commit": "e6b216fd824d02493c7696e0dd012ddead3e6135",
+  "scope": "Exact public source bytes; AST-extracted policy semantics only, not full OpenCode or real credentials/models.",
+  "files": {
+    "managed-policy.ts.txt": {
+      "path": "packages/core/src/managed-policy.ts",
+      "url": "https://raw.githubusercontent.com/anomalyco/opencode/e6b216fd824d02493c7696e0dd012ddead3e6135/packages/core/src/managed-policy.ts",
+      "sha256": "449d3965a199be80671a6d91f9f4ee55955dc24078f13a715e2c9f2b084173e7"
+    },
+    "provider-policy.ts.txt": {
+      "path": "packages/core/src/config/plugin/policy.ts",
+      "url": "https://raw.githubusercontent.com/anomalyco/opencode/e6b216fd824d02493c7696e0dd012ddead3e6135/packages/core/src/config/plugin/policy.ts",
+      "sha256": "82f841fa2369450b69758b148cbbd827a29bb6f5748cc6527021b29e2b27fd27"
+    },
+    "wildcard.ts.txt": {
+      "path": "packages/core/src/util/wildcard.ts",
+      "url": "https://raw.githubusercontent.com/anomalyco/opencode/e6b216fd824d02493c7696e0dd012ddead3e6135/packages/core/src/util/wildcard.ts",
+      "sha256": "6360c790f52d025a061ebf0cdca5c4bc380b1b1f07cbab768998e36ca5171ad7"
+    },
+    "permission-policy.ts.txt": {
+      "path": "packages/core/src/permission/policy.ts",
+      "url": "https://raw.githubusercontent.com/anomalyco/opencode/e6b216fd824d02493c7696e0dd012ddead3e6135/packages/core/src/permission/policy.ts",
+      "sha256": "570f5ec13742432d42b22bf5b1cb81b5245f2b54bc926e4f13e68c711a775b29"
+    },
+    "policy-schema.ts.txt": {
+      "path": "packages/schema/src/config/policy.ts",
+      "url": "https://raw.githubusercontent.com/anomalyco/opencode/e6b216fd824d02493c7696e0dd012ddead3e6135/packages/schema/src/config/policy.ts",
+      "sha256": "93ddfef79a67dfb582e186e8adb9c79e827aca937a4cb12b30fe34970c6e06f2"
+    },
+    "permission-schema.ts.txt": {
+      "path": "packages/schema/src/permission.ts",
+      "url": "https://raw.githubusercontent.com/anomalyco/opencode/e6b216fd824d02493c7696e0dd012ddead3e6135/packages/schema/src/permission.ts",
+      "sha256": "45b63a6d9f7619d9285663111f26a9a939d64683cac3272881e6dd196409bc1d"
+    },
+    "noninteractive.ts.txt": {
+      "path": "packages/cli/src/run/noninteractive.ts",
+      "url": "https://raw.githubusercontent.com/anomalyco/opencode/e6b216fd824d02493c7696e0dd012ddead3e6135/packages/cli/src/run/noninteractive.ts",
+      "sha256": "9b22a8f9f8a3435dbc97ff06209274ce54e6b4b4d32b847a4482cc8139f181a5"
+    }
+  }
+}

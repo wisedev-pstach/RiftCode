@@ -252,6 +252,22 @@ Start-Process -FilePath $executable -ArgumentList "--repository=`"$repositoryPat
         [Environment]::SetEnvironmentVariable("Path", $newPath, "User")
     }
 
+    $startMenu = [Environment]::GetFolderPath("Programs")
+    try {
+        New-Item -ItemType Directory -Path $startMenu -Force | Out-Null
+        $shell = New-Object -ComObject WScript.Shell
+        $shortcut = $shell.CreateShortcut((Join-Path $startMenu "Rift.lnk"))
+        $shortcut.TargetPath = Join-Path $destination "Rift.exe"
+        $shortcut.WorkingDirectory = $destination
+        $shortcut.IconLocation = "$(Join-Path $destination "Rift.exe"),0"
+        $shortcut.Description = "Rift code review workspace"
+        $shortcut.Save()
+        Write-Host "Rift was added to the Start menu."
+    }
+    catch {
+        Write-Warning "The Start menu shortcut could not be created: $($_.Exception.Message)"
+    }
+
     Write-Host "Rift was installed at $destination"
     Write-Host "Existing Rift data was retained."
     Write-Host "Open a new terminal, then run: rift <repository-path>"

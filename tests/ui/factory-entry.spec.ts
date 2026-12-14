@@ -1,7 +1,7 @@
 import {test,expect} from '@playwright/test';
 import {installEntryFixture} from '../fixtures/factory-entry';
 import {reviewFixture} from '../fixtures/review-workspace';
-const evidence='/opt/data/output/riftcode/software-factory/entry';
+import {reviewChatShim} from '../fixtures/review-chat-shim';
 test('arrival chooses Creation or Review without loading factory before explicit entry',async({page})=>{
  await installEntryFixture(page);await page.goto('/');
  await expect(page.getByRole('heading',{name:'Choose your workflow'})).toBeVisible();
@@ -14,10 +14,11 @@ test('arrival chooses Creation or Review without loading factory before explicit
  await expect.poll(()=>page.evaluate(()=>(window as any).factoryCalls.length)).toBeGreaterThan(0);
 });
 
-test('factory exit retains exact Agent and Review xterm nodes, drafts and real scratch PTYs',async({page})=>{
+test('factory exit retains the Agent PTY, Review chat, and both workspaces’ drafts',async({page})=>{
  const fixture=await reviewFixture();
  try {
   await installEntryFixture(page);
+  await reviewChatShim(page);
   await page.exposeFunction('entryStart',(...args:any[])=>fixture.start(args[0],args[1],args[2],args[3],args[4],args[5]));
   await page.exposeFunction('entryRead',(id:string|null,cursor:number,slot:'terminal'|'review'='terminal')=>fixture.workspace.slot(slot).read(id,cursor));
   await page.exposeFunction('entryStop',(slot:'terminal'|'review'='terminal')=>fixture.workspace.slot(slot).reset());
@@ -29,13 +30,14 @@ test('factory exit retains exact Agent and Review xterm nodes, drafts and real s
   await expect(agent.locator('.terminal-surface')).toContainText('ACTUAL LOCAL PTY FIXTURE PID=');
   const agentNode=await agent.elementHandle(),agentXterm=await agent.locator('.xterm').elementHandle();
   await page.getByRole('button',{name:'Open code review',exact:true}).click();
-  await page.getByRole('textbox',{name:'Review instructions'}).fill('Retain the unsent review brief');
-  const review=page.locator('rift-review-terminal');
-  await review.getByRole('button',{name:'Start review session',exact:true}).click();
-  await expect(review.locator('.terminal-surface')).toContainText('ACTUAL LOCAL PTY FIXTURE PID=');
-  const reviewNode=await review.elementHandle(),reviewXterm=await review.locator('.xterm').elementHandle();
+  const review=page.locator('rift-review-chat');
+  await review.getByRole('button',{name:'Run review',exact:true}).click();
+  await expect(review.locator('.rc-answer')).toHaveText('Fixture review reply.');
+  await review.getByRole('button',{name:'Edit review brief',exact:true}).click();
+  await review.getByRole('textbox',{name:'Review instructions'}).fill('Retain the unsent review brief');
+  const reviewNode=await review.elementHandle();
   const before=fixture.starts.slice();
-  const sessionIds=(['terminal','review'] as const).map(slot=>fixture.workspace.slot(slot).read(null,0).state?.id);
+  const sessionId=fixture.workspace.slot('terminal').read(null,0).state?.id;
   await page.getByRole('button',{name:'Workflows',exact:true}).click();
   await expect(page.locator('.retained-review')).toHaveAttribute('inert','');
   await expect(page.getByRole('button',{name:'Stop session',exact:true})).toHaveCount(0);
@@ -46,16 +48,18 @@ test('factory exit retains exact Agent and Review xterm nodes, drafts and real s
   await expect(page.getByRole('textbox',{name:'Review instructions'})).toHaveValue('Retain the unsent review brief');
   expect(await page.evaluate(el=>el===document.querySelector('rift-ai-terminal'),agentNode)).toBe(true);
   expect(await page.evaluate(el=>el===document.querySelector('rift-ai-terminal .xterm'),agentXterm)).toBe(true);
-  expect(await page.evaluate(el=>el===document.querySelector('rift-review-terminal'),reviewNode)).toBe(true);
-  expect(await page.evaluate(el=>el===document.querySelector('rift-review-terminal .xterm'),reviewXterm)).toBe(true);
+  expect(await page.evaluate(el=>el===document.querySelector('rift-review-chat'),reviewNode)).toBe(true);
+  await expect(review.locator('.rc-answer')).toHaveText('Fixture review reply.');
+  expect(await page.evaluate(()=>(window as any).reviewChatSends.length)).toBe(1);
   await page.getByRole('button',{name:'Workflows',exact:true}).click();await page.getByRole('button',{name:'Open Creation',exact:true}).click();
   await expect(page.getByRole('textbox',{name:'Project title',exact:true})).toHaveValue('Keep this local draft');
   expect(await page.evaluate(el=>el===document.querySelector('rift-factory-workbench'),factory)).toBe(true);
   await page.getByRole('button',{name:'Workspace',exact:true}).click();await expect(page.getByRole('heading',{name:'Choose your workflow'})).toBeVisible();
-  expect(fixture.starts).toEqual(before);expect(fixture.starts).toHaveLength(2);
+  expect(fixture.starts).toEqual(before);expect(fixture.starts).toHaveLength(1);
   expect(await fixture.bytes()).toHaveLength(0);expect(await fixture.requests()).toEqual([]);
-  expect((['terminal','review'] as const).map(slot=>fixture.workspace.slot(slot).read(null,0).state?.id)).toEqual(sessionIds);
-  for(const slot of ['terminal','review'] as const){const state=await fixture.workspace.slot(slot).read(null,0);expect(state.state?.status).toBe('running');}
+  const {state}=await fixture.workspace.slot('terminal').read(null,0);
+  expect(state?.id).toBe(sessionId);
+  expect(state?.status).toBe('running');
  } finally {await fixture.cleanup();}
 });
 
@@ -77,7 +81,7 @@ test('running Creation remains available from Home and Review and mode switches 
  await expect(page.locator('rift-factory-workbench')).toBeVisible();expect(await page.evaluate(()=>(window as any).factoryCalls.filter((c:string)=>c==='stop'))).toEqual([]);
 });
 
-for(const width of [940,1024,1440])for(const theme of ['dark','light'])test(`actual App entry ${theme} ${width}: drag-safe accessible controls and screenshots`,async({page})=>{
+for(const width of [940,1024,1440])for(const theme of ['dark','light'])test(`actual App entry ${theme} ${width}: drag-safe accessible controls and screenshots`,async({page},testInfo)=>{
  await installEntryFixture(page);await page.setViewportSize({width,height:900});await page.addInitScript(theme=>localStorage.setItem('rift:theme',theme),theme);await page.goto('/');
  await expect(page.getByRole('heading',{name:'Choose your workflow'})).toBeVisible();
  for(const name of ['Open Creation','Open Review','Workflows','terminal-fixture',theme==='dark'?'Use light theme':'Use dark theme']){
@@ -86,24 +90,24 @@ for(const width of [940,1024,1440])for(const theme of ['dark','light'])test(`act
   expect(await button.evaluate(el=>getComputedStyle(el).getPropertyValue('-webkit-app-region'))).toBe('no-drag');
  }
  expect(await page.locator('.topbar').evaluate(el=>getComputedStyle(el).paddingLeft)).toBe('82px');
- await page.screenshot({path:`${evidence}/${theme}-${width}-home.png`});
+ await page.screenshot({path:testInfo.outputPath(`${theme}-${width}-home.png`)});
  await page.getByRole('button',{name:'Open Creation',exact:true}).click();await expect(page.getByRole('textbox',{name:'Project title',exact:true})).toBeVisible();
- await page.screenshot({path:`${evidence}/${theme}-${width}-creation.png`});
- await page.getByRole('button',{name:'Review mode',exact:true}).click();await expect(page.locator('.review-rail small')).toHaveText(['Notes','Agent','Review']);
+ await page.screenshot({path:testInfo.outputPath(`${theme}-${width}-creation.png`)});
+ await page.getByRole('button',{name:'Review mode',exact:true}).click();await expect(page.locator('.review-rail small')).toHaveText(['Comments','Agent','Review']);
  await expect(page.locator('.review-rail small').first()).toHaveCSS('writing-mode','vertical-rl');
- await page.screenshot({path:`${evidence}/${theme}-${width}-review.png`});
+ await page.screenshot({path:testInfo.outputPath(`${theme}-${width}-review.png`)});
 });
 test('notes, source selection and docked Agent retain Enter-free routing across workflows',async({page})=>{
  await installEntryFixture(page);await page.goto('/');await page.getByRole('button',{name:'Open Review',exact:true}).click();
  const agent=page.locator('rift-ai-terminal');await agent.getByRole('button',{name:'Back to code',exact:true}).click();
- await page.locator('.diff-row.addition').first().click({button:'right'});await page.getByRole('menuitem',{name:'Add note'}).click();
- await page.getByRole('textbox',{name:'Review note',exact:true}).fill('Preserved workflow note');await page.getByRole('button',{name:'Add note',exact:true}).click();
- await page.getByRole('checkbox',{name:'Select note',exact:true}).check();await page.getByRole('button',{name:'Agent',exact:true}).click();
+ await page.locator('.diff-row.addition').first().click({button:'right'});await page.getByRole('menuitem',{name:'Add comment'}).click();
+ await page.getByRole('textbox',{name:'Comment',exact:true}).fill('Preserved workflow note');await page.getByRole('button',{name:'Add comment',exact:true}).click();
+ await page.getByRole('checkbox',{name:'Select comment',exact:true}).check();await page.getByRole('button',{name:'Agent',exact:true}).click();
  await agent.getByRole('button',{name:'Start session',exact:true}).click();await agent.getByRole('button',{name:'Dock to bottom',exact:true}).click();
  const node=await agent.locator('.xterm').elementHandle();
  await page.getByRole('button',{name:'Workflows',exact:true}).click();await page.getByRole('button',{name:'Open Creation',exact:true}).click();await page.getByRole('button',{name:'Review mode',exact:true}).click();
  await expect(page.locator('.workspace')).toHaveClass(/terminal-docked/);expect(await page.evaluate(el=>el===document.querySelector('rift-ai-terminal .xterm'),node)).toBe(true);
- await expect(page.getByRole('checkbox',{name:'Select note',exact:true})).toBeChecked();
+ await expect(page.getByRole('checkbox',{name:'Select comment',exact:true})).toBeChecked();
  await page.getByRole('button',{name:'Insert 1 in Agent',exact:true}).click();
  await expect.poll(()=>page.evaluate(()=>(window as any).fixtureCalls.filter((c:any)=>c.input).length)).toBe(1);
  await page.locator('.diff-row.addition').first().click({button:'right'});await page.getByRole('menuitem',{name:'Insert selection in Agent'}).click();

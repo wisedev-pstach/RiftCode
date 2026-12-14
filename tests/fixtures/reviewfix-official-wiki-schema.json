@@ -1,0 +1,62 @@
+{
+  "name": "wiki",
+  "inputSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {
+      "action": {
+        "type": "string",
+        "enum": [
+          "list_wikis",
+          "get_wiki",
+          "list_pages",
+          "get_page",
+          "get_page_content"
+        ],
+        "description": "The action to perform. Options: list_wikis (list all wikis in an organization or project), get_wiki (get details of a specific wiki), list_pages (list pages in a wiki), get_page (get wiki page metadata without content), get_page_content (retrieve wiki page content)."
+      },
+      "wikiIdentifier": {
+        "description": "The unique identifier of the wiki. Required for get_wiki, list_pages, get_page, and get_page_content (unless url is provided).",
+        "type": "string"
+      },
+      "project": {
+        "description": "The project name or ID. Required for list_pages and get_page. Optional for list_wikis, get_wiki, and get_page_content.",
+        "type": "string"
+      },
+      "path": {
+        "description": "The path of the wiki page (e.g., '/Home' or '/Documentation/Setup'). Required for get_page. Optional for get_page_content.",
+        "type": "string"
+      },
+      "url": {
+        "description": "The full URL of the wiki page. Used for get_page_content. If provided, wikiIdentifier, project, and path are ignored. Supported patterns: https://dev.azure.com/{org}/{project}/_wiki/wikis/{wikiIdentifier}?pagePath=%2FMy%20Page and https://dev.azure.com/{org}/{project}/_wiki/wikis/{wikiIdentifier}/{pageId}/Page-Title",
+        "type": "string"
+      },
+      "top": {
+        "default": 20,
+        "description": "Maximum number of pages to return for list_pages (up to 100; defaults to 20).",
+        "type": "number"
+      },
+      "continuationToken": {
+        "description": "Token for pagination to retrieve the next set of pages. Used for list_pages.",
+        "type": "string"
+      },
+      "pageViewsForDays": {
+        "description": "Number of days to retrieve page views for. Used for list_pages. If not specified, page views are not included.",
+        "type": "number"
+      },
+      "recursionLevel": {
+        "description": "Recursion level for subpages. Used for get_page. 'None' returns only the specified page. 'OneLevel' includes direct children. 'Full' includes all descendants.",
+        "type": "string",
+        "enum": [
+          "None",
+          "OneLevel",
+          "OneLevelPlusNestedEmptyFolders",
+          "Full"
+        ]
+      }
+    },
+    "required": [
+      "action"
+    ]
+  }
+}

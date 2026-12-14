@@ -52,7 +52,10 @@ function realOpenFixture(){
  const names=['openRepository','queueRepositoryLoad'];
  const functions=tree.statements.filter(n=>ts.isFunctionDeclaration(n)&&n.name&&names.includes(n.name.text));assert.equal(functions.length,2);
  let releaseClose!:()=>void;let closes=0,watches=0,loads=0;
- const context={terminals:{reset(){}},terminal:{checkpoints:{clear(){}}},currentRepositoryPath:'/fixture/original',activeComparisonId:'auto',activeTargetBranch:'auto',repositoryGeneration:0,factoryGeneration:0,
+ const context={
+  contextRootPending:null,contextTreeDirty:true,contextWatchFilter:null,contextSnapshotGeneration:0,
+  contextGenerationManager:null,contextManager:null,contextRemoteManager:null,logInfo:()=>{},
+  resetSessions:()=>{},terminal:{checkpoints:{clear(){}}},currentRepositoryPath:'/fixture/original',activeComparisonId:'auto',activeTargetBranch:'auto',repositoryGeneration:0,factoryGeneration:0,
   snapshot:null as any,repositoryLoadQueue:Promise.resolve(),factoryManager:{close:()=>{closes++;return new Promise<void>(resolve=>releaseClose=resolve);}},
   loadRepository:async(...args:Parameters<typeof loadRepository>)=>{loads++;return loadRepository(...args);},
   refreshTimer:null,clearTimeout,watchRepository:()=>{watches++;}

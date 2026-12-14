@@ -1,0 +1,42 @@
+{
+  "commit": "600e6a055f11aebf88d7e3f31472f1f1c0f378b6",
+  "zod": "4.6.7",
+  "schemaOptions": {
+    "target": "draft-7",
+    "io": "input"
+  },
+  "scope": "Complete unchanged input schemas for official wit_work_item and wiki tools, not the entire Azure server tools/list and not a live account capture. All optional properties retained. Original getEnumKeys and real SDK WorkItemExpand are evaluated; no invented imported declarations.",
+  "sources": [
+    {
+      "url": "https://raw.githubusercontent.com/microsoft/azure-devops-mcp/600e6a055f11aebf88d7e3f31472f1f1c0f378b6/src/tools/work-items.ts",
+      "file": "official-src-tools-work-items.ts",
+      "sha256": "ffe430ad6a5717378fccc9ad0b91e35f9f3113e7c545bee04ed4302877aa9d84"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/microsoft/azure-devops-mcp/600e6a055f11aebf88d7e3f31472f1f1c0f378b6/src/shared/tool-schemas.ts",
+      "file": "official-src-shared-tool-schemas.ts",
+      "sha256": "bfb1480d90d4cc8866bbab9aefa56dd6953b0518c5b82a365aef58a6596328b8"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/microsoft/azure-devops-mcp/600e6a055f11aebf88d7e3f31472f1f1c0f378b6/src/tools/wiki.ts",
+      "file": "official-src-tools-wiki.ts",
+      "sha256": "f0306d9f13bdc2efd1148df6c4ac3b5189b2fef174264362432d173db534a2a3"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/microsoft/azure-devops-mcp/600e6a055f11aebf88d7e3f31472f1f1c0f378b6/src/utils.ts",
+      "file": "official-utils.ts",
+      "sha256": "91823f50265dc98ae9ea3c0adafb3700e89bcb6936ed29998a8ed8ff87cafe5a"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/microsoft/azure-devops-mcp/600e6a055f11aebf88d7e3f31472f1f1c0f378b6/package.json",
+      "file": "official-package.json",
+      "sha256": "d6b29ba985a7098641f9ca13c11f0a481c165362496fb5bfa698acbc4adfa5e4"
+    },
+    {
+      "url": "https://unpkg.com/azure-devops-node-api@15.1.2/interfaces/WorkItemTrackingInterfaces.js",
+      "file": "official-sdk-WorkItemTrackingInterfaces.js",
+      "sha256": "67ef0228d5b0a221b6d0a24be579df8c09d74b4a0f783b408004bfe2c7fdd443"
+    }
+  ],
+  "catalogSha256": "aacf809c0c90e3a23449e8b532b3e2de96f781f4818bdec63fb3429020ffa4a6"
+}

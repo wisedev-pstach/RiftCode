@@ -9,14 +9,14 @@ function mainLifecycleSource():string {
  const source=readFileSync(new URL('../src/main/index.ts',import.meta.url),'utf8');
  const tree=ts.createSourceFile('index.ts',source,ts.ScriptTarget.Latest,true);
  const watch=tree.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='watchRepository');
- const state=tree.statements.find(node=>ts.isVariableStatement(node)&&node.declarationList.declarations.some(declaration=>ts.isIdentifier(declaration.name)&&declaration.name.text==='factoryQuitCleanupComplete'));
+ const quit=tree.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text==='beforeContextQuit');
  const registrations=tree.statements.filter(node=>{
   if(!ts.isExpressionStatement(node)||!ts.isCallExpression(node.expression))return false;
   const call=node.expression;
   return ts.isPropertyAccessExpression(call.expression)&&call.expression.expression.getText(tree)==='app'&&call.expression.name.text==='on'&&call.arguments[0]&&ts.isStringLiteral(call.arguments[0])&&call.arguments[0].text==='before-quit';
  });
- assert.ok(watch);assert.ok(state);assert.equal(registrations.length,1);
- return ts.transpileModule([watch,state,...registrations].map(node=>node.getText(tree)).join('\n'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;
+ assert.ok(watch);assert.ok(quit);assert.equal(registrations.length,1);
+ return ts.transpileModule([watch,quit,...registrations].map(node=>node.getText(tree)).join('\n'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;
 }
 const settle=()=>new Promise<void>(resolve=>setImmediate(resolve));
 
@@ -32,7 +32,11 @@ test('cancelled factory quit preserves observation, queued refresh and attachmen
   app:{on(name:string,callback:typeof beforeQuit){assert.equal(name,'before-quit');beforeQuit=callback;},quit(){quitCalls++;assert.equal(requestQuit(),false,'successful reentrant quit must be permitted');}},
   terminals:{reset(){}},watcher:null as null|{active:boolean;close():void},watchedRoot:null as string|null,
   watch(_root:string,...args:unknown[]){watchCreates++;onChange=args.at(-1) as typeof onChange;const watcher={active:true,close(){watcher.active=false;watcherCloses++;}};return watcher;},
-  changedRepositoryPaths:new Set<string>(),refreshTimer:null as number|null,
+  changedRepositoryPaths:new Map<string,boolean>(),refreshTimer:null as number|null,
+  createModificationFilter:()=>({modified:async(events:Map<string,boolean>)=>[...events.keys()]}),
+  withoutIgnoredPaths:async(_root:string,paths:string[])=>paths,logInfo:()=>{},
+  contextWatchFilter:null,contextTreeDirty:false,contextQuitting:false,contextQuitReady:false,contextQuitPending:null,
+  contextGenerationManager:null,contextManager:null,contextRemoteManager:null,
   setTimeout(callback:()=>void){const id=++nextTimer;timers.set(id,callback);return id;},clearTimeout(id:number){timers.delete(id);},
   mainWindow:{webContents:{send(...args:unknown[]){notifications.push(args);}}},
   snapshot:repository,currentRepositoryPath:repository.root,repositoryLoadQueue:Promise.resolve(),
@@ -54,9 +58,9 @@ test('cancelled factory quit preserves observation, queued refresh and attachmen
  assert.equal(context.refreshTimer,pendingTimer);assert.equal(timers.has(pendingTimer!),true);
  assert.equal(context.snapshot,repository);assert.equal(context.currentRepositoryPath,repository.root);
  assert.equal(context.attachmentDirectory,'/fixture/attachments');assert.deepEqual(removed,[]);
- timers.get(pendingTimer!)!();timers.delete(pendingTimer!);
+ timers.get(pendingTimer!)!();timers.delete(pendingTimer!);await settle();
  assert.deepEqual(JSON.parse(JSON.stringify(notifications)),[['repository:changed',['queued.ts']]]);
- onChange('change','after-failure.ts');timers.get(context.refreshTimer!)!();
+ onChange('change','after-failure.ts');timers.get(context.refreshTimer!)!();await settle();
  assert.deepEqual(JSON.parse(JSON.stringify(notifications.at(-1))),['repository:changed',['after-failure.ts']]);
  assert.equal(requestQuit(),true);assert.equal(closeCalls,2);assert.equal(originalWatcher.active,true);assert.deepEqual(removed,[]);
  resolveClose();await settle();

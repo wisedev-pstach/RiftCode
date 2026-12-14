@@ -1,0 +1,6 @@
+{
+ "extends":"../../tsconfig.json",
+ "compilerOptions":{"noEmit":true},
+ "angularCompilerOptions":{"strictTemplates":true},
+ "include":["../../src/renderer/src/app.component.ts","../../src/renderer/src/global.d.ts"]
+}
