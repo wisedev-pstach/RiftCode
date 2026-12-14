@@ -20,6 +20,7 @@ import {approvedRequirements,readPlanningContext,registerPlanningFolder} from '.
 import {observeTaskProvider,TaskActivityLog} from './task-activity';
 import {verificationFailure} from './diagnostics';
 import {describeInvocation} from './task-command';
+import {buildFactoryTaskPrompt} from './repair-feedback';
 const PLANNING_TIMEOUT_MS=5*60*1000;
 interface PlanningSession {
  progress:FactoryPlanningProgress|null;
@@ -218,7 +219,12 @@ async function createPlanService(options:FactoryServiceOptions,checkParent:()=>P
      const skill=await loadFactorySkill(options.resourcesRoot,attempt===1?'factory-implement-task':'factory-test-repair');await fence();
      const checks=draft.commands.filter(command=>task.testCommandIds.includes(command.commandId))
       .map(({commandId,executable,args,cwdRelative})=>({commandId,executable,args,cwdRelative}));
-     const prompt=buildFactoryPrompt(skill,{acceptedRequirements:requirements,plan:JSON.stringify({id:manifest.id,draftRevision:approval.draftRevision,architecture:draft.architecture,diagram:draft.diagram,tasks:draft.tasks}),taskSpec:{...task,draftRevision:approval.draftRevision,taskRevision,baselineFingerprint:before.fingerprint,checks},dependencySummaries:s.tasks.filter(t=>task.dependencies.includes(t.id)).map(t=>({id:t.id,status:t.status})),testReceipts:feedback.map(r=>({commandId:r.process.commandId,reason:r.process.reason,stdout:r.process.stdout,stderr:r.process.stderr,stale:r.stale,checksPassed:r.checksPassed}))});
+     const prompt=buildFactoryTaskPrompt(skill,{
+      acceptedRequirements:requirements,
+      plan:JSON.stringify({id:manifest.id,draftRevision:approval.draftRevision,architecture:draft.architecture,diagram:draft.diagram,tasks:draft.tasks}),
+      taskSpec:{...task,draftRevision:approval.draftRevision,taskRevision,baselineFingerprint:before.fingerprint,checks},
+      dependencySummaries:s.tasks.filter(t=>task.dependencies.includes(t.id)).map(t=>({id:t.id,status:t.status}))
+     },feedback);
      const providerLog=observeTaskProvider(approval.provider,store.scope.canonicalRoot,taskLog);
      const providerName=approval.provider==='claude'?'Claude Code':approval.provider==='codex'?'Codex':'OpenCode';
      taskLog.add(attempt===1?`Starting ${providerName}`:`Repair attempt ${attempt}`,attempt===1?undefined:providerName);

@@ -175,6 +175,47 @@ test('a recovered Codex command failure remains visible while Rift independently
  }finally{await service.disposeAsync();await f.cleanup();}
 });
 
+test('a verbose passing check does not prevent a real formatting repair',async()=>{
+ const f=await fixture(String.raw`
+ let prompt='';
+ process.stdin.on('data',chunk=>prompt+=chunk);
+ process.stdin.on('end',()=>{
+  const c=JSON.parse(prompt.slice(prompt.indexOf('\n{"acceptedRequirements"')+1));
+  const repairing=c.testReceipts.length>0;
+  if(repairing){
+   const [passing,format]=c.testReceipts;
+   if(Buffer.byteLength(prompt)>256*1024 || JSON.stringify(c.testReceipts).includes('SUCCESS_NOISE') ||
+      passing.commandId!=='verbose-check'||passing.checksPassed!==true||passing.stdoutBytes<900000||
+      format.commandId!=='format-t1'||format.exitCode!==2||!format.stderrExcerpt.includes('error ENDOFLINE')||
+      !format.stderrExcerpt.includes('Specific diagnostic from the last line')||!format.stderrExcerpt.includes('output shortened'))process.exit(6);
+  }
+  require('node:fs').writeFileSync('work.txt',repairing?'formatted\r\n':'formatting needed\n');
+  console.log(JSON.stringify({type:'result',subtype:'success',is_error:false,session_id:'fixture',result:JSON.stringify({summary:'Fixture edit'})}));
+ });`);
+ const [command]=f.draft.commands;
+ f.draft.tasks=[{...f.draft.tasks[0],testCommandIds:['verbose-check','format-t1']}];
+ f.draft.commands=[
+  {...command,commandId:'verbose-check',args:['-e',"process.stdout.write('SUCCESS_NOISE '.repeat(65000))"],stdoutBytes:1024*1024},
+  {...command,commandId:'format-t1',args:['-e',String.raw`
+   if(!require('node:fs').readFileSync('work.txt','utf8').endsWith('\r\n')){
+    process.stderr.write('work.txt(1,1): error ENDOFLINE: expected CRLF\n'+'Other formatting diagnostics\n'.repeat(2100)+'Specific diagnostic from the last line\n');
+    process.exitCode=2;
+   }`],stderrBytes:1024*1024}
+ ];
+ const service=await createFactoryService(f.options);
+ try{
+  await approved(service,f.draft);
+  await service.start();
+  const final=await wait(service);
+  assert.equal(final.runState,'completed',final.message);
+  assert.equal(final.tasks[0].attempts,2);
+  assert.equal(final.reviews.length,1);
+  const diagnostics=await Promise.all(final.artifacts.filter(a=>a.kind==='receipt').map(async a=>JSON.parse((await service.readArtifact(a.id)).content)));
+  assert.ok(diagnostics.some(r=>r.process.commandId==='verbose-check'&&r.checksPassed&&r.process.stdout.length>900000));
+  assert.ok(diagnostics.some(r=>r.process.commandId==='format-t1'&&!r.checksPassed&&r.process.stderr.length>60000));
+ }finally{await service.disposeAsync();await f.cleanup();}
+});
+
 test('disposeAsync invalidates immediately, kills real owned child even after parent generation changes, and releases writer',async()=>{const f=await fixture(`require('node:fs').writeFileSync('started',String(process.pid));process.stdin.resume();setInterval(()=>{},1000);`);let current=true;f.options.isCurrent=()=>current;const service=await createFactoryService(f.options);try{await approved(service,f.draft);await service.start();let pid=0;const limit=Date.now()+5000;while(!pid){try{pid=Number(await readFile(join(f.root,'started'),'utf8'));}catch{}if(Date.now()>limit)throw new Error('Fixture did not start');await new Promise(r=>setTimeout(r,20));}current=false;const one=service.disposeAsync();const two=service.disposeAsync();await Promise.all([one,two]);assert.throws(()=>process.kill(pid,0),{code:'ESRCH'});await assert.rejects(service.load(),/obsolete|disposed/);current=true;const next=await createFactoryService(f.options);try{const v=await next.load();assert.equal(v.runState,'interrupted');assert.equal(v.reviews.length,0);await assert.rejects(next.start(),/reconciliation/);}finally{await next.disposeAsync();}}finally{await service.disposeAsync();await f.cleanup();}});
 
 test('source-changing approved check requires a genuinely fresh stable receipt',async()=>{const f=await fixture();f.draft.tasks=f.draft.tasks.slice(0,1);f.draft.commands[0].args=['-e',`const fs=require('node:fs');const x=fs.readFileSync('work.txt','utf8');if(!x.includes('checked'))fs.writeFileSync('work.txt','A-good-checked\\n');`];const service=await createFactoryService(f.options);try{await approved(service,f.draft);await service.start();const final=await wait(service);assert.equal(final.runState,'completed',final.message);const diagnostics=await Promise.all(final.artifacts.filter(a=>a.kind==='receipt').map(a=>service.readArtifact(a.id)));assert.ok(diagnostics.some(a=>JSON.parse(a.content).stale===true),'stale native receipt must remain durable and reachable');const r=await service.readRevision(final.reviews[0].id);assert.equal(r.receipts[0].stale,false);assert.equal(r.receipts[0].before.fingerprint,r.revision.sourceFingerprint);assert.equal(r.receipts[0].after.fingerprint,r.revision.sourceFingerprint);assert.equal((await service.readArtifact(r.changes[0].afterSourceId!)).content,'A-good-checked\n');}finally{await service.disposeAsync();await f.cleanup();}});

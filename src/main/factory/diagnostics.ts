@@ -30,6 +30,7 @@ export function exitDetail(exitCode:unknown,output?:unknown):string|undefined{
  const config=/expected a section in the config with name ['"]([\w.-]{1,48})['"]/i.exec(output)?.[1];
  const pythonError=/^\s*(KeyError|FileNotFoundError|ModuleNotFoundError|ImportError|TypeError|ValueError|AssertionError|SyntaxError|PermissionError):/m.exec(output)?.[1];
  const cause=code?'build error '+code.toUpperCase():
+  /\berror ENDOFLINE\b/i.test(output)?'line-ending mismatch (ENDOFLINE)':
   config?'missing configuration section '+config:
   pythonError?'Python '+pythonError:
   /\b(?:permission denied|operation not permitted|not authorized)\b/i.test(output)?'access denied':
