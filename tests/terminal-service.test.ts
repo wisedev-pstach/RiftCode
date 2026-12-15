@@ -121,12 +121,33 @@ test('reset during membership listing cannot spawn or clear a newer pending star
  assert.equal(service.read(null,0).state,null);
 });
 
-test('trusted interactive capability resolution is applied before real PTY spawn',async()=>{
- const root=await mkdtemp(join(tmpdir(),'rift-capability-')), fixture=join(root,'fixture');
- await writeFile(fixture,'#!/usr/bin/env node\nconsole.log(JSON.stringify(process.argv.slice(2)));setInterval(()=>{},1000);\n',{mode:0o755});
- const service=new TerminalService(async()=>fixture,async()=>[],async()=>['mini','--agent','plan']);
- try{const state=await service.start(root,'opencode','review',80,24);await until(()=>service.read(state.id,0).data.includes('mini'));assert.match(service.read(state.id,0).data,/plan/);}
- finally{service.reset();await rm(root,{recursive:true,force:true});}
+test('real PTY launches apply OpenCode mini display settings only to mini sessions', {skip: process.platform === 'win32'}, async () => {
+ const root = await mkdtemp(join(tmpdir(), 'rift-capability-'));
+ const fixture = join(root, 'fixture');
+ await writeFile(fixture, `#!/usr/bin/env node
+console.log(JSON.stringify({ args: process.argv.slice(2), config: JSON.parse(process.env.OPENCODE_CLI_CONFIG_CONTENT ?? 'null') }));
+setInterval(() => {}, 1000);
+`, {mode: 0o755});
+
+ try {
+  const cases = [
+   { provider: 'opencode', args: ['mini', '--agent', 'plan'], config: {mini: {thinking: 'hide'}} },
+   { provider: 'opencode', args: ['--agent', 'plan'], config: null },
+   { provider: 'codex', args: ['--sandbox', 'read-only'], config: null },
+  ] as const;
+  for (const {provider, args, config} of cases) {
+   const service = new TerminalService(async () => fixture, async () => [], async () => [...args]);
+   try {
+    const state = await service.start(root, provider, 'review', 80, 24);
+    await until(() => service.read(state.id, 0).data.includes('\n'));
+    assert.deepEqual(JSON.parse(service.read(state.id, 0).data), {args, config});
+   } finally {
+    service.reset();
+   }
+  }
+ } finally {
+  await rm(root, {recursive: true, force: true});
+ }
 });
 
 test('reset cancels a start awaiting trusted CLI capability detection',async()=>{

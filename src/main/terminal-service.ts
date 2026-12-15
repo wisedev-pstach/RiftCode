@@ -106,7 +106,12 @@ export class TerminalService {
       const activity=Array.isArray(prepared)?undefined:prepared.activity;pending=activity;
       if (generation !== this.generation) throw new Error('Terminal start cancelled.');
       const launch = terminalLaunch(command, args);
-      const child = pty.spawn(launch.file, launch.args, { name: 'xterm-256color', cwd, cols, rows, env: terminalEnvironment() });
+      const env = terminalEnvironment();
+      if (provider === 'opencode' && args[0] === 'mini') {
+        // Let OpenCode format its own transcript and keep the interactive PTY stream intact.
+        env.OPENCODE_CLI_CONFIG_CONTENT = JSON.stringify({ mini: { thinking: 'hide' } });
+      }
+      const child = pty.spawn(launch.file, launch.args, { name: 'xterm-256color', cwd, cols, rows, env });
       this.process = child;
       this.activity=activity;pending=undefined;
       this.state = {id: sessionId, provider, mode, cwd, status: 'running', ...(process.platform==='win32'?{windowsPty:terminalWindowsPty(process.platform,release())}:{})};
