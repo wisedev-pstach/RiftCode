@@ -121,7 +121,7 @@ test('reset during membership listing cannot spawn or clear a newer pending star
  assert.equal(service.read(null,0).state,null);
 });
 
-test('real PTY launches apply OpenCode mini display settings only to mini sessions', {skip: process.platform === 'win32'}, async () => {
+test('real PTY launches enable live replies only for OpenCode mini and preserve its thinking preference', {skip: process.platform === 'win32'}, async () => {
  const root = await mkdtemp(join(tmpdir(), 'rift-capability-'));
  const fixture = join(root, 'fixture');
  await writeFile(fixture, `#!/usr/bin/env node
@@ -131,7 +131,7 @@ setInterval(() => {}, 1000);
 
  try {
   const cases = [
-   { provider: 'opencode', args: ['mini', '--agent', 'plan'], config: {mini: {thinking: 'hide'}} },
+   { provider: 'opencode', args: ['mini', '--agent', 'plan'], config: {mini: {tools: 'show'}} },
    { provider: 'opencode', args: ['--agent', 'plan'], config: null },
    { provider: 'codex', args: ['--sandbox', 'read-only'], config: null },
   ] as const;

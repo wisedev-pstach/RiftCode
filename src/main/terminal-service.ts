@@ -108,8 +108,8 @@ export class TerminalService {
       const launch = terminalLaunch(command, args);
       const env = terminalEnvironment();
       if (provider === 'opencode' && args[0] === 'mini') {
-        // Let OpenCode format its own transcript and keep the interactive PTY stream intact.
-        env.OPENCODE_CLI_CONFIG_CONTENT = JSON.stringify({ mini: { thinking: 'hide' } });
+        // Mini buffers assistant text when tool activity is hidden.
+        env.OPENCODE_CLI_CONFIG_CONTENT = JSON.stringify({ mini: { tools: 'show' } });
       }
       const child = pty.spawn(launch.file, launch.args, { name: 'xterm-256color', cwd, cols, rows, env });
       this.process = child;
