@@ -236,21 +236,23 @@ test('out-of-scope delta blocks immutable publication without resetting user wor
 
 test('external worktree changes between approval and Start require reconciliation',async()=>{const f=await fixture();const service=await createFactoryService(f.options);try{await approved(service,f.draft);await writeFile(join(f.root,'work.txt'),'external editor\n');await assert.rejects(async()=>service.start(),/External working-tree edit/);assert.equal((await service.load()).reviews.length,0);assert.equal(await readFile(join(f.root,'work.txt'),'utf8'),'external editor\n');}finally{await service.disposeAsync();await f.cleanup();}});
 
-test('one change request starts rework using the latest anchored feedback and preserves saved sources',async()=>{
+test('one change request starts rework and saves its own implementation summary',async()=>{
  const location='work.txt:1\nKeep the review marker.';
  const f=await fixture(`let prompt='';process.stdin.on('data',chunk=>prompt+=chunk);
  process.stdin.on('end',()=>{
   const {taskSpec}=JSON.parse(prompt.slice(prompt.indexOf('\\n{"acceptedRequirements"')+1));
   const output=taskSpec.id.toUpperCase()+'-good\\n'+(taskSpec.reviewFeedback??'');
   require('node:fs').writeFileSync('work.txt',output);
-  console.log(JSON.stringify({type:'result',subtype:'success',is_error:false,session_id:'fixture-only',result:JSON.stringify({summary:'Harmless process fixture'})}));
+  const summary=taskSpec.reviewFeedback?'Added the review marker.':'Implemented task '+taskSpec.id+'.';
+  console.log(JSON.stringify({type:'result',subtype:'success',is_error:false,session_id:'fixture-only',result:JSON.stringify({summary})}));
  });`);
- const service=await createFactoryService(f.options);
+ let service=await createFactoryService(f.options);
  try{
   await approved(service,f.draft);
   await service.start();
   const first=await wait(service);
   assert.equal(first.runState,'completed',first.message);
+  assert.deepEqual(first.tasks[0].completion,{summary:'Implemented task a.',reworked:false});
   const old=await service.readRevision(first.reviews[0].id);
   const saved=await service.review({revisionId:old.revision.id,decision:'changesrequested',comment:'An older request from the preview.'});
   assert.equal(saved.runState,'completed');
@@ -266,12 +268,19 @@ test('one change request starts rework using the latest anchored feedback and pr
   assert.equal(final.reviews[2].previousRevisionId,first.reviews[0].id);
   assert.equal(final.reviews[3].previousRevisionId,first.reviews[1].id);
   const reworked=await service.readRevision(final.reviews[2].id);
+  assert.deepEqual(final.tasks[0].completion,{summary:'Added the review marker.',reworked:true});
+  assert.equal(reworked.summary.implementationSummary,'Added the review marker.');
+  assert.equal(final.reviews[0].implementationSummary,'Implemented task a.');
   assert.equal((await service.readArtifact(reworked.changes[0].afterSourceId!)).content,'A-good\n'+location);
   assert.equal(await readFile(join(f.root,'work.txt'),'utf8'),'B-good\n');
   assert.equal((await service.readArtifact(old.changes[0].afterSourceId!)).content,'A-good\n');
   assert.deepEqual((await service.readRevision(old.revision.id)).revision,old.revision);
   await assert.rejects(service.review(request),/latest task revision/);
   assert.equal((await service.load()).runState,'completed');
+  await service.disposeAsync();
+  service=await createFactoryService(f.options);
+  assert.deepEqual((await service.load()).tasks[0].completion,final.tasks[0].completion);
+  assert.equal((await service.readRevision(old.revision.id)).summary.implementationSummary,'Implemented task a.');
  }finally{await service.disposeAsync();await f.cleanup();}
 });
 

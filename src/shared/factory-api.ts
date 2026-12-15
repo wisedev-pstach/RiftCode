@@ -81,12 +81,17 @@ export interface FactoryProviderStatus {
   reason:string;
 }
 export type FactoryTaskStatus='pending'|'implementing'|'verifying'|'repairing'|'readyforreview'|'blocked'|'failed'|'stopped'|'interrupted';
+export interface FactoryTaskCompletion {
+  summary:string;
+  reworked:boolean;
+}
 export interface FactoryTaskProgress {
   id:string;
   title:string;
   status:FactoryTaskStatus;
   attempts:number;
   message:string;
+  completion?:FactoryTaskCompletion;
 }
 export interface FactorySnapshotProgress {
   stage:'reading'|'saving';
@@ -119,6 +124,7 @@ export interface FactoryReviewSummary {
   checksPassed:boolean;
   decision:'unreviewed'|'accepted'|'changesrequested';
   previousRevisionId:string|null;
+  implementationSummary?:string;
 }
 export interface FactoryWorkspaceView {
   workspaceId:string;

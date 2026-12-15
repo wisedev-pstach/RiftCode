@@ -67,6 +67,9 @@ nav button.advanced-toggle{border-color:var(--fw-line)}
 .run-spinner{flex:none;width:11px;height:11px;border:1.5px solid var(--fw-accent);border-right-color:transparent;border-radius:50%;animation:planning-spin .8s linear infinite}
 .status-row.active{color:var(--fw-accent)}
 .status-row .task-message{margin-top:3px;overflow-wrap:anywhere}
+.task-completion{border:0;margin:4px 0 0;padding:0}
+.task-completion summary{width:fit-content;color:var(--fw-muted);font-size:12px}
+.task-completion p{margin:4px 0 0;max-height:140px;overflow:auto;overflow-wrap:anywhere;white-space:pre-wrap}
 .task-run-controls{display:flex;align-items:center;gap:8px;align-self:start}
 .task-activity-button{display:grid;place-items:center;min-height:28px;width:28px;padding:0;background:transparent;color:var(--fw-muted)}
 .task-activity-button svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.4;stroke-linecap:round;stroke-linejoin:round}

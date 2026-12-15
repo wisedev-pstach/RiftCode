@@ -178,6 +178,21 @@ test('existing repository starts with feature context and generates an editable 
  expect(plan.tasks.map((task:any)=>task.title)).toEqual(['Add CSV export','Cover CSV escaping']);
  expect(plan.tasks[0].comment).toBe('Preserve the report filters.');
  expect(plan.sources).toEqual([{kind:'link',url:'https://example.com/requirements'},{kind:'folder',id:'specs',label:'Project specs'}]);
+ await page.evaluate(()=>{
+  const fixture=(window as any).guidedFactory;
+  const [csv,...rest]=fixture.run.tasks;
+  fixture.run={...fixture.run,activeTaskId:rest[0].id,tasks:[
+   {...csv,status:'readyforreview',completion:{summary:'Added CSV export and kept the report filters.',reworked:false}},...rest
+  ]};
+ });
+ const summary=run.getByLabel('Implementation summary for Add CSV export');
+ await expect(summary).toBeVisible();
+ const summaryText=run.getByText('Added CSV export and kept the report filters.',{exact:true});
+ await expect(summaryText).toBeHidden();
+ await summary.click();
+ await expect(summaryText).toBeVisible();
+ await summary.click();
+ await expect(summaryText).toBeHidden();
  await page.evaluate(()=>(window as any).guidedFactory.block());
  await expect(run.getByRole('alert')).toHaveText('The provider needs a test tool. Update the task or install the tool.');
  await expect(run.getByText('Waiting',{exact:true})).toBeVisible();
@@ -419,14 +434,16 @@ test('Request changes starts a Creation rework run with the active comments',asy
   const {load}=w.rift.factory;
   const canonicalRoot=w.fixtureRepository.root;
   const scope={canonicalRoot,workspaceId:canonicalRoot};
-  const summary={id:'revision-fixture',title:'Add feature export',files:1,checksPassed:true,decision:'unreviewed'};
+  const summary={id:'revision-fixture',title:'Add feature export',files:1,checksPassed:true,decision:'unreviewed',implementationSummary:'Added the feature export.'};
   const change={path:'src/implementation.ts',status:'modified',binary:false,patchArtifactId:'patch-fixture'};
   const patch={record:{id:change.patchArtifactId,kind:'patch',scope},content:'@@ -1 +1 @@\n-const exportEnabled = false;\n+const exportEnabled = true;\n'};
   const calls:{revisionId:string;decision:string;comment:string;startRework?:true}[]=[];
   w.creationReviewFixture={calls,artifactReads:0};
-  let runState='completed';
+  let runState='completed',reworked=false;
+  w.creationReviewFixture.finishRework=()=>{runState='completed';reworked=true;};
   const state=async()=>({...await load(),runState,reviews:[{...summary}],tasks:[
-   {id:'export',title:summary.title,status:runState==='running'?'implementing':'readyforreview',message:'Working on review comments',attempts:1}
+   {id:'export',title:summary.title,status:runState==='running'?'implementing':'readyforreview',message:'Working on review comments',attempts:1,
+    ...(reworked?{completion:{summary:'Applied report filters to the export.',reworked:true}}:{})}
   ]});
   w.rift.factory={
    ...w.rift.factory,
@@ -472,6 +489,11 @@ test('Request changes starts a Creation rework run with the active comments',asy
  await expect(review.getByText('From Creation',{exact:true})).toBeVisible();
  await expect(workspace.locator('.file-row.selected')).toContainText('implementation.ts');
  await expect(workspace.locator('.diff-row.addition')).toHaveText(/const exportEnabled = true;/);
+ const originalSummary=workspace.getByText('Added the feature export.',{exact:true});
+ await expect(originalSummary).toBeHidden();
+ await workspace.getByText('Implementation summary',{exact:true}).click();
+ await expect(originalSummary).toBeVisible();
+ await workspace.getByText('Implementation summary',{exact:true}).click();
  expect(await page.evaluate(el=>el===document.querySelector('.workspace'),workspaceNode)).toBe(true);
  expect(await page.evaluate(()=>(window as any).creationReviewFixture.artifactReads)).toBe(0);
  await expect(branch).toBeHidden();
@@ -511,6 +533,13 @@ test('Request changes starts a Creation rework run with the active comments',asy
  await expect(page.getByText('Run state: running',{exact:true})).toBeVisible();
  await expect(page.getByRole('button',{name:'Stop run',exact:true})).toBeVisible();
  await expect(page.getByRole('button',{name:'Start run',exact:true})).toHaveCount(0);
+ await page.evaluate(()=>(window as any).creationReviewFixture.finishRework());
+ const reworkSummary=page.getByLabel('Rework summary for Add feature export');
+ await expect(reworkSummary).toBeVisible();
+ const reworkText=page.getByText('Applied report filters to the export.',{exact:true});
+ await expect(reworkText).toBeHidden();
+ await reworkSummary.click();
+ await expect(reworkText).toBeVisible();
 });
 
 test('legacy bridge without factory goes straight to retained Review',async({page})=>{

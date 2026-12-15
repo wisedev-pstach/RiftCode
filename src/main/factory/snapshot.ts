@@ -4,10 +4,11 @@ import {constants} from 'node:fs';
 import {isUtf8} from 'node:buffer';
 import {lstat,open,opendir,realpath,mkdtemp,writeFile,rm,readdir} from 'node:fs/promises';
 import {join,relative,isAbsolute,sep} from 'node:path';
-import type {FactorySnapshot,FactorySnapshotFile,FactoryTaskRevision,FactoryChangedFile,FactoryReviewDecision} from '../../shared/factory';
+import {MAX_FACTORY_IMPLEMENTATION_SUMMARY_BYTES,type FactorySnapshot,type FactorySnapshotFile,type FactoryTaskRevision,type FactoryChangedFile,type FactoryReviewDecision} from '../../shared/factory';
 import type {FactorySnapshotProgress} from '../../shared/factory-api';
 import {type FactoryStore,newId,sha256,safeDirectory,assertStore,withStoreLock,withStoreWriteBatch,publishRecord,readRecord,readManifest} from './store';
 import {readArtifact,writeArtifactUnlocked} from './artifacts';
+import {text} from './draft';
 const exec=promisify(execFile);
 const config=['-c','core.fsmonitor=false','-c',`core.hooksPath=${process.platform==='win32'?'NUL':'/dev/null'}`,'-c','core.quotePath=false'];
 function gitEnv():NodeJS.ProcessEnv{const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>!k.toUpperCase().startsWith('GIT_')));return {...env,GIT_OPTIONAL_LOCKS:'0',GIT_TERMINAL_PROMPT:'0',GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:process.platform==='win32'?'NUL':'/dev/null'};}
@@ -103,13 +104,14 @@ async function patchText(store:FactoryStore,path:string,a:Buffer|undefined,b:Buf
   return patch.replace(/^diff --git .*$/m,()=>`diff --git ${JSON.stringify('a/'+path)} ${JSON.stringify('b/'+path)}`).replace(/^--- .*$/m,()=>`--- ${a?JSON.stringify('a/'+path):'/dev/null'}`).replace(/^\+\+\+ .*$/m,()=>`+++ ${b?JSON.stringify('b/'+path):'/dev/null'}`);
  }finally{await rm(scratch,{recursive:true,force:true});}
 }
-export interface TaskRevisionInput {taskId:string;previousRevisionId?:string;beforeSnapshotId:string;afterSnapshotId:string;receiptIds:string[];artifactIds:string[]}
+export interface TaskRevisionInput {taskId:string;previousRevisionId?:string;beforeSnapshotId:string;afterSnapshotId:string;receiptIds:string[];artifactIds:string[];implementationSummary?:string}
 async function validateEvidence(store:FactoryStore,taskId:string,after:FactorySnapshot,receiptIds:string[],commandIds:string[]):Promise<void>{
  if(!receiptIds.length)throw new Error('Task revision requires trusted verification evidence.');const commands=new Set<string>();
  for(const id of receiptIds){const a=await readArtifact(store,id);if(a.record.kind!=='receipt')throw new Error('Not a verification receipt.');const receipt=JSON.parse(a.content.toString());if(receipt.taskId!==taskId||receipt.after?.fingerprint!==after.fingerprint||receipt.before?.fingerprint!==after.fingerprint||receipt.stale!==false||receipt.checksPassed!==true||receipt.process?.reason!=='success'||receipt.process?.exitCode!==0)throw new Error('Verification evidence stale/failed or wrong source.');commands.add(receipt.process.commandId);}
  if(commandIds.some(id=>!commands.has(id)))throw new Error('Required test command evidence missing.');
 }
 export async function createTaskRevision(store:FactoryStore,input:TaskRevisionInput):Promise<FactoryTaskRevision>{return withStoreLock(store,async()=>{
+ const implementationSummary=input.implementationSummary===undefined?undefined:text(input.implementationSummary,MAX_FACTORY_IMPLEMENTATION_SUMMARY_BYTES,1);
  const manifest=await readManifest(store),task=manifest?.tasks.find(t=>t.id===input.taskId);if(!task)throw new Error('Task is outside approved manifest.');
  const queued:FactoryTaskRevision[]=[];for(const id of manifest!.revisionIds)queued.push(await readTaskRevision(store,id));if(task.dependencies.some(id=>!queued.some(revision=>revision.taskId===id)))throw new Error('Task dependencies lack queued verified revisions.');
  const proofs=new Map<string,SourceProof>();
@@ -125,10 +127,12 @@ export async function createTaskRevision(store:FactoryStore,input:TaskRevisionIn
   const artifact=await writeArtifactUnlocked(store,{kind:'patch',content:patch});changes.push({path,status:!old?'added':!next?'deleted':'modified',binary,beforeMode:old?.mode??null,afterMode:next?.mode??null,patchArtifactId:artifact.id,beforeSourceId:old?.objectId??null,afterSourceId:next?.objectId??null});
  }
  const revision:FactoryTaskRevision={version:1,id:newId('revision'),scope:store.scope,taskId:input.taskId,previousRevisionId:input.previousRevisionId??null,beforeSnapshotId:before.id,afterSnapshotId:after.id,sourceFingerprint:after.fingerprint,changes,artifactIds:[...input.artifactIds],receiptIds:[...input.receiptIds],createdAt:new Date().toISOString()};
+ if(implementationSummary)revision.implementationSummary=implementationSummary;
  await publishRecord(store,revision);return revision;
  });}
 export async function readTaskRevision(store:FactoryStore,id:string):Promise<FactoryTaskRevision>{
  const revision=await readRecord<FactoryTaskRevision>(store,id);if(!id.startsWith('revision-')||!Array.isArray(revision.changes))throw new Error('Invalid task revision.');
+ if(revision.implementationSummary!==undefined)text(revision.implementationSummary,MAX_FACTORY_IMPLEMENTATION_SUMMARY_BYTES,1);
  const proofs=new Map<string,SourceProof>();
  await readVerifiedSnapshot(store,revision.beforeSnapshotId,proofs);const after=await readVerifiedSnapshot(store,revision.afterSnapshotId,proofs);if(after.fingerprint!==revision.sourceFingerprint)throw new Error('Revision source fingerprint mismatch.');
  for(const c of revision.changes){pathOK(c.path);const patch=await readArtifact(store,c.patchArtifactId);if(patch.record.kind!=='patch')throw new Error('Invalid patch artifact.');for(const source of [c.beforeSourceId,c.afterSourceId])if(source)await readArtifact(store,source);}

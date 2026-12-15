@@ -1,8 +1,8 @@
 import {join} from 'node:path';
 import {isUtf8} from 'node:buffer';
 import {lstat} from 'node:fs/promises';
-import {hasFactoryBrief,MAX_FACTORY_CONTEXT_MARKDOWN_BYTES,MAX_FACTORY_CONTEXT_SOURCES,type FactoryApi,type FactoryWorkspaceView,type FactoryReviewView,type FactoryReviewSummary,type FactoryArtifactView,type FactoryDraftInput,type FactoryApprovalInput,type FactoryGenerateInput,type FactoryReviewInput,type FactoryPlanningProgress,type FactoryRunProgress,type FactoryContextSource} from '../../shared/factory-api';
-import type {FactoryManifest,FactorySnapshot,FactoryArtifact} from '../../shared/factory';
+import {hasFactoryBrief,MAX_FACTORY_CONTEXT_MARKDOWN_BYTES,MAX_FACTORY_CONTEXT_SOURCES,type FactoryApi,type FactoryWorkspaceView,type FactoryReviewView,type FactoryReviewSummary,type FactoryTaskCompletion,type FactoryArtifactView,type FactoryDraftInput,type FactoryApprovalInput,type FactoryGenerateInput,type FactoryReviewInput,type FactoryPlanningProgress,type FactoryRunProgress,type FactoryContextSource} from '../../shared/factory-api';
+import {MAX_FACTORY_IMPLEMENTATION_SUMMARY_BYTES,type FactoryManifest,type FactorySnapshot,type FactoryArtifact,type FactoryTaskRevision} from '../../shared/factory';
 import type {VerificationReceipt} from '../../shared/factory-verification';
 import {openFactoryStore,readManifest,createManifest,writeManifest,sha256,assertId,newId,safeRead,publishBytes,withStoreLock,assertScope,type FactoryLimits} from './store';
 import {captureSnapshot,createTaskRevision,readTaskRevision,appendReviewDecision,readTaskReview,workingTreeFingerprint} from './snapshot';
@@ -184,10 +184,19 @@ async function createPlanService(options:FactoryServiceOptions,checkParent:()=>P
  const check=()=>withMetadata(rawCheck);
  const idle=()=>{assertRootExecutable();if(cleanupFailure())throw new Error(cleanupFailure()!);if(job||s.runState==='running'||s.runState==='stopping')throw new Error('Factory active; Stop and await cleanup before editing/review/rework.');};
  const serial=<T>(action:()=>Promise<T>):Promise<T>=>{const result=mutex.then(action);mutex=result.then(()=>{},()=>{});return result;};
+ const taskCompletions=new Map<string,FactoryTaskCompletion|null>();
+ const rememberCompletion=({taskId,implementationSummary,previousRevisionId}:Pick<FactoryTaskRevision,'taskId'|'implementationSummary'|'previousRevisionId'>):void=>{
+  taskCompletions.set(taskId,implementationSummary?{summary:implementationSummary,reworked:!!previousRevisionId}:null);
+ };
+ const taskProgress=()=>s.tasks.map(task=>{
+  const completion=task.status==='readyforreview'?taskCompletions.get(task.id):null;
+  return completion?{...task,completion}:task;
+ });
  const reviewSummary=({revision:r,decisions}:Awaited<ReturnType<typeof readTaskReview>>):FactoryReviewSummary=>{
   const stale=s.superseded.includes(r.id);
   return {id:r.id,taskId:r.taskId,title:(stale?'[Superseded / needs re-review] ':'')+(s.approvedDraft?.tasks.find(t=>t.id===r.taskId)?.title??r.taskId),
-   createdAt:r.createdAt,files:r.changes.length,checksPassed:true,decision:decisions.at(-1)?.decision??'unreviewed',previousRevisionId:r.previousRevisionId};
+   createdAt:r.createdAt,files:r.changes.length,checksPassed:true,decision:decisions.at(-1)?.decision??'unreviewed',previousRevisionId:r.previousRevisionId,
+   ...(r.implementationSummary?{implementationSummary:r.implementationSummary}:{})};
  };
  const summaries=async(m:FactoryManifest|null):Promise<FactoryReviewSummary[]>=>{
   const result:FactoryReviewSummary[]=[];
@@ -200,7 +209,14 @@ async function createPlanService(options:FactoryServiceOptions,checkParent:()=>P
   if(['blocked','failed'].includes(s.runState)&&message==='Running sequential approved tasks; reviews queue without human pauses.'){
    message=s.tasks.find(task=>task.attempts&&task.status===s.runState)?.message??'The run stopped before all tasks could finish.';
   }
-  const result=copy({workspaceId:store.scope.workspaceId,repositoryRoot:store.scope.canonicalRoot,draft:s.draft,draftRevision:s.draftRevision,approvedRevision:s.approval?.draftRevision??null,approval:s.approval,runState:s.runState,activeTaskId:s.activeTaskId,message,tasks:s.tasks,reviews:await summaries(m),artifacts,providers:(await runtime.inspect()).map(status=>resolved?.provider===status.provider?resolved.status:status)});await check();return result;
+  const reviews=await summaries(m);
+  // Restore summaries from saved revisions after restart. A running task may
+  // publish a newer revision while this view reads the older ones.
+  for(let index=reviews.length-1;index>=0;index--){
+   const review=reviews[index];
+   if(!taskCompletions.has(review.taskId))rememberCompletion(review);
+  }
+  const result=copy({workspaceId:store.scope.workspaceId,repositoryRoot:store.scope.canonicalRoot,draft:s.draft,draftRevision:s.draftRevision,approvedRevision:s.approval?.draftRevision??null,approval:s.approval,runState:s.runState,activeTaskId:s.activeTaskId,message,tasks:taskProgress(),reviews,artifacts,providers:(await runtime.inspect()).map(status=>resolved?.provider===status.provider?resolved.status:status)});await check();return result;
  };
  const persistManifest=(m:FactoryManifest)=>withMetadata(async()=>{await rawCheck();if(s.approval)await gitCheck();await writeManifest(store,m);s.manifestDigest=digest(m);await session.save();});
  const assertBaseline=async<T>(capture:()=>Promise<T>,sourceFingerprint:(value:T)=>string):Promise<T>=>{
@@ -264,6 +280,7 @@ async function createPlanService(options:FactoryServiceOptions,checkParent:()=>P
      })).finally(()=>providerLog.close());
      await fence();
      if(output.status!=='candidate'){progress.status=output.status==='blocked'?'blocked':'failed';progress.message=output.reason;s.runState=progress.status;break;}
+     let implementationSummary:string;
      try{
       if(Buffer.byteLength(output.text)>16384)throw new Error('Oversized provider result.');
       const value=JSON.parse(output.text);
@@ -272,7 +289,7 @@ async function createPlanService(options:FactoryServiceOptions,checkParent:()=>P
        if(!reason)throw new Error('Missing blocker details.');
        progress.status='blocked';progress.message=reason;s.runState='blocked';break;
       }
-      text(exact(value,['summary']).summary,8192,1);
+      implementationSummary=text(exact(value,['summary']).summary,MAX_FACTORY_IMPLEMENTATION_SUMMARY_BYTES,1).trim();
      }catch{progress.status='blocked';progress.message='The provider returned an invalid task result. Review the task and try again.';s.runState='blocked';break;}
      progress.status='verifying';progress.message='Running the approved checks.';const verificationActivity=setStage('verifying');await session.save();let stableReceipts:VerificationReceipt[]=[];let finalSnapshot:FactorySnapshot|null=null;
      // At most three complete command sweeps: a source-changing check invalidates every earlier receipt.
@@ -306,10 +323,11 @@ async function createPlanService(options:FactoryServiceOptions,checkParent:()=>P
       setStage('saving-review');
       const receiptIds=stableReceipts.map(r=>{const id=trustedReceiptArtifacts.get(r.receiptId);if(!id)throw new Error('Missing durable native receipt provenance.');return id;});
       const last=await snapshotForRun();await fence();if(last.fingerprint!==finalSnapshot!.fingerprint)throw new Error('Final source changed after last verification receipt; blocked, no stale review publication.');
-      const m=(await check())!;const previous=s.rework[task.id];const revision=await createTaskRevision(store,{taskId:task.id,previousRevisionId:previous,beforeSnapshotId:before.id,afterSnapshotId:last.id,receiptIds,artifactIds:m.artifactIds});await fence();
+      const m=(await check())!;const previous=s.rework[task.id];const revision=await createTaskRevision(store,{taskId:task.id,previousRevisionId:previous,beforeSnapshotId:before.id,afterSnapshotId:last.id,receiptIds,artifactIds:m.artifactIds,implementationSummary:implementationSummary||undefined});await fence();
       // Recheck final source after immutable evidence construction as well as immediately before queueing.
       const publishTree=await snapshotForRun();await fence();if(publishTree.fingerprint!==last.fingerprint)throw new Error('Source changed during review construction; no stale queue publication.');
       await persistManifest({...m,state:'readyforreview',revisionIds:[...m.revisionIds,revision.id]});
+      rememberCompletion(revision);
       taskLog.add('Revision saved for review');
       s.baseline=last.fingerprint;progress.status='readyforreview';progress.message='Checks passed. Revision saved for review.';delete s.rework[task.id];succeeded=true;break;
      }
@@ -338,8 +356,8 @@ async function createPlanService(options:FactoryServiceOptions,checkParent:()=>P
   isBusy:()=>!!job||!!controller||s.runState==='running'||s.runState==='stopping',
   async runProgress(){
    if(!alive())throw new Error('Factory repository session disposed or obsolete.');
-   const {runState,activeTaskId,tasks}=s;
-   return activity&&(runState==='running'||runState==='stopping')?copy({...activity,runState,activeTaskId,tasks}):null;
+   const {runState,activeTaskId}=s;
+   return activity&&(runState==='running'||runState==='stopping')?copy({...activity,runState,activeTaskId,tasks:taskProgress()}):null;
   },
   async taskActivity(taskId){
    if(!alive())throw new Error('Factory repository session disposed or obsolete.');

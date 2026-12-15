@@ -385,6 +385,12 @@
               <button [disabled]="!!factoryWorkbench?.pending() || !!factoryWorkbench?.running() || factoryWorkbench?.currentDecision()==='accepted'" (click)="decideCreationReview('accepted')">Approve</button>
             </div>
           </div>
+          @if (revision.summary.implementationSummary; as implementationSummary) {
+            <details class="creation-review-summary">
+              <summary>{{revision.summary.previousRevisionId?'Rework summary':'Implementation summary'}}</summary>
+              <p>{{implementationSummary}}</p>
+            </details>
+          }
           @if (creationReviewError() || factoryWorkbench?.error()) {
             <p class="creation-comparison-error" role="alert">{{ creationReviewError() || factoryWorkbench?.error() }}</p>
           }

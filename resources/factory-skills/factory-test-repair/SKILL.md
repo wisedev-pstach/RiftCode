@@ -20,3 +20,5 @@ Return only a JSON object in one of these forms:
 - `{"blockedReason":"Describe the concrete blocker and how to resolve it"}` when the task is Blocked. Keep the reason under 600 characters.
 
 Rift reruns verification against the updated files before queuing the revision for review.
+
+Write the summary for the reviewer in two or three short, plain-text sentences. Describe what the task now changes, including the repair and any review feedback addressed.

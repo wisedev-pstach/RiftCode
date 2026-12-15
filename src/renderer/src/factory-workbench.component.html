@@ -236,7 +236,13 @@
   <div class="status-row" [class.active]="running() && task.id===state()!.activeTaskId">
    <div>
     <strong>{{task.title}}</strong>
-    @if(task.status!=='pending' && task.id!==state()!.activeTaskId && task.message!==state()!.message){<div class="muted task-message">{{task.message}}</div>}
+    @if(!task.completion && task.status!=='pending' && task.id!==state()!.activeTaskId && task.message!==state()!.message){<div class="muted task-message">{{task.message}}</div>}
+    @if(task.completion;as completion){
+     <details class="task-completion">
+      <summary [attr.aria-label]="(completion.reworked?'Rework summary for ':'Implementation summary for ')+task.title">{{completion.reworked?'Rework summary':'Implementation summary'}}</summary>
+      <p>{{completion.summary}}</p>
+     </details>
+    }
    </div>
    <div class="task-run-controls">
     <small>{{running() && task.id===state()!.activeTaskId && task.status==='pending'?'Preparing':task.status==='pending' && recoveryNeeded()?'Waiting':taskLabels[task.status]}}</small>

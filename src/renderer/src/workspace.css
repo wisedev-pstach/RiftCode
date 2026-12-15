@@ -78,6 +78,9 @@ rift-ai-terminal .tracked-composer .primary-button { min-width:110px; height:32p
 .creation-comparison-actions { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
 .creation-comparison button:disabled { opacity:.55; cursor:default; }
 .creation-comparison-error { margin:0; padding:8px 16px; }
+.creation-review-summary { flex:none; padding:6px 16px; border-bottom:1px solid var(--ws-line); color:var(--ws-muted); font-size:12px; }
+.creation-review-summary summary { width:fit-content; cursor:pointer; }
+.creation-review-summary p { margin:6px 0 2px; max-height:140px; overflow:auto; overflow-wrap:anywhere; white-space:pre-wrap; color:var(--ws-text); }
 @container(max-width:600px) { .tracked-composer small { max-width:160px; } }
 .terminal-context-strip { display:flex; flex:none; flex-wrap:wrap; align-items:center; gap:6px; padding:10px 16px; border-bottom:1px solid var(--ws-line); }
 .terminal-context-strip small { margin-left:auto; color:var(--ws-muted); font-size:11px; }
