@@ -2,7 +2,7 @@ import {posix,win32} from 'node:path';
 import type {FactoryExecutable, FactoryProvider, FactoryProviderCapability, FactoryProviderPlan, FactoryProviderPlanInput, FactoryProviderCapture, FactoryProviderOutput, FactoryProviderEvent, FactoryProviderIntent} from '../../shared/factory-provider';
 import {factoryPlanningConsents} from '../../shared/factory-provider';
 import {isCodexProjectInstructionWarning} from '../codex-diagnostics';
-import {commandName,exitDetail,expectedCommandOutcome} from './diagnostics';
+import {commandName,exitDetail,expectedCommandOutcome,withoutDotnetPipeDenial} from './diagnostics';
 
 export function factoryProviderCapability(provider:FactoryProvider):FactoryProviderCapability {
   const common={provider,mayExecuteProviderConfiguration:true as const,autonomousCompletionGuaranteed:false as const};
@@ -124,9 +124,14 @@ export function parseFactoryProviderOutput(provider:FactoryProvider,capture:Fact
       if(type==='error'&&isCodexProjectInstructionWarning(notice))continue;
       if(type==='item.completed'&&item.type==='error'&&isCodexProjectInstructionWarning(item.message))continue;
       // Agent replies, reasoning, and successful file reads are data, not permission diagnostics.
+      // The .NET build host can fail to bind its own socket during an optional
+      // provider-side check. Keep its failure visible without treating its stack
+      // trace as a provider denial. Rift runs the approved checks independently.
+      const commandOutput=item.type==='command_execution'&&item.exit_code!==0&&typeof item.aggregated_output==='string'
+        ?withoutDotnetPipeDenial(item.aggregated_output):undefined;
       const diagnostics=type==='error'||type==='turn.failed'||type==='system'?[notice]:
         item.type==='error'?[item.message]:type==='item.completed'?[typeof item.error==='string'?item.error:record(item.error).message,
-          item.type==='command_execution'&&item.exit_code!==0?item.aggregated_output:undefined]:[];
+          commandOutput]:[];
       if(diagnostics.some(value=>typeof value==='string'&&(PERMISSION_DIAGNOSTIC.test(value)||AUTH_TRUST_DIAGNOSTIC.test(value))))blocked=true;
       if(diagnostics.some(value=>typeof value==='string'&&AUTH_TRUST_DIAGNOSTIC.test(value)))accessDiagnostic=true;
     }

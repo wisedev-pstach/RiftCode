@@ -22,6 +22,14 @@ export function expectedCommandOutcome(name:string|undefined,exitCode:unknown):s
  if(name==='rg'||name==='grep')return 'no matches';
 }
 
+const dotnetSocketDenial=/\bSystem\.Net\.Sockets\.SocketException \((?:13|10013)\): Permission denied\b/gi;
+const dotnetNamedPipeStack=/\bat System\.IO\.Pipes\.NamedPipeServerStream\./;
+
+/** Leave other permission diagnostics in the output for the provider parser. */
+export function withoutDotnetPipeDenial(output:string):string{
+ return dotnetNamedPipeStack.test(output)?output.replace(dotnetSocketDenial,''):output;
+}
+
 /** Report recognized causes and diagnostic codes without copying command output. */
 export function exitDetail(exitCode:unknown,output?:unknown):string|undefined{
  const status=typeof exitCode==='number'&&Number.isSafeInteger(exitCode)?`exit code ${exitCode}`:undefined;
@@ -33,6 +41,7 @@ export function exitDetail(exitCode:unknown,output?:unknown):string|undefined{
   /\berror ENDOFLINE\b/i.test(output)?'line-ending mismatch (ENDOFLINE)':
   config?'missing configuration section '+config:
   pythonError?'Python '+pythonError:
+  dotnetNamedPipeStack.test(output)&&output.search(dotnetSocketDenial)!==-1?'.NET build host pipe access denied':
   /\b(?:permission denied|operation not permitted|not authorized)\b/i.test(output)?'access denied':
   /\b(?:command not found|executable file not found)\b/i.test(output)?'command unavailable':
   /\b(?:no such file or directory|file not found)\b/i.test(output)?'file or directory missing':

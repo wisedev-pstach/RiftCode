@@ -149,6 +149,8 @@ test('a recovered Codex command failure remains visible while Rift independently
   emit({type:'thread.started',thread_id:'codex-fixture'});
   emit({type:'turn.started'});
   emit({type:'item.completed',item:{id:'probe',type:'command_execution',command:'dotnet build',status:'failed',exit_code:1,aggregated_output:'error CS0012: Missing reference'}});
+  emit({type:'item.completed',item:{id:'format',type:'command_execution',command:'dotnet format',status:'failed',exit_code:1,
+   aggregated_output:'System.Net.Sockets.SocketException (13): Permission denied\n   at System.IO.Pipes.NamedPipeServerStream.SharedServer..ctor(String path)'}});
   emit({type:'item.completed',item:{id:'python',type:'command_execution',command:'python3 render.py',status:'failed',exit_code:1,error:{message:'Command exited unsuccessfully'},aggregated_output:"KeyError: 'SchemaName'"}});
   emit({type:'error',message:'A previous command was cancelled.'});
   console.error('2026-12-14T19:45:42Z ERROR codex_core::tools: write_stdin failed because stdin is closed');
@@ -170,6 +172,7 @@ test('a recovered Codex command failure remains visible while Rift independently
   assert.equal(finished.reviews.length,1);
   const activity=await service.taskActivity!('a');
   assert.ok(activity.some(entry=>entry.label==='Run command'&&entry.detail==='dotnet build'&&entry.result==='exit code 1 · build error CS0012'&&entry.status==='failed'));
+  assert.ok(activity.some(entry=>entry.detail==='dotnet format'&&entry.result==='exit code 1 · .NET build host pipe access denied'&&entry.status==='failed'));
   assert.ok(activity.some(entry=>entry.detail==='python3'&&entry.result==='exit code 1 · Python KeyError'&&entry.status==='failed'));
   assert.ok(activity.some(entry=>entry.label==='Run verification check'&&entry.status==='done'));
  }finally{await service.disposeAsync();await f.cleanup();}

@@ -50,6 +50,18 @@ test('Codex can recover a command failure in an implementation turn but permissi
   assert.equal(result({type:'mcp_tool_call',status:'failed',error:{message:'Tool unavailable'}}).status,'candidate');
   assert.equal(result({type:'mcp_tool_call',status:'failed',error:{message:'Permission denied'}}).status,'blocked');
 });
+test('a completed Codex turn survives a .NET build host named-pipe failure',()=>{
+  const command={type:'command_execution',command:'dotnet format',status:'failed',exit_code:1,aggregated_output:[
+    'Unhandled exception: The build host was started but we were unable to connect to its pipe.',
+    'Unhandled exception. System.Net.Sockets.SocketException (13): Permission denied',
+    '   at System.IO.Pipes.NamedPipeServerStream.SharedServer..ctor(String path)'
+  ].join('\n')};
+  const result=(item:object,end=codexEnd)=>parseFactoryProviderOutput('codex',{stdout:jsonl(...codexStart,{type:'item.completed',item},...end),exitCode:0});
+  assert.equal(result(command).status,'candidate');
+  assert.equal(result({...command,status:'denied'}).status,'blocked');
+  assert.equal(result({...command,aggregated_output:command.aggregated_output+'\nOperation not permitted'}).status,'blocked');
+  assert.match(result(command,[]).reason,/dotnet failed \(exit code 1 · \.NET build host pipe access denied\).*did not finish/);
+});
 test('Codex tool and logger diagnostics do not replace the completed turn or the actual failure reason',()=>{
   const toolError={type:'item.completed',item:{type:'command_execution',command:'python3 render.py',
     status:'failed',exit_code:1,error:{message:'Command exited unsuccessfully'},aggregated_output:"KeyError: 'SchemaName'"}};
