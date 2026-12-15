@@ -29,6 +29,7 @@ import type {DevOpsApi,DevOpsPullRequest,DevOpsPushItem,DevOpsThread} from '../.
 import { AiTerminalComponent } from './ai-terminal.component';
 import { repositoryNameError } from '../../shared/repository-name';
 import { FactoryWorkbench } from './factory-workbench.component';
+import { MAX_FACTORY_REVIEW_COMMENT_BYTES, type FactoryReviewInput, type FactoryReviewView } from '../../shared/factory-api';
 import { SearchableSelectComponent } from './searchable-select.component';
 import type { SourceLocation } from '../../shared/terminal';
 import { aggregateFolderStatuses } from "./folder-status";
@@ -615,12 +616,25 @@ export class AppComponent implements OnInit, OnDestroy {
   });
   readonly workflow = signal<'home' | 'creation' | 'review'>(this.factoryApi ? 'home' : 'review');
   readonly factoryVisited = signal(false);
-  private readonly creationReviewRoot = signal<string|null>(null);
-  readonly creationReviewActive = computed(() => {
-    const root=this.creationReviewRoot();
-    return !!root&&this.workflow()==='review'&&this.repository()?.root===root;
-  });
-  readonly standardReviewVisible = computed(() => this.workflow()==='review'&&!this.creationReviewActive());
+  readonly creationReview = signal<FactoryReviewView|null>(null);
+  readonly creationReviewError = signal('');
+  private standardReview: {
+    key: string|null;
+    notes: ReviewNote[];
+    selectedNotes: string[];
+    reviewed: string[];
+    path: string|null;
+    sidebar: SidebarView;
+    commentsOpen: boolean;
+    terminalOpen: boolean;
+    reviewWorkbenchOpen: boolean;
+    prompt: PromptSummary|null;
+    fileFilter: string;
+    hideReviewed: boolean;
+    hiddenKinds: ReadonlySet<string>;
+    contextOpen: boolean;
+  }|null = null;
+  readonly standardReviewVisible = computed(() => this.workflow()==='review'&&!this.creationReview());
   readonly creationCheckout = signal<{phase:'loading'|'confirm'|'switching'|'error';state?:GitWorkspaceState;message?:string}|null>(null);
   private creationCheckoutRequest=0;
   @ViewChild(FactoryWorkbench) factoryWorkbench?: FactoryWorkbench;
@@ -634,14 +648,122 @@ export class AppComponent implements OnInit, OnDestroy {
     }
     this.showWorkflow(mode);
   }
-  openCreationReview(repositoryRoot:string):void {
-    if(this.workflow()==='creation'&&this.repository()?.root===repositoryRoot)this.showWorkflow('review',repositoryRoot);
+  openCreationReview(view:FactoryReviewView):void {
+    if(this.workflow()!=='creation'||this.repository()?.root!==view.revision.scope.canonicalRoot)return;
+    this.showWorkflow('review');
+    this.standardReview={
+      key:this.reviewSessionStorageKey(),notes:this.notes(),selectedNotes:this.selectedNoteIds(),reviewed:this.reviewedFiles(),
+      path:this.selectedPath(),sidebar:this.sidebarView(),commentsOpen:this.reviewSidebarOpen(),
+      terminalOpen:this.terminalOpen(),reviewWorkbenchOpen:this.reviewWorkbenchOpen(),
+      prompt:this.promptReview(),fileFilter:this.fileFilter(),hideReviewed:this.hideReviewed(),hiddenKinds:this.hiddenKinds(),
+      contextOpen:this.contextPanelOpen()
+    };
+    this.creationReview.set(view);
+    this.creationReviewError.set('');
+    this.notes.set([]);
+    this.selectedNoteIds.set([]);
+    this.reviewedFiles.set([]);
+    try {
+      const saved=JSON.parse(localStorage.getItem(this.creationReviewKey(view))??'{}');
+      if(Array.isArray(saved.notes))this.notes.set(saved.notes.filter(isReviewNote).filter((note:ReviewNote)=>note.comparisonId===view.revision.id));
+      if(Array.isArray(saved.reviewed))this.reviewedFiles.set(saved.reviewed.filter((path:unknown)=>typeof path==='string'));
+    } catch { /* Start with an empty review when saved comments cannot be read. */ }
+    this.reviewMessage.set('');
+    this.sidebarView.set('changes');
+    this.promptReview.set(null);
+    this.fileFilter.set('');
+    this.hideReviewed.set(false);
+    this.hiddenKinds.set(new Set());
+    this.contextPanelOpen.set(false);
+    this.editMode.set(false);
+    this.closeRepositorySearch();
+    this.showDiff();
+    this.terminalOpen.set(false);
+    this.selectReviewComparisonFile(view.changes[0]?.path??null);
   }
-  private showWorkflow(mode:'home'|'creation'|'review',creationReviewRoot:string|null=null):void {
+  private creationReviewKey(view:FactoryReviewView):string {
+    const scope=view.revision.scope;
+    return JSON.stringify(['rift:creation-review',scope.canonicalRoot,scope.workspaceId,view.revision.id]);
+  }
+  private selectReviewComparisonFile(path:string|null):void {
+    this.toolsMenu.set(null);
+    this.noteComposerOpen.set(false);
+    this.selectedRange.set(null);
+    this.allChangesSelected.set(false);
+    this.patchRequest++;
+    this.highlightRequest++;
+    this.repositoryViewRequest++;
+    this.repositoryFileView.set(null);
+    this.repositoryFileLoading.set(false);
+    this.repositoryFileError.set(null);
+    this.patch.set(null);
+    this.highlightedRows.set(null);
+    this.selectedPath.set(null);
+    this.activeLinkedNoteId.set(null);
+    if(path)this.selectFile(path);
+  }
+  private closeCreationReview(restoreFile=true):void {
+    const standard=this.standardReview;
+    if(!this.creationReview()||!standard)return;
+    this.creationReview.set(null);
+    this.standardReview=null;
+    this.creationReviewError.set('');
+    if(standard.key===this.reviewSessionStorageKey()){
+      this.notes.set(standard.notes);
+      this.selectedNoteIds.set(standard.selectedNotes);
+      this.reviewedFiles.set(standard.reviewed);
+      this.promptReview.set(standard.prompt);
+    }else{
+      this.loadReviewSession();
+    }
+    this.reviewMessage.set('');
+    this.sidebarView.set(standard.sidebar);
+    this.fileFilter.set(standard.fileFilter);
+    this.hideReviewed.set(standard.hideReviewed);
+    this.hiddenKinds.set(standard.hiddenKinds);
+    this.contextPanelOpen.set(standard.contextOpen);
+    this.reviewSidebarOpen.set(standard.commentsOpen);
+    if(restoreFile){
+      const path=this.comparisonFiles().some(file=>file.path===standard.path)?standard.path:this.comparisonFiles()[0]?.path??null;
+      this.selectReviewComparisonFile(path);
+    }
+    this.terminalOpen.set(standard.terminalOpen);
+    this.reviewWorkbenchOpen.set(standard.reviewWorkbenchOpen);
+  }
+  async decideCreationReview(decision:FactoryReviewInput['decision']):Promise<void> {
+    const view=this.creationReview(),workbench=this.factoryWorkbench;
+    if(!view||!workbench||workbench.running()||workbench.pending())return;
+    const comment=decision==='changesrequested'?this.notes().filter(note=>!note.done)
+      .map(note=>{
+        const location=note.filePath?`${note.filePath}:${note.startLine}${note.endLine===note.startLine?'':`-${note.endLine}`}`:'Whole revision';
+        return `${location}\n${note.content}`;
+      }).join('\n\n'):'';
+    if(decision==='changesrequested'&&!comment){
+      this.reviewSidebarOpen.set(true);
+      this.creationReviewError.set('Add a comment to the diff before requesting changes.');
+      return;
+    }
+    if(new TextEncoder().encode(comment).length>MAX_FACTORY_REVIEW_COMMENT_BYTES){
+      this.creationReviewError.set('Shorten the active comments before requesting changes.');
+      return;
+    }
+    this.creationReviewError.set('');
+    await workbench.decide(decision,comment);
+  }
+  async queueCreationRework():Promise<void> {
+    const view=this.creationReview(),workbench=this.factoryWorkbench;
+    if(!view||!workbench||workbench.running()||workbench.pending())return;
+    await workbench.rework();
+    if(this.creationReview()===view&&!workbench.error()){
+      workbench.selectStep('run');
+      this.selectWorkflow('creation');
+    }
+  }
+  private showWorkflow(mode:'home'|'creation'|'review'):void {
     if(mode!==this.workflow())this.invalidateRepositoryCreation();
+    this.closeCreationReview();
     this.clearCreationCheckout();
     if (mode === 'creation') this.factoryVisited.set(true);
-    this.creationReviewRoot.set(creationReviewRoot);
     this.workflow.set(mode);
   }
   private clearCreationCheckout():void {
@@ -701,7 +823,7 @@ export class AppComponent implements OnInit, OnDestroy {
   /** The pull request being opened and how far that has got; drives the blocking progress overlay. */
   readonly devopsOpening=signal<{pr:DevOpsPullRequest;step:number}|null>(null);
   readonly devopsOpenSteps=['Checking out the branch','Loading the comparison','Fetching comments and description'];
-  readonly activeDevopsPr=computed(()=>{const pr=this.devopsPr(),repo=this.repository();return pr&&repo&&repo.branch===pr.source?pr:null;});
+  readonly activeDevopsPr=computed(()=>{const pr=this.devopsPr(),repo=this.repository();return !this.creationReview()&&pr&&repo&&repo.branch===pr.source?pr:null;});
   readonly devopsMode=computed(()=>!!this.activeDevopsPr());
   readonly pushDialog=signal<{entries:PushEntry[];chosen:ReadonlySet<string>;sending:boolean;error:string|null}|null>(null);
   readonly proposalDialog=signal<{proposals:(PrCommentProposal&{added:boolean})[]}|null>(null);
@@ -1041,7 +1163,7 @@ export class AppComponent implements OnInit, OnDestroy {
   readonly reviewedFiles = signal<string[]>([]);
   readonly reviewedFileCount = computed(() => {
     if(this.promptReview())return 0;
-    const paths = new Set(this.repository()?.files.map((file) => file.path) ?? []);
+    const paths = new Set(this.comparisonFiles().map((file) => file.path));
     return this.reviewedFiles().filter((path) => paths.has(path)).length;
   });
   readonly clearSessionArmed = signal(false);
@@ -1134,6 +1256,10 @@ export class AppComponent implements OnInit, OnDestroy {
     return line!==undefined && line>=target.line && line<=(target.endLine??target.line);
   }
   async navigateTerminalSource(location: SourceLocation, origin:'review'|'agent'|'context'='agent'): Promise<void> {
+    if(this.creationReview()){
+      if(this.comparisonFiles().some(file=>file.path===location.path))this.selectFile(location.path);
+      return;
+    }
     this.pendingOrdinarySource = null;
     const root=this.repository()?.root,token=this.repositoryToken;
     const request=++this.repositoryViewRequest;
@@ -1208,8 +1334,17 @@ export class AppComponent implements OnInit, OnDestroy {
     return (context.details.trim() ? 1 : 0) + context.links.length + context.resources.length;
   });
   readonly promptReview=signal<PromptSummary|null>(null);
-  readonly comparisonFiles=computed(()=>this.promptReview()?.files??this.repository()?.files??[]);
+  readonly comparisonFiles=computed<ChangedFile[]>(()=>{
+    const revision=this.creationReview();
+    if(!revision)return this.promptReview()?.files??this.repository()?.files??[];
+    const counts=new Map(revision.fileStats?.map(({path,...count})=>[path,count]));
+    return revision.changes.map(file=>({
+      path:file.path,status:file.status,binary:file.binary,
+      additions:counts.get(file.path)?.additions??0,deletions:counts.get(file.path)?.deletions??0
+    }));
+  });
   openPromptReview(summary:PromptSummary):void{
+    if(this.creationReview())return;
     this.promptReview.set(summary);this.sidebarView.set('changes');this.editMode.set(false);this.fileFilter.set('');this.hideReviewed.set(false);this.showDiff();this.selectedPath.set(null);
     const path=summary.files[0]?.path;if(path)this.selectFile(path);else this.patch.set(null);
   }
@@ -1263,25 +1398,27 @@ export class AppComponent implements OnInit, OnDestroy {
   /** The kind filter applies to the Explorer too (only while a context exists). */
   private kindVisible(path:string): boolean {const hidden=this.hiddenKinds();return !this.contextKinds()||!hidden.size||!hidden.has(this.kindOf(path));}
   readonly explorerEntries = computed(() => buildExplorerEntries(
-    (this.explorerShowAll() ? this.repositoryPaths() : []).filter(path => this.kindVisible(path)),
+    (this.showFullExplorer() ? this.repositoryPaths() : []).filter(path => this.kindVisible(path)),
     this.comparisonFiles().filter(file => this.kindVisible(file.path)),
     this.expandedExplorerFolders(),
     this.explorerFilterPatterns()
   ));
   readonly explorerFolderPaths = computed(() => explorerFolderPaths(
-    this.explorerShowAll() ? this.repositoryPaths() : [],
+    this.showFullExplorer() ? this.repositoryPaths() : [],
     this.comparisonFiles()
   ));
   readonly explorerAllCollapsed = computed(() => {
     const expanded = this.expandedExplorerFolders();
     return !this.explorerFolderPaths().some((path) => expanded.has(path));
   });
-  readonly explorerFileCount = computed(() => this.explorerShowAll()
-    ? new Set([...this.repositoryPaths(), ...(this.repository()?.files.map((file) => file.path) ?? [])]).size
-    : this.repository()?.files.length ?? 0);
+  readonly showFullExplorer = computed(() => !this.creationReview() && this.explorerShowAll());
+  readonly explorerFileCount = computed(() => this.showFullExplorer()
+    ? new Set([...this.repositoryPaths(), ...this.comparisonFiles().map(file=>file.path)]).size
+    : this.comparisonFiles().length);
   /** Files left by the name filter and the kind filter (counted directly: folders may be collapsed). */
   readonly explorerVisibleFileCount = computed(() => {
-    const paths=this.explorerShowAll()?new Set([...this.repositoryPaths(),...(this.repository()?.files.map(file=>file.path)??[])]):new Set(this.repository()?.files.map(file=>file.path)??[]);
+    const changed=this.comparisonFiles().map(file=>file.path);
+    const paths=this.showFullExplorer()?new Set([...this.repositoryPaths(),...changed]):new Set(changed);
     let count=0;for(const path of paths)if(this.explorerShows(path))count++;return count;});
   /** Whether the Explorer shows a path under the current name and kind filters. */
   explorerShows(path:string): boolean {const patterns=this.explorerFilterPatterns();return this.kindVisible(path)&&(!patterns.length||patterns.some(pattern=>pattern.test(path)));}
@@ -1292,7 +1429,7 @@ export class AppComponent implements OnInit, OnDestroy {
   readonly explorerFolderReviewStates = computed(() => {
     const states = new Map<string, FolderReviewState>();
     const reviewed = new Set(this.reviewedFiles());
-    for (const file of this.repository()?.files ?? []) {
+    for (const file of this.comparisonFiles()) {
       if (!this.explorerShows(file.path)) continue;
       const parts = file.path.split("/").slice(0, -1);
       let folder = "";
@@ -1375,7 +1512,7 @@ export class AppComponent implements OnInit, OnDestroy {
     return this.rows().slice(start, end + 1).filter((row) => this.isSelectable(row)).length;
   });
   readonly selectionLabel = computed(() => {
-    if (this.allChangesSelected()) return `${this.repository()?.files.length ?? 0} files selected`;
+    if (this.allChangesSelected()) return `${this.comparisonFiles().length} files selected`;
     const range = this.selectedRange();
     const count = this.selectedLineCount();
     if (!range || count === 0) return "Select one or more changed lines";
@@ -1724,10 +1861,11 @@ export class AppComponent implements OnInit, OnDestroy {
     if (view !== "explorer") return;
     const selectedPath = this.selectedPath();
     if (selectedPath) this.revealExplorerPath(selectedPath);
-    if (this.explorerShowAll() && (this.repositoryPaths().length === 0 || this.repositoryPathsError())) void this.loadRepositoryPaths();
+    if (!this.creationReview() && this.explorerShowAll() && (this.repositoryPaths().length === 0 || this.repositoryPathsError())) void this.loadRepositoryPaths();
   }
 
   toggleExplorerShowAll(): void {
+    if(this.creationReview())return;
     this.explorerShowAll.update((showAll) => !showAll);
     this.storeSessionSetting(EXPLORER_SHOW_ALL_SESSION_KEY, String(this.explorerShowAll()));
     if (this.explorerShowAll() && (this.repositoryPaths().length === 0 || this.repositoryPathsError())) void this.loadRepositoryPaths();
@@ -2094,12 +2232,12 @@ export class AppComponent implements OnInit, OnDestroy {
     this.allChangesSelected.set(false);
     this.resetHorizontalScroll();
     void this.loadPatch(path);
-    void this.loadEditableFile(path);
+    if(!this.creationReview())void this.loadEditableFile(path);
   }
 
   /* Checkpoint comparisons are read-only snapshots, never the current worktree. */
   toggleEditMode(): void {
-    if(this.promptReview())return;
+    if(this.promptReview()||this.creationReview())return;
     const active = !this.editMode();
     this.editMode.set(active);
     const path = this.selectedPath();
@@ -2187,7 +2325,6 @@ export class AppComponent implements OnInit, OnDestroy {
 
   @HostListener("document:keydown", ["$event"])
   handleKeyboardShortcut(event: KeyboardEvent): void {
-    if (this.creationReviewActive()) return;
     if (event.target instanceof Element && event.target.closest("rift-ai-terminal,rift-review-terminal")) return;
     if (!(event.ctrlKey || event.metaKey)) return;
     if (event.key.toLowerCase() === "f") {
@@ -2255,6 +2392,7 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   openRepositorySearch(): void {
+    if(this.creationReview())return;
     this.repositorySearchOpen.set(true);
     this.repositorySearchError.set(null);
     requestAnimationFrame(() => {
@@ -2323,6 +2461,10 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   private async openRepositoryPath(path: string): Promise<void> {
+    if(this.creationReview()){
+      if(this.comparisonFiles().some(file=>file.path===path))this.selectFile(path);
+      return;
+    }
     if(this.promptReview()?.files.some(file=>file.path===path)){this.selectFile(path);return;}
     this.promptReview.set(null);
     this.terminalOpen.set(this.terminalDocked()); this.sourceTarget.set(null);
@@ -2406,6 +2548,7 @@ export class AppComponent implements OnInit, OnDestroy {
     }
   }
   async saveCurrentFile(): Promise<void> {
+    if(this.creationReview())return;
     const root = this.repository()?.root;
     const repositoryToken = this.repositoryToken;
     const path = this.selectedPath();
@@ -2513,13 +2656,15 @@ export class AppComponent implements OnInit, OnDestroy {
 
   saveNote(): void {
     const repository = this.repository();
-    const context = this.selectedContext();
+    const creation=this.creationReview();
+    const general=!!creation&&this.allChangesSelected();
+    const context = general?{startIndex:0,endIndex:0,startLine:0,endLine:0,diff:''}:this.selectedContext();
     const content = this.noteDraft().trim();
     if (!repository || !context || !content) return;
     const note: ReviewNote = {
       id: crypto.randomUUID(),
-      comparisonId: repository.comparisonId,
-      filePath: this.selectedPath()!,
+      comparisonId: creation?.revision.id??repository.comparisonId,
+      filePath: general?'':this.selectedPath()!,
       startIndex: context.startIndex,
       endIndex: context.endIndex,
       startLine: context.startLine,
@@ -2536,6 +2681,7 @@ export class AppComponent implements OnInit, OnDestroy {
     this.noteDraft.set("");
     this.reviewSidebarOpen.set(true);
     this.reviewMessage.set("Note added");
+    if(creation)this.creationReviewError.set('');
   }
 
   cancelNote(): void {
@@ -2550,6 +2696,7 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   toggleFullFile(event: Event): void {
+    if(this.creationReview())return;
     if (!(event.target instanceof HTMLInputElement)) return;
     this.fullFile.set(event.target.checked);
     this.selectedRange.set(null);
@@ -2621,7 +2768,7 @@ export class AppComponent implements OnInit, OnDestroy {
     event.preventDefault();
     event.stopPropagation();
     const prefix = `${path}/`;
-    const folderFiles = this.repository()?.files.filter((file) => file.path.startsWith(prefix) && (this.sidebarView() !== "explorer" || this.explorerShows(file.path))).map((file) => file.path) ?? [];
+    const folderFiles = this.comparisonFiles().filter((file) => file.path.startsWith(prefix) && (this.sidebarView() !== "explorer" || this.explorerShows(file.path))).map((file) => file.path);
     if (folderFiles.length === 0) return;
     const reviewed = new Set(this.reviewedFiles());
     const markReviewed = folderFiles.some((file) => !reviewed.has(file));
@@ -2649,6 +2796,7 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   clearReviewSession(): void {
+    if(this.creationReview())return;
     if (!this.clearSessionArmed()) {
       this.clearSessionArmed.set(true);
       this.reviewMessage.set("Click Clear session again to confirm");
@@ -2703,8 +2851,8 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   async navigateToNote(note: ReviewNote): Promise<void> {
-    if (!note.filePath) { this.reviewMessage.set("This comment is about the whole pull request"); return; }
-    if (!this.repository()?.files.some((file) => file.path === note.filePath)) {
+    if (!note.filePath) { this.reviewMessage.set(this.creationReview()?"This comment is about the whole revision":"This comment is about the whole pull request"); return; }
+    if (!this.comparisonFiles().some((file) => file.path === note.filePath)) {
       this.reviewMessage.set("File is no longer in this comparison");
       return;
     }
@@ -3756,7 +3904,7 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   isChangedFile(path: string): boolean {
-    return this.repository()?.files.some((file) => file.path === path) ?? false;
+    return this.comparisonFiles().some((file) => file.path === path);
   }
 
   agentLabel(id: AgentId): string {
@@ -3864,9 +4012,10 @@ export class AppComponent implements OnInit, OnDestroy {
       || previousComparison !== repository.comparisonId
       || previousTargetBranch !== repository.targetBranch;
     if(comparisonChanged){this.pendingOrdinarySource=null;this.sourceTarget.set(null);this.sourceOrigin.set(null);this.highlightRequest++;this.patchRequest++;}
+    if(previousRoot!==repository.root)this.closeCreationReview(false);
     this.repository.set(repository);
+    if(this.creationReview())return;
     if (previousRoot !== repository.root) {
-      this.creationReviewRoot.set(null);
       this.clearCreationCheckout();
       this.invalidateRepositoryCreation();
       this.repositoryToken += 1;
@@ -3990,8 +4139,8 @@ export class AppComponent implements OnInit, OnDestroy {
 
   private async loadPatch(path: string, preserveSelection = false): Promise<void> {
     const request = ++this.patchRequest;
-    const root=this.repository()?.root,checkpoint=this.promptReview();
-    const current=()=>request===this.patchRequest && root===this.repository()?.root && path===this.selectedPath() && checkpoint?.viewId===this.promptReview()?.viewId;
+    const root=this.repository()?.root,checkpoint=this.promptReview(),creation=this.creationReview();
+    const current=()=>request===this.patchRequest && root===this.repository()?.root && path===this.selectedPath() && checkpoint?.viewId===this.promptReview()?.viewId && creation===this.creationReview();
     this.highlightRequest += 1;
     const previousPatch = this.patch();
     if (!preserveSelection) {
@@ -4000,7 +4149,7 @@ export class AppComponent implements OnInit, OnDestroy {
       this.resetHorizontalScroll();
     }
     try {
-      const patch = checkpoint ? await window.rift.promptPatch(checkpoint.id,path,checkpoint.viewId) : await window.rift.getFilePatch(path, this.fullFile());
+      const patch = creation ? await this.loadCreationPatch(creation,path) : checkpoint ? await window.rift.promptPatch(checkpoint.id,path,checkpoint.viewId) : await window.rift.getFilePatch(path, this.fullFile());
       if (current()) {
         if (
           preserveSelection && previousPatch?.path === patch.path
@@ -4014,6 +4163,18 @@ export class AppComponent implements OnInit, OnDestroy {
     } catch (reason) {
       if (current()) this.error.set(reason instanceof Error ? reason.message : String(reason));
     }
+  }
+
+  private async loadCreationPatch(view:FactoryReviewView,path:string):Promise<FilePatch> {
+    const file=view.changes.find(change=>change.path===path);
+    if(!file||!this.factoryApi)throw new Error('File is unavailable in this Creation revision.');
+    if(file.binary)return {path,binary:true,patch:''};
+    const artifact=view.patches?.find(patch=>patch.record.id===file.patchArtifactId)??await this.factoryApi.readArtifact(file.patchArtifactId);
+    const {scope}=view.revision;
+    if(artifact.record.id!==file.patchArtifactId||artifact.record.kind!=='patch'||artifact.record.scope.canonicalRoot!==scope.canonicalRoot||artifact.record.scope.workspaceId!==scope.workspaceId){
+      throw new Error('Saved patch does not match this Creation revision.');
+    }
+    return {path,binary:false,patch:artifact.content};
   }
 
   private requestHighlighting(): void {
@@ -4200,6 +4361,16 @@ export class AppComponent implements OnInit, OnDestroy {
   }
 
   private persistReviewSession(): boolean {
+    const creation=this.creationReview();
+    if(creation){
+      try{
+        localStorage.setItem(this.creationReviewKey(creation),JSON.stringify({notes:this.notes(),reviewed:this.reviewedFiles()}));
+        return true;
+      }catch{
+        this.reviewMessage.set('Could not save Creation review comments');
+        return false;
+      }
+    }
     const key = this.reviewSessionStorageKey();
     if (!key) return false;
     try {
@@ -4227,8 +4398,9 @@ export class AppComponent implements OnInit, OnDestroy {
 
   private formatNotes(notes = this.notes()): string {
     const repository = this.repository()!;
+    const creation = this.creationReview();
     const sections = notes.map((note, index) => {
-      const where = note.filePath ? `${note.filePath}:${note.startLine}-${note.endLine}` : "Whole pull request";
+      const where = note.filePath ? `${note.filePath}:${note.startLine}-${note.endLine}` : creation ? "Whole revision" : "Whole pull request";
       const origin = note.devops?.threadId != null
         ? ` (Azure DevOps PR comment by ${note.devops.author} · ${this.devopsStatusLabel(note.devops.status)})`
         : this.devopsMode() ? " (draft PR comment, not pushed)" : "";
@@ -4241,7 +4413,7 @@ export class AppComponent implements OnInit, OnDestroy {
     });
     return [
       `Repository: ${repository.name}`,
-      `Comparison: ${repository.comparisonLabel}`,
+      `Comparison: ${creation?.summary.title ?? repository.comparisonLabel}`,
       "",
       ...sections
     ].join("\n\n");

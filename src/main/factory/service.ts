@@ -223,6 +223,9 @@ async function createPlanService(options:FactoryServiceOptions,checkParent:()=>P
     s.activeTaskId=task.id;progress.message='Saving the workspace snapshot before implementation.';setStage('workspace-snapshot');
     taskLog.add('Preparing the workspace snapshot');
     const before=await assertBaseline(snapshotForRun,snapshot=>snapshot.fingerprint);await fence();const taskRevision=newId('attempt');let succeeded=false;let feedback:VerificationReceipt[]=[];const trustedReceiptArtifacts=new Map<string,string>();
+    const previousRevision=s.rework[task.id];
+    const reviewDecision=previousRevision?(await readTaskReview(store,previousRevision)).decisions.at(-1):undefined;
+    await fence();
     for(let attempt=1;attempt<=approval.maxTaskAttempts;attempt++){
      await gitCheck();await fence();progress.attempts=attempt;progress.status=attempt===1?'implementing':'repairing';progress.message=attempt===1?'Implementing approved task.':'Repairing from actual command evidence.';await session.save();
      const providerActivity=setStage(progress.status);
@@ -232,7 +235,8 @@ async function createPlanService(options:FactoryServiceOptions,checkParent:()=>P
      const prompt=buildFactoryTaskPrompt(skill,{
       acceptedRequirements:requirements,
       plan:JSON.stringify({id:manifest.id,draftRevision:approval.draftRevision,architecture:draft.architecture,diagram:draft.diagram,tasks:draft.tasks}),
-      taskSpec:{...task,draftRevision:approval.draftRevision,taskRevision,baselineFingerprint:before.fingerprint,checks},
+      taskSpec:{...task,draftRevision:approval.draftRevision,taskRevision,baselineFingerprint:before.fingerprint,checks,
+       ...(reviewDecision?.decision==='changesrequested'&&reviewDecision.comment?{reviewFeedback:reviewDecision.comment}:{})},
       dependencySummaries:s.tasks.filter(t=>task.dependencies.includes(t.id)).map(t=>({id:t.id,status:t.status}))
      },feedback);
      const providerLog=observeTaskProvider(approval.provider,store.scope.canonicalRoot,taskLog);
@@ -395,20 +399,32 @@ async function createPlanService(options:FactoryServiceOptions,checkParent:()=>P
   readRevision:(revisionId:string)=>{assertId(revisionId);return serial(async()=>{
    const m=await check();if(!m?.revisionIds.includes(revisionId))throw new Error('Unknown queued revision.');
    const review=await readTaskReview(store,revisionId),{revision}=review;
-   const patchIds=new Set(revision.changes.map(c=>c.patchArtifactId));
+   const filesByPatch=new Map(revision.changes.map(change=>[change.patchArtifactId,change.path]));
    const receiptIds=new Set(revision.receiptIds);
    const ids=new Set([...revision.artifactIds,...receiptIds,...revision.changes.flatMap(c=>[c.patchArtifactId,c.beforeSourceId,c.afterSourceId].filter((x):x is string=>!!x))]);
    const artifacts:FactoryArtifact[]=[],patches:FactoryArtifactView[]=[];
+   const fileStats:NonNullable<FactoryReviewView['fileStats']>=[];
    const receipts=new Map<string,VerificationReceipt>();
    let patchBudget=1024*1024;
    for(const id of ids){
     const {record,content}=await readStoredArtifact(store,id);artifacts.push(record);
-    if(patchIds.has(id)&&content.length<=patchBudget&&isUtf8(content)&&!content.includes(0)){
-     patches.push({record,content:content.toString('utf8')});patchBudget-=content.length;
+    const path=filesByPatch.get(id);
+    if(path&&isUtf8(content)&&!content.includes(0)){
+     const patch=content.toString('utf8');
+     const hunkStart=patch.indexOf('\n@@ ');
+     let additions=0,deletions=0;
+     if(hunkStart!==-1){
+      for(const line of patch.slice(hunkStart).matchAll(/^[+-]/gm)){
+       if(line[0]==='+')additions++;
+       else deletions++;
+      }
+     }
+     fileStats.push({path,additions,deletions});
+     if(content.length<=patchBudget){patches.push({record,content:patch});patchBudget-=content.length;}
     }
     if(receiptIds.has(id))receipts.set(id,JSON.parse(content.toString()));
    }
-   const result:FactoryReviewView={summary:reviewSummary(review),revision,changes:revision.changes,receipts:revision.receiptIds.map(id=>receipts.get(id)!),artifacts,patches};await check();return copy(result);
+   const result:FactoryReviewView={summary:reviewSummary(review),revision,changes:revision.changes,receipts:revision.receiptIds.map(id=>receipts.get(id)!),artifacts,patches,fileStats};await check();return copy(result);
   });},
   readArtifact:(artifactId:string)=>{assertId(artifactId);return serial(async()=>{
    const m=await check();let allowed=m?.artifactIds.includes(artifactId)??false;

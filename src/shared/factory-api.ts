@@ -29,6 +29,7 @@ export type FactoryContextSource =
   {kind:'markdown';id:string;label:string};
 export const MAX_FACTORY_CONTEXT_SOURCES=12;
 export const MAX_FACTORY_CONTEXT_MARKDOWN_BYTES=24*1024;
+export const MAX_FACTORY_REVIEW_COMMENT_BYTES=16*1024;
 export function hasFactoryBrief(draft:FactoryDraftInput):boolean{
   return !!draft.requirements.trim()||!!draft.sources?.length;
 }
@@ -142,6 +143,7 @@ export interface FactoryReviewView {
   artifacts:FactoryArtifact[];
   /** Bounded previews of saved text patches for the review workspace. */
   patches?:FactoryArtifactView[];
+  fileStats?:{path:string;additions:number;deletions:number}[];
 }
 export interface FactoryArtifactView {record:FactoryArtifact;content:string}
 /** Main owns repository/storage/executable paths and actual receipt creation. */

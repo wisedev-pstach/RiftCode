@@ -236,7 +236,42 @@ test('out-of-scope delta blocks immutable publication without resetting user wor
 
 test('external worktree changes between approval and Start require reconciliation',async()=>{const f=await fixture();const service=await createFactoryService(f.options);try{await approved(service,f.draft);await writeFile(join(f.root,'work.txt'),'external editor\n');await assert.rejects(async()=>service.start(),/External working-tree edit/);assert.equal((await service.load()).reviews.length,0);assert.equal(await readFile(join(f.root,'work.txt'),'utf8'),'external editor\n');}finally{await service.disposeAsync();await f.cleanup();}});
 
-test('explicit rework links revisions, supersedes later dependent reviews and preserves old saved sources',async()=>{const f=await fixture();const service=await createFactoryService(f.options);try{await approved(service,f.draft);await service.start();const first=await wait(service);const old=await service.readRevision(first.reviews[0].id);await service.review({revisionId:old.revision.id,decision:'changesrequested',comment:'fixture rework'});const prepared=await service.rework(old.revision.id);assert.equal(prepared.runState,'idle');assert.equal(prepared.reviews.length,2);assert.match(prepared.reviews[1].title,/needs re-review/);assert.equal(prepared.tasks[1].status,'pending');assert.equal(await readFile(join(f.root,'work.txt'),'utf8'),'B-good\n');await service.start();const final=await wait(service);assert.equal(final.runState,'completed',final.message);assert.equal(final.reviews.length,4);assert.equal(final.reviews[2].previousRevisionId,first.reviews[0].id);assert.equal(final.reviews[3].previousRevisionId,first.reviews[1].id);assert.equal((await service.readArtifact(old.changes[0].afterSourceId!)).content,'A-good\n');assert.deepEqual((await service.readRevision(old.revision.id)).revision,old.revision);}finally{await service.disposeAsync();await f.cleanup();}});
+test('explicit rework passes anchored feedback to its task and preserves old saved sources',async()=>{
+ const location='work.txt:1\nKeep the review marker.';
+ const f=await fixture(`let prompt='';process.stdin.on('data',chunk=>prompt+=chunk);
+ process.stdin.on('end',()=>{
+  const {taskSpec}=JSON.parse(prompt.slice(prompt.indexOf('\\n{"acceptedRequirements"')+1));
+  const output=taskSpec.id.toUpperCase()+'-good\\n'+(taskSpec.reviewFeedback??'');
+  require('node:fs').writeFileSync('work.txt',output);
+  console.log(JSON.stringify({type:'result',subtype:'success',is_error:false,session_id:'fixture-only',result:JSON.stringify({summary:'Harmless process fixture'})}));
+ });`);
+ const service=await createFactoryService(f.options);
+ try{
+  await approved(service,f.draft);
+  await service.start();
+  const first=await wait(service);
+  assert.equal(first.runState,'completed',first.message);
+  const old=await service.readRevision(first.reviews[0].id);
+  await service.review({revisionId:old.revision.id,decision:'changesrequested',comment:location});
+  const prepared=await service.rework(old.revision.id);
+  assert.equal(prepared.runState,'idle');
+  assert.equal(prepared.reviews.length,2);
+  assert.match(prepared.reviews[1].title,/needs re-review/);
+  assert.equal(prepared.tasks[1].status,'pending');
+  assert.equal(await readFile(join(f.root,'work.txt'),'utf8'),'B-good\n');
+  await service.start();
+  const final=await wait(service);
+  assert.equal(final.runState,'completed',final.message);
+  assert.equal(final.reviews.length,4);
+  assert.equal(final.reviews[2].previousRevisionId,first.reviews[0].id);
+  assert.equal(final.reviews[3].previousRevisionId,first.reviews[1].id);
+  const reworked=await service.readRevision(final.reviews[2].id);
+  assert.equal((await service.readArtifact(reworked.changes[0].afterSourceId!)).content,'A-good\n'+location);
+  assert.equal(await readFile(join(f.root,'work.txt'),'utf8'),'B-good\n');
+  assert.equal((await service.readArtifact(old.changes[0].afterSourceId!)).content,'A-good\n');
+  assert.deepEqual((await service.readRevision(old.revision.id)).revision,old.revision);
+ }finally{await service.disposeAsync();await f.cleanup();}
+});
 
 test('real Git + native fixture implements, fails check, repairs, verifies and queues TWO immutable reviews without humans; restart preserves task A',async()=>{const f=await fixture();let service:FactoryService|undefined;try{service=await createFactoryService(f.options);assert.equal((await service.load()).draftRevision,0);await approved(service,f.draft);assert.equal(await readFile(join(f.root,'work.txt'),'utf8'),'dirty baseline\n');assert.equal((await service.start()).runState,'running');const final=await wait(service);assert.equal(final.runState,'completed',final.message);assert.equal(final.reviews.length,2);assert.deepEqual(final.tasks.map(t=>t.status),['readyforreview','readyforreview']);assert.equal(final.tasks[0].attempts,2);const a=await service.readRevision(final.reviews[0].id);assert.equal(a.receipts.length,1);assert.equal(a.receipts[0].process.reason,'success');assert.equal(a.changes[0].path,'work.txt');const patch=a.patches?.find(p=>p.record.id===a.changes[0].patchArtifactId);assert.match(patch?.content??'',/-dirty baseline\n\+A-good/);assert.match((await service.readArtifact(a.changes[0].beforeSourceId!)).content,/dirty baseline/);assert.equal((await service.readArtifact(a.changes[0].afterSourceId!)).content,'A-good\n');assert.equal(await readFile(join(f.root,'work.txt'),'utf8'),'B-good\n');const savedA=JSON.stringify(a);await service.review({revisionId:a.revision.id,decision:'accepted',comment:'fixture review'});await service.disposeAsync();service=await createFactoryService(f.options);const restored=await service.readRevision(a.revision.id);assert.equal(JSON.stringify({...restored,summary:{...restored.summary,decision:'unreviewed'}}),savedA);assert.equal((await service.load()).reviews[0].decision,'accepted');assert.equal((await service.load()).draft.tasks[0].description,'Implement a');}finally{await service?.disposeAsync();await f.cleanup();}});
 // Injection labels uncertainty only after an actual harmless native verifier settles; no PID kill failure is claimed.

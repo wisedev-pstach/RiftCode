@@ -1,59 +1,3 @@
-@if(showingRevision){
- <section class="creation-review" aria-label="Creation review">
-  @if(selectedReview();as view){
-   <header class="revision-top">
-    <div class="grow">
-     <span class="revision-origin">Creation review</span><span class="pill revision-state" role="status">{{decisionLabel()}}</span>
-     <h1 id="factory-creation-review-title" tabindex="-1">{{view.summary.title}}</h1>
-    </div>
-    <div class="revision-links">
-     <button (click)="returnToQueue()">← Review queue</button>
-     <button (click)="exit.emit('review')">Standard Review</button>
-    </div>
-   </header>
-   @if(error()){<p role="alert" class="error">{{error()}}</p>}
-   <div class="revision-grid">
-    <aside class="revision-files" aria-label="Changed files">
-     <h2>Files changed ({{view.changes.length}})</h2>
-     @for(change of view.changes;track change.path){
-      <button class="revision-file" [attr.aria-label]="change.path" [attr.aria-pressed]="file()?.path===change.path && tab()==='code'"
-       [class.selected]="file()?.path===change.path && tab()==='code'" (click)="selectFile(change)" [title]="change.path">
-       <span class="file-status" [class.file-added]="change.status==='added'" [class.file-deleted]="change.status==='deleted'">{{change.status==='added'?'A':change.status==='deleted'?'D':'M'}}</span>
-       <span>{{fileName(change.path)}}@if(fileDirectory(change.path);as directory){<small>{{directory}}</small>}</span>
-      </button>
-     }@empty{<p class="muted">This revision contains no code changes.</p>}
-    </aside>
-    <section class="revision-main" aria-label="Saved revision">
-     <nav aria-label="Revision evidence">
-      <button [class.selected]="tab()==='code'" [attr.aria-pressed]="tab()==='code'" (click)="showRevisionChanges()">Changes</button>
-      @for(t of ['checks','documents','diagrams'];track t){
-       <button [class.selected]="tab()===t" [attr.aria-pressed]="tab()===t" (click)="chooseTab(t)">{{t.charAt(0).toUpperCase()+t.slice(1)}}</button>
-      }
-     </nav>
-     <section class="revision-content" [attr.aria-busy]="artifactLoading()">
-      @if(tab()==='code'){@if(file();as change){<h2 class="path">{{change.path}}</h2>}}
-      <ng-container *ngTemplateOutlet="revisionEvidence;context:{$implicit:view}" />
-      @if(artifactLoading()){<p role="status">Loading saved file…</p>}
-     </section>
-    </section>
-   </div>
-   <footer class="revision-actions">
-    <label>Review feedback<textarea rows="1" maxlength="4000" [value]="comment()" (input)="comment.set(text($event))" [disabled]="!!pending()" placeholder="Add a note or explain what should change"></textarea></label>
-    @if(running()){<small class="revision-action-note">Decisions open after the run finishes.</small>}
-    @if(pending()){<small class="revision-action-note" role="status">{{pending()}}</small>}
-    <span class="grow"></span>
-    @if(currentDecision()==='changesrequested'){
-     <button [disabled]="running() || !!pending()" (click)="rework()">Queue rework</button>
-    }
-    <button [disabled]="running() || !!pending()" (click)="decide('changesrequested')">Request changes</button>
-    <button class="primary" [disabled]="running() || !!pending() || currentDecision()==='accepted'" (click)="decide('accepted')">Approve</button>
-   </footer>
-  }@else{
-   <header><h1 class="grow">Creation review</h1><button (click)="returnToQueue()">← Review queue</button></header>
-   <p role="status">Opening saved revision…</p>
-  }
- </section>
-}@else{
 <header>
  <div class="grow creation-location">
   <strong>{{projectKind==='feature'?'Feature workspace':'New project'}}</strong>
@@ -418,19 +362,16 @@
 </footer>
 }
 
-}
 
 <ng-template #revisionEvidence let-view>
 @switch(tab()){
 @case('code'){
-@if(!showingRevision){
  <ng-container *ngTemplateOutlet="legacyRevisionFiles;context:{$implicit:view}" />
-}
 <ng-container *ngTemplateOutlet="revisionPatch" />
 }
 @case('checks'){
 @if(!view.receipts.length){<p>No independent test receipts were recorded for this revision. Provider prose is not evidence.</p>}
-@for(receipt of view.receipts;track receipt.receiptId){<details [open]="!showingRevision"><summary>{{receipt.process.commandId}} · {{receipt.checksPassed?'Passed':'Not passed'}}{{receipt.stale?' · STALE':''}}</summary>
+@for(receipt of view.receipts;track receipt.receiptId){<details open><summary>{{receipt.process.commandId}} · {{receipt.checksPassed?'Passed':'Not passed'}}{{receipt.stale?' · STALE':''}}</summary>
 <p class="mono">Receipt {{receipt.receiptId}} · {{receipt.evidenceType}}<br>Task revision {{receipt.taskRevision}}<br>Source before: {{receipt.before.fingerprint}}<br>Source after: {{receipt.after.fingerprint}}</p>
 <pre>{{receipt.process.executable}}
 argv: {{formatArgs(receipt.process.args)}}

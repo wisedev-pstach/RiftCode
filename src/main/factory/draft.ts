@@ -1,5 +1,5 @@
 import {isAbsolute} from 'node:path';
-import {MAX_FACTORY_CONTEXT_SOURCES,validFactoryContextLink,type FactoryContextSource,type FactoryDraftInput,type FactoryApprovalInput,type FactoryGenerateInput,type FactoryReviewInput} from '../../shared/factory-api';
+import {MAX_FACTORY_CONTEXT_SOURCES,MAX_FACTORY_REVIEW_COMMENT_BYTES,validFactoryContextLink,type FactoryContextSource,type FactoryDraftInput,type FactoryApprovalInput,type FactoryGenerateInput,type FactoryReviewInput} from '../../shared/factory-api';
 import type {FactoryProviderConsent} from '../../shared/factory-provider';
 import {validateVerificationCommand} from '../../shared/factory-verification';
 import {assertId} from './store';
@@ -50,5 +50,5 @@ export function validateGenerate(value:unknown):FactoryGenerateInput{
  if(v.stage!=='requirements'&&v.stage!=='architecture'&&v.stage!=='plan')throw new Error('Unknown generation stage.');
  return {...options,stage:v.stage};
 }
-export function validateReview(value:unknown):FactoryReviewInput{const v=exact(value,['revisionId','decision','comment']);assertId(v.revisionId as string);if(!['accepted','changesrequested'].includes(v.decision as string))throw new Error('Unknown review decision.');return {revisionId:v.revisionId as string,decision:v.decision as FactoryReviewInput['decision'],comment:text(v.comment,16384)};}
+export function validateReview(value:unknown):FactoryReviewInput{const v=exact(value,['revisionId','decision','comment']);assertId(v.revisionId as string);if(!['accepted','changesrequested'].includes(v.decision as string))throw new Error('Unknown review decision.');return {revisionId:v.revisionId as string,decision:v.decision as FactoryReviewInput['decision'],comment:text(v.comment,MAX_FACTORY_REVIEW_COMMENT_BYTES)};}
 export function emptyDraft():FactoryDraftInput{return {title:'',requirements:'',architecture:'',diagram:'',tasks:[],commands:[]};}

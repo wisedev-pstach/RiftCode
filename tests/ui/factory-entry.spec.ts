@@ -412,7 +412,7 @@ test('notes, source selection and docked Agent retain Enter-free routing across 
  expect(await page.evaluate(()=>(window as any).fixtureCalls.filter((c:any)=>c.start||c.stop||c.reviewSubmit))).toEqual([{start:'claude',mode:'edit'}]);
 });
 
-test('Creation queue opens saved changes in Review with Creation-only decisions',async({page})=>{
+test('Creation queue uses the existing Review workspace and sends its active comments to Creation',async({page})=>{
  await installEntryFixture(page);
  await page.addInitScript(()=>{
   const w=window as any;
@@ -423,19 +423,25 @@ test('Creation queue opens saved changes in Review with Creation-only decisions'
   const change={path:'src/implementation.ts',status:'modified',binary:false,patchArtifactId:'patch-fixture'};
   const patch={record:{id:change.patchArtifactId,kind:'patch',scope},content:'@@ -1 +1 @@\n-const exportEnabled = false;\n+const exportEnabled = true;\n'};
   const calls:{revisionId:string;decision:string;comment:string}[]=[];
-  w.creationReviewFixture={calls,artifactReads:0};
-  const state=async()=>({...await load(),runState:'completed',reviews:[{...summary}]});
+ w.creationReviewFixture={calls,artifactReads:0,rework:[]};
+ let runState='completed';
+ const state=async()=>({...await load(),runState,reviews:[{...summary}]});
   w.rift.factory={
    ...w.rift.factory,
    load:state,
    readRevision:async()=>{
     await new Promise<void>(resolve=>{w.creationReviewFixture.finish=resolve;});
-    return {summary:{...summary},revision:{id:summary.id,scope,artifactIds:[]},changes:[change],receipts:[],artifacts:[patch.record],patches:[patch]};
+    return {summary:{...summary},revision:{id:summary.id,scope,artifactIds:[]},changes:[change],receipts:[],artifacts:[patch.record],patches:[patch],fileStats:[{path:change.path,additions:1,deletions:1}]};
    },
    readArtifact:async()=>{w.creationReviewFixture.artifactReads++;return patch;},
    review:async(input:(typeof calls)[number])=>{
     calls.push(input);
     summary.decision=input.decision;
+    return state();
+   },
+   rework:async(revisionId:string)=>{
+    w.creationReviewFixture.rework.push(revisionId);
+    runState='idle';
     return state();
    }
   };
@@ -443,9 +449,20 @@ test('Creation queue opens saved changes in Review with Creation-only decisions'
  await page.goto('/');
  await page.getByRole('button',{name:'Open Review',exact:true}).click();
  const branch=page.getByRole('button',{name:'Select target comparison branch',exact:true});
- const review=page.getByRole('region',{name:'Creation review',exact:true});
+ const review=page.getByRole('region',{name:'Creation revision',exact:true});
+ const workspace=page.locator('.workspace');
+ const workspaceNode=await workspace.elementHandle();
+ const addComment=async(comment:string)=>{
+  await workspace.locator('.diff-row.addition').first().click({button:'right'});
+  await page.getByRole('menuitem',{name:'Add comment'}).click();
+  await page.getByRole('textbox',{name:'Comment',exact:true}).fill(comment);
+  await page.getByRole('button',{name:'Add comment',exact:true}).click();
+ };
  await expect(branch).toBeVisible();
  await expect(review).toHaveCount(0);
+ const back=page.locator('rift-ai-terminal').getByRole('button',{name:'Back to code',exact:true});
+ if(await back.isVisible())await back.click();
+ await addComment('Keep this in the ordinary comparison.');
  await page.getByRole('button',{name:'Workflows',exact:true}).click();
  await page.getByRole('button',{name:'Open Creation',exact:true}).click();
  await page.getByRole('button',{name:'Review queue',exact:true}).click();
@@ -453,23 +470,23 @@ test('Creation queue opens saved changes in Review with Creation-only decisions'
  await queued.click();
  await expect(page.getByText('Opening saved revision…',{exact:true})).toBeVisible();
  await page.evaluate(()=>(window as any).creationReviewFixture.finish());
- await expect(review.getByRole('heading',{name:'Add feature export'})).toBeFocused();
- await expect(review.getByRole('button',{name:'src/implementation.ts'})).toHaveAttribute('aria-pressed','true');
- await expect(review.getByText('const exportEnabled = true;',{exact:false})).toBeVisible();
+ await expect(review.getByText('From Creation',{exact:true})).toBeVisible();
+ await expect(workspace.locator('.file-row.selected')).toContainText('implementation.ts');
+ await expect(workspace.locator('.diff-row.addition')).toHaveText(/const exportEnabled = true;/);
+ expect(await page.evaluate(el=>el===document.querySelector('.workspace'),workspaceNode)).toBe(true);
  expect(await page.evaluate(()=>(window as any).creationReviewFixture.artifactReads)).toBe(0);
  await expect(branch).toBeHidden();
- await review.getByRole('textbox',{name:'Review feedback'}).fill('Use the report filters.');
+ await expect(workspace.getByText('Keep this in the ordinary comparison.',{exact:true})).toHaveCount(0);
+ await expect(page.getByRole('textbox',{name:'Review feedback'})).toHaveCount(0);
+ await addComment('Use the report filters.');
+ await addComment('This one is already resolved.');
+ await workspace.locator('.review-note').filter({hasText:'This one is already resolved.'}).getByRole('button',{name:'Mark comment done'}).click();
+ await expect(workspace.getByRole('button',{name:'Open comment: Use the report filters.'})).toBeVisible();
  await review.getByRole('button',{name:'Request changes',exact:true}).click();
  await expect(review.getByRole('status')).toHaveText('Changes requested');
- await review.getByRole('button',{name:'Approve',exact:true}).click();
- await expect(review.getByRole('status')).toHaveText('Approved');
  const decisions=await page.evaluate(()=>(window as any).creationReviewFixture.calls);
- expect(decisions.map(({revisionId,decision}:any)=>({revisionId,decision}))).toEqual([
-  {revisionId:'revision-fixture',decision:'changesrequested'},
-  {revisionId:'revision-fixture',decision:'accepted'}
- ]);
- expect(decisions[0].comment).toBe('Use the report filters.');
- await review.getByRole('button',{name:'← Review queue',exact:true}).click();
+ expect(decisions).toEqual([{revisionId:'revision-fixture',decision:'changesrequested',comment:'src/implementation.ts:1\nUse the report filters.'}]);
+ await review.getByRole('button',{name:'Review queue',exact:true}).click();
  await expect(queued).toBeVisible();
  await expect(page.getByRole('button',{name:'Request changes',exact:true})).toHaveCount(0);
  await queued.click();
@@ -477,9 +494,20 @@ test('Creation queue opens saved changes in Review with Creation-only decisions'
  await page.getByRole('button',{name:'Review mode',exact:true}).click();
  await page.evaluate(()=>(window as any).creationReviewFixture.finish());
  await expect(branch).toBeVisible();
+ await expect(workspace.getByText('Keep this in the ordinary comparison.',{exact:true})).toBeVisible();
+ await expect(workspace.getByText('Use the report filters.',{exact:true})).toHaveCount(0);
  await expect(review).toHaveCount(0);
  await expect(page.getByRole('button',{name:'Approve',exact:true})).toHaveCount(0);
  await expect(page.getByRole('button',{name:'Request changes',exact:true})).toHaveCount(0);
+ await page.getByRole('button',{name:'Workflows',exact:true}).click();
+ await page.getByRole('button',{name:'Open Creation',exact:true}).click();
+ await queued.click();
+ await expect(page.getByText('Opening saved revision…',{exact:true})).toBeVisible();
+ await page.evaluate(()=>(window as any).creationReviewFixture.finish());
+ await expect(workspace.getByText('Use the report filters.',{exact:true})).toBeVisible();
+ await review.getByRole('button',{name:'Queue rework',exact:true}).click();
+ await expect(page.getByRole('heading',{name:'Run',exact:true})).toBeVisible();
+ expect(await page.evaluate(()=>(window as any).creationReviewFixture.rework)).toEqual(['revision-fixture']);
 });
 
 test('legacy bridge without factory goes straight to retained Review',async({page})=>{

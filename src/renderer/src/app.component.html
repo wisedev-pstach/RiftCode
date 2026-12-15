@@ -183,13 +183,12 @@
       <p class="workflow-footnote">Switching workflows does not stop a running session. Creation runs only after explicit approval and Start.</p>
     </section>
     @if (factoryApi && factoryVisited()) {
-      <section class="creation-surface" [hidden]="workflow() !== 'creation' && !creationReviewActive()" [attr.inert]="workflow() !== 'creation' && !creationReviewActive() ? '' : null" [attr.aria-label]="creationReviewActive()?'Creation review workspace':'Creation workspace'">
+      <section class="creation-surface" [hidden]="workflow() !== 'creation'" [attr.inert]="workflow() !== 'creation' ? '' : null" aria-label="Creation workspace">
         <rift-factory-workbench [api]="factoryApi" [root]="repository()!.root" [repositoryLabel]="repository()!.name" [branch]="repository()!.branch" [projectKind]="factoryProject()?'project':'feature'"
-          [reviewInWorkspace]="true" [showingRevision]="creationReviewActive()" (revisionOpened)="openCreationReview($event)"
-          (returnedToQueue)="selectWorkflow('creation')" (exit)="selectWorkflow($event)" />
+          [reviewInWorkspace]="true" [showingRevision]="!!creationReview()" (revisionOpened)="openCreationReview($event)" (exit)="selectWorkflow($event)" />
       </section>
     }
-    <div class="retained-review" [hidden]="!standardReviewVisible()" [attr.inert]="!standardReviewVisible() ? '' : null">
+    <div class="retained-review" [hidden]="workflow() !== 'review'" [attr.inert]="workflow() !== 'review' ? '' : null">
     <section #workspace class="workspace" [class.context-open]="contextPanelOpen()" [class.context-full]="contextPanelOpen() && contextPanelMode()==='full'" [style.--context-width]="contextPanelWidth()+'px'" [style.--dock-height]="effectiveDockHeight() + 'px'" [class.terminal-docked]="agentDockVisible()" [class.review-open]="reviewSidebarOpen()" [class.resizing-changes]="changesPanelResizing()" [style.--changes-width]="effectiveChangesPanelWidth() + 'px'">
       <aside class="changes-panel">
         <div class="panel-title">
@@ -202,7 +201,7 @@
               <button class="file-list-options-trigger" popovertarget="file-list-options" aria-label="File list options">⋯</button>
               <div id="file-list-options" class="file-list-options" popover aria-label="File list options">
                 <button [attr.aria-pressed]="hideReviewed()" (click)="toggleHideReviewed()">{{ hideReviewed() ? 'Show reviewed files' : 'Hide reviewed files' }}</button>
-                @if (reviewSessionStarted()) { <button [disabled]="agentRunning()" (click)="clearReviewSession()" title="Clear context, notes, chats, reviewed files, and selections">{{ clearSessionArmed() ? 'Confirm clear' : 'Clear review session' }}</button> }
+                @if (reviewSessionStarted() && !creationReview()) { <button [disabled]="agentRunning()" (click)="clearReviewSession()" title="Clear context, notes, chats, reviewed files, and selections">{{ clearSessionArmed() ? 'Confirm clear' : 'Clear review session' }}</button> }
               </div>
               <button
                 class="all-changes-button"
@@ -212,14 +211,14 @@
               >All</button>
               <span class="count" [title]="kindScopedReviewedCount() + ' of ' + kindScopedFiles().length + ' files reviewed' + (kindScopedFiles().length < comparisonFiles().length ? ' (kind filter on)' : '')">{{ kindScopedReviewedCount() }}/{{ kindScopedFiles().length }}</span>
             } @else {
-              <button
+              @if(!creationReview()){<button
                 class="explorer-scope-button"
                 [class.active]="explorerShowAll()"
                 [attr.aria-pressed]="explorerShowAll()"
                 (click)="toggleExplorerShowAll()"
                 [title]="explorerShowAll() ? 'Show changed files only' : 'Show full solution'"
-              >Full</button>
-              <span class="count" [title]="explorerNarrowed() ? explorerVisibleFileCount() + ' of ' + explorerFileCount() + ' files match the filters' : explorerFileCount() + (explorerShowAll() ? ' solution files' : ' changed files')">{{ explorerNarrowed() ? explorerVisibleFileCount() + "/" + explorerFileCount() : explorerFileCount() }}</span>
+              >Full</button>}
+              <span class="count" [title]="explorerNarrowed() ? explorerVisibleFileCount() + ' of ' + explorerFileCount() + ' files match the filters' : explorerFileCount() + (showFullExplorer() ? ' solution files' : ' changed files')">{{ explorerNarrowed() ? explorerVisibleFileCount() + "/" + explorerFileCount() : explorerFileCount() }}</span>
             }
           </span>
         </div>
@@ -273,9 +272,9 @@
             ><span aria-hidden="true">⌖</span></button>
           </div>
           <div class="explorer-tree" #explorerTree aria-label="Repository files" (keydown)="handleExplorerTreeKeydown($event)">
-            @if (explorerShowAll() && repositoryPathsLoading() && repositoryPaths().length === 0) {
+            @if (showFullExplorer() && repositoryPathsLoading() && repositoryPaths().length === 0) {
               <p class="empty-copy">Loading repository files...</p>
-            } @else if (repositoryPathsError()) {
+            } @else if (showFullExplorer() && repositoryPathsError()) {
               <p class="empty-copy">{{ repositoryPathsError() }}</p>
             } @else {
               @for (entry of explorerEntries(); track entry.kind + ':' + entry.path) {
@@ -376,15 +375,32 @@
       }
       @if (!terminalOpen() || agentDockVisible()) {
       <section class="diff-panel" [attr.inert]="contextPanelOpen() && contextPanelMode()==='full' ? '' : null" [class.context-obscured]="contextPanelOpen() && contextPanelMode()==='full'">
+        @if (creationReview(); as revision) {
+          <div class="prompt-comparison creation-comparison" role="region" aria-label="Creation revision">
+            <div class="creation-comparison-title"><small>From Creation</small><strong>{{ revision.summary.title }}</strong></div>
+            <div class="creation-comparison-actions">
+              <span role="status">{{ factoryWorkbench?.pending() || (factoryWorkbench?.currentDecision()==='accepted' ? 'Approved' : factoryWorkbench?.currentDecision()==='changesrequested' ? 'Changes requested' : factoryWorkbench?.running() ? 'Decisions open after the run' : '') }}</span>
+              <button (click)="selectWorkflow('creation')">Review queue</button>
+              @if (factoryWorkbench?.currentDecision()==='changesrequested') {
+                <button [disabled]="!!factoryWorkbench?.pending() || !!factoryWorkbench?.running()" (click)="queueCreationRework()">Queue rework</button>
+              }
+              <button [disabled]="!!factoryWorkbench?.pending() || !!factoryWorkbench?.running()" (click)="decideCreationReview('changesrequested')" title="Send active comments back to Creation">Request changes</button>
+              <button [disabled]="!!factoryWorkbench?.pending() || !!factoryWorkbench?.running() || factoryWorkbench?.currentDecision()==='accepted'" (click)="decideCreationReview('accepted')">Approve</button>
+            </div>
+          </div>
+          @if (creationReviewError() || factoryWorkbench?.error()) {
+            <p class="creation-comparison-error" role="alert">{{ creationReviewError() || factoryWorkbench?.error() }}</p>
+          }
+        }
         @if (promptReview(); as prompt) { <div class="prompt-comparison" role="status" aria-label="Prompt comparison"><span>Changes since prompt {{ prompt.number }}: {{ prompt.label }} · {{ prompt.live ? 'captured live view' : 'frozen' }} · {{ prompt.files.length }} {{ prompt.files.length === 1 ? 'file' : 'files' }} · +{{ prompt.additions }} −{{ prompt.deletions }}</span><button (click)="leavePromptReview()">Repository comparison</button></div> }
         <div class="diff-toolbar">
           <div>
             <strong>{{ selectedPath() ? shortName(selectedPath()!) : "No file selected" }}</strong>
             @if (selectedPath()) { <span>{{ selectedPath() }}</span> }
-            <button class="search-shortcut-hint" (click)="openRepositorySearch()" title="Search all repository files and contents"><kbd>{{ platform === "darwin" ? "Cmd+F" : "Ctrl+F" }}</kbd><span>Search repo</span></button>
+            @if(!creationReview()){<button class="search-shortcut-hint" (click)="openRepositorySearch()" title="Search all repository files and contents"><kbd>{{ platform === "darwin" ? "Cmd+F" : "Ctrl+F" }}</kbd><span>Search repo</span></button>}
           </div>
           <div class="diff-options">
-            <button class="edit-file-button" [class.active]="editMode()" [disabled]="!!promptReview() || !selectedFile() || selectedFile()?.status === 'deleted' || patch()?.binary" (click)="toggleEditMode()" [title]="editMode() ? 'Exit edit mode (Escape)' : 'Enter edit mode (Ctrl+E)'">{{ editMode() ? "Editing" : "Edit" }}</button>
+            <button class="edit-file-button" [class.active]="editMode()" [disabled]="!!promptReview() || !!creationReview() || !selectedFile() || selectedFile()?.status === 'deleted' || patch()?.binary" (click)="toggleEditMode()" [title]="editMode() ? 'Exit edit mode (Escape)' : 'Enter edit mode (Ctrl+E)'">{{ editMode() ? "Editing" : "Edit" }}</button>
             @if (editMode()) {
               <button class="save-file-button" [class.dirty]="selectedFileHasEdits()" [disabled]="!selectedFileHasEdits() || fileSaving()" (click)="saveCurrentFile()">{{ fileSaving() ? "Saving..." : "Save" }} <kbd>Ctrl+S</kbd></button>
             }
@@ -405,7 +421,7 @@
               </select>
             </label>
             <label class="full-file-toggle" title="Show unchanged lines across the full file">
-              <input type="checkbox" [checked]="fullFile()" [disabled]="!!promptReview() || !selectedFile() || patch()?.binary" (change)="toggleFullFile($event)">
+              <input type="checkbox" [checked]="!creationReview() && fullFile()" [disabled]="!!promptReview() || !!creationReview() || !selectedFile() || patch()?.binary" (change)="toggleFullFile($event)">
               <span>Full file</span>
             </label>
             </div>
@@ -623,7 +639,7 @@
                     <span class="visually-hidden">Select comment</span>
                   </label>
                   <button class="note-location" (click)="navigateToNote(note)">
-                    <strong>{{ note.filePath ? shortName(note.filePath) : "Pull request" }}</strong>
+                    <strong>{{ note.filePath ? shortName(note.filePath) : creationReview() ? "Whole revision" : "Pull request" }}</strong>
                     <span>{{ noteLocationLabel(note) }}</span>
                   </button>
                   @if (noteIsRemote(note)) { <div class="note-meta"><span class="devops-badge" aria-hidden="true"><ng-container *ngTemplateOutlet="devopsGlyph"></ng-container></span><b>{{ note.devops!.author }}</b><span class="thread-status" [attr.data-status]="note.devops!.status">{{ devopsStatusLabel(note.devops!.status) }}</span></div> }
@@ -737,7 +753,7 @@
             <button class="save-note" (click)="saveNote()" [disabled]="!noteDraft().trim()">{{ devopsMode() ? "Save draft" : "Add comment" }}</button>
           </div>
         } @else {
-          @if (!allChangesSelected()) {
+          @if (!allChangesSelected() || creationReview()) {
             <button role="menuitem" (click)="startNote()"><span class="tool-mark">+</span><span><strong>Add comment</strong><small>{{ devopsMode() ? "Draft a PR comment · push later" : "Attach review feedback" }}</small></span><kbd class="tool-shortcut">{{ platform === "darwin" ? "Cmd+N" : "Ctrl+N" }}</kbd></button>
           }
           <button role="menuitem" (click)="insertTerminalSelection()"><span class="tool-mark" aria-hidden="true">&gt;_</span><span><strong>Insert selection in {{ terminalOpen() && reviewWorkbenchOpen() ? 'Review' : 'Agent' }}</strong><small>Context only — no Enter</small></span><kbd class="tool-shortcut">{{ platform === 'darwin' ? 'Cmd+K' : 'Ctrl+K' }}</kbd></button>
