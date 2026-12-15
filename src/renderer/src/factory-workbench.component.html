@@ -350,7 +350,7 @@
   <button [disabled]="!!pending() || running()" (click)="editPlan()">Edit plan</button>
   <button class="primary" (click)="step.set('run')">Open run</button>
  }@else{
-  @if(draft().tasks.length){<small>Approval lets {{providerName()}} edit the listed files and Rift run the proposed checks.</small>}
+  @if(draft().tasks.length){<small>@if(projectKind==='feature'){Approval creates a local feature branch. }{{providerName()}} may edit the listed files. Rift runs the proposed checks.</small>}
   <button class="primary plan-button" [attr.aria-busy]="startingImplementation()?true:null" [disabled]="!guidedStartReady()" (click)="approveAndStart()">{{startingImplementation()?'Starting…':'Approve and start'}}</button>
  }
 }

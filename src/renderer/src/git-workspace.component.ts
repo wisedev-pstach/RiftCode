@@ -8,6 +8,7 @@ export class GitWorkspaceComponent implements OnDestroy,OnChanges {
  @Input() set bridge(value:GitWorkspaceApi|undefined){if(value!==this.api){this.invalidate();this.api=value;}}
  @Input() set contextKey(value:string){if(value!==this.key){this.invalidate();this.key=value;this.selected.set([]);this.message.set('');this.instruction.set('');this.branchId.set('');this.remoteId.set('');this.handoff.set('');}}
  @Input() agentReady=false;
+ @Input() repositoryBranch='';
  @Output() readonly insertRequest=new EventEmitter<string>();
  @Output() readonly openAgent=new EventEmitter<void>();
  readonly operations:GitAction['kind'][]=['commit','checkout','fetch','push','merge'];
@@ -39,7 +40,8 @@ export class GitWorkspaceComponent implements OnDestroy,OnChanges {
  ngOnChanges(changes:SimpleChanges){if(this.api&&(changes['bridge']||changes['contextKey']))void this.load();}
  private id(){return `${this.namespace}-${++this.serial}`;}
  private invalidate(){this.epoch++;const id=this.active;if(id&&this.api)void this.api.cancel({requestId:id}).catch(()=>{});this.active=null;this.busy.set(false);this.state.set(null);this.selected.set([]);this.pending.set(null);this.receipt.set(null);this.error.set('');}
- async load(){const api=this.api;if(!api)return;const epoch=this.epoch,id=this.id();this.active=id;this.busy.set(true);try{const r=await api.load({requestId:id});if(epoch!==this.epoch)return;if(r.ok)this.acceptState(r.value);else this.error.set(r.message);}catch(e){if(epoch===this.epoch)this.error.set(String(e));}finally{if(epoch===this.epoch){this.active=null;this.busy.set(false);}}}
+ openControls(){this.open.set(true);if(!this.busy()&&(!this.state()||this.state()?.busyReason))void this.load();}
+ async load(){const api=this.api;if(!api)return;const epoch=this.epoch,id=this.id();this.active=id;this.busy.set(true);try{const r=await api.load({requestId:id});if(epoch!==this.epoch)return;if(r.ok){this.error.set('');this.acceptState(r.value);}else this.error.set(r.message);}catch(e){if(epoch===this.epoch)this.error.set(String(e));}finally{if(epoch===this.epoch){this.active=null;this.busy.set(false);}}}
  checkout(branchId:string){if(branchId===this.currentId())return;this.open.set(true);this.pending.set({kind:'checkout',branchId});this.error.set(this.state()?.changes.length?'Dirty or staged changes: checkout requires a clean working tree. No auto-stash.':'');}
  close(){this.open.set(false);this.pending.set(null);if(this.busy()){this.invalidate();this.error.set('Cancellation requested. The operation may already have completed; reload to verify. Nothing is claimed reverted.');}}
  prepare(action:GitAction){this.pending.set(action);this.error.set('');if((action.kind==='merge'||action.kind==='checkout')&&this.dirty())this.error.set('Dirty or staged changes: a clean working tree is required. No auto-stash.');}

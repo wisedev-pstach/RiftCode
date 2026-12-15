@@ -1,11 +1,11 @@
 <div class="git-toolbar">
- <rift-searchable-select id="git-current" label="Current checked-out branch" searchLabel="Search local branches" [options]="branchChoices()" [value]="currentId()" [disabled]="blocked() || !state()" (valueChange)="checkout($event)"/>
- <button aria-label="Git controls" title="Git controls" (click)="open.set(true)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5v9m0-5h7a3 3 0 0 0 3-3"/><circle cx="5" cy="3" r="2"/><circle cx="5" cy="16" r="2"/><circle cx="15" cy="3" r="2"/></svg></button>
+ <rift-searchable-select id="git-current" label="Current checked-out branch" searchLabel="Search local branches" [placeholder]="repositoryBranch || 'Current branch'" [options]="branchChoices()" [value]="currentId()" [disabled]="blocked() || !state()" (valueChange)="checkout($event)"/>
+ <button aria-label="Git controls" title="Git controls" (click)="openControls()"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5v9m0-5h7a3 3 0 0 0 3-3"/><circle cx="5" cy="3" r="2"/><circle cx="5" cy="16" r="2"/><circle cx="15" cy="3" r="2"/></svg></button>
 </div>
 @if(open()){
  <div class="git-overlay" (click)="close()"><section class="git-dialog" role="dialog" aria-modal="true" aria-label="Git workspace" (click)="$event.stopPropagation()" (keydown.escape)="close()">
  <header><h2>Git</h2><button aria-label="Close Git" (click)="close()">×</button></header>
- <p class="git-summary">{{state()?.branch ?? 'No branch loaded'}} · {{state()?.changes?.length ?? 0}} changed files @if(state() && !dirty()){ · Clean }</p>
+ <p class="git-summary">{{state()?.branch ?? (repositoryBranch || 'No branch loaded')}}@if(state()){ · {{state()!.changes.length}} changed files @if(!dirty()){ · Clean }}</p>
  <nav role="tablist" aria-label="Git actions">@for(name of ['Changes','History','Sync','Merge','AI ✨'];track name){<button role="tab" [attr.aria-label]="name" [attr.aria-selected]="tab()===name" (click)="tab.set(name);pending.set(null)">@if(name==='AI ✨'){AI <svg class="git-sparkle" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 2 1.4 4.1L11.5 7.5l-4.1 1.4L6 13l-1.4-4.1L.5 7.5l4.1-1.4L6 2Zm6-1 .8 2.2L15 4l-2.2.8L12 7l-.8-2.2L9 4l2.2-.8L12 1Z"/></svg>}@else{ {{name}} }</button>}</nav>
  @if(state();as s){
  @if(s.partial){<p>Native Git reports partial or unsupported repository state. Some actions may be refused; inspect in the CLI.</p>}

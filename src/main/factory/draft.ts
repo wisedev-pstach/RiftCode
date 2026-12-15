@@ -37,7 +37,12 @@ export function validateDraft(value:unknown,allowIncompleteTasks=false):FactoryD
  return {id:taskId,title:text(t.title,256,1),description:text(t.description,16384,allowIncompleteTasks?0:1),acceptanceCriteria:list(t.acceptanceCriteria,50,c=>text(c,2048,1)),dependencies,pathScope,testCommandIds,...(Object.hasOwn(t,'comment')?{comment:text(t.comment,8192)}:{})};});
  const result={title:text(v.title,256),requirements:text(v.requirements,65536),architecture:text(v.architecture,65536),diagram:text(v.diagram,16384),tasks,commands,...(Object.hasOwn(v,'sources')?{sources:validateContextSources(v.sources)}:{})};if(Buffer.byteLength(JSON.stringify(result))>512*1024)throw new Error('Factory draft total bound exceeded.');return result;
 }
-export function validateApproval(value:unknown):FactoryApprovalInput{const v=exact(value,['draftRevision','provider','consents','maxTaskAttempts','maxRunMs']);return {draftRevision:integer(v.draftRevision,1,1000000),provider:provider(v.provider),consents:consents(v.consents),maxTaskAttempts:integer(v.maxTaskAttempts,1,5),maxRunMs:integer(v.maxRunMs,100,3600000)};}
+export function validateApproval(value:unknown):FactoryApprovalInput{
+ const v=exact(value,['draftRevision','provider','consents','maxTaskAttempts','maxRunMs'],['createFeatureBranch']);
+ if(Object.hasOwn(v,'createFeatureBranch')&&v.createFeatureBranch!==true)throw new Error('Invalid feature branch request.');
+ return {draftRevision:integer(v.draftRevision,1,1000000),provider:provider(v.provider),consents:consents(v.consents),maxTaskAttempts:integer(v.maxTaskAttempts,1,5),maxRunMs:integer(v.maxRunMs,100,3600000),
+  ...(v.createFeatureBranch===true?{createFeatureBranch:true}:{})};
+}
 export function validateGenerate(value:unknown):FactoryGenerateInput{
  const keys=['stage','instruction','provider','consents'];
  const guided=!!value&&typeof value==='object'&&'stage' in value&&value.stage==='implementation-plan';

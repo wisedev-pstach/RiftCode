@@ -46,6 +46,7 @@ test('existing repository starts with feature context and generates an editable 
    approveAndStart:async(approval:any)=>{
     calls.push('approveAndStart');w.guidedFactory.approval=approval;
     await new Promise<void>(resolve=>{w.guidedFactory.finishStart=resolve;});
+    if(approval.createFeatureBranch)w.fixtureRepository.branch='feature/rift-report-export-012345abcdef';
     const tasks=state.draft.tasks.map(({id,title}:any)=>({id,title,status:'pending',attempts:0,message:'Approved, waiting to start.'}));
     state={...state,approval,approvedRevision:state.draftRevision,runState:'running',tasks};
     w.guidedFactory.run={runState:'running',activeTaskId:tasks[0].id,tasks,stage:'workspace-snapshot',startedAt:Date.now(),
@@ -58,7 +59,8 @@ test('existing repository starts with feature context and generates an editable 
  await page.goto('/');
  await page.getByRole('button',{name:'Open Creation',exact:true}).click();
  await expect(page.getByRole('heading',{name:'Plan a feature'})).toBeVisible();
- await expect(page.getByText('feature/terminal',{exact:true})).toBeVisible();
+ const creation=page.getByRole('region',{name:'Creation workspace'});
+ await expect(creation.getByText('feature/terminal',{exact:true})).toBeVisible();
  await expect(page.getByRole('textbox',{name:'Project title',exact:true})).toHaveCount(0);
  await expect(page.getByRole('button',{name:'Add command',exact:true})).toHaveCount(0);
  await expect(page.getByRole('button',{name:'Generate plan',exact:true})).toBeDisabled();
@@ -173,6 +175,8 @@ test('existing repository starts with feature context and generates an editable 
  await expect(feed.getByText('src/export.ts')).toBeVisible();
  await expect(page.getByRole('dialog')).toHaveCount(0);
  expect(await page.evaluate(()=>(window as any).guidedFactory.approval.consents)).toContain('workspace-write');
+ expect(await page.evaluate(()=>(window as any).guidedFactory.approval.createFeatureBranch)).toBe(true);
+ await expect(creation.getByText('feature/rift-report-export-012345abcdef',{exact:true})).toBeVisible();
  expect(await page.evaluate(()=>(window as any).guidedFactory.calls.filter((name:string)=>name!=='load'))).toEqual(['save','plan','plan','save','complete','approveAndStart']);
  const plan=await page.evaluate(()=>(window as any).guidedFactory.read().draft);
  expect(plan.tasks.map((task:any)=>task.title)).toEqual(['Add CSV export','Cover CSV escaping']);
@@ -434,7 +438,7 @@ test('Request changes starts a Creation rework run with the active comments',asy
   const {load}=w.rift.factory;
   const canonicalRoot=w.fixtureRepository.root;
   const scope={canonicalRoot,workspaceId:canonicalRoot};
-  const summary={id:'revision-fixture',title:'Add feature export',files:1,checksPassed:true,decision:'unreviewed',implementationSummary:'Added the feature export.'};
+  const summary={id:'revision-fixture',title:'Add feature export',files:1,checksPassed:true,decision:'unreviewed',implementationSummary:'Added the feature export.',branch:'feature/rift-export-012345abcdef'};
   const change={path:'src/implementation.ts',status:'modified',binary:false,patchArtifactId:'patch-fixture'};
   const patch={record:{id:change.patchArtifactId,kind:'patch',scope},content:'@@ -1 +1 @@\n-const exportEnabled = false;\n+const exportEnabled = true;\n'};
   const calls:{revisionId:string;decision:string;comment:string;startRework?:true}[]=[];
@@ -487,6 +491,7 @@ test('Request changes starts a Creation rework run with the active comments',asy
  await expect(page.getByText('Opening saved revision…',{exact:true})).toBeVisible();
  await page.evaluate(()=>(window as any).creationReviewFixture.finish());
  await expect(review.getByText('From Creation',{exact:true})).toBeVisible();
+ await expect(review.getByLabel('Feature branch')).toHaveText('feature/rift-export-012345abcdef');
  await expect(workspace.locator('.file-row.selected')).toContainText('implementation.ts');
  await expect(workspace.locator('.diff-row.addition')).toHaveText(/const exportEnabled = true;/);
  const originalSummary=workspace.getByText('Added the feature export.',{exact:true});

@@ -641,12 +641,15 @@ export class AppComponent implements OnInit, OnDestroy {
   selectWorkflow(mode: 'home' | 'creation' | 'review'): void {
     if (!this.factoryApi && mode !== 'review') return;
     const repository=this.repository();
-    if(mode==='creation'&&this.workflow()==='home'&&repository&&repository.branch!=='master'&&!this.factoryProject()
+    if(mode==='creation'&&this.workflow()==='home'&&repository&&this.shouldOfferMasterCheckout(repository.branch)&&!this.factoryProject()
       &&this.gitWorkspaceApi&&!this.factoryWorkbench?.running()){
       if(!this.creationCheckout())void this.checkCreationCheckout();
       return;
     }
     this.showWorkflow(mode);
+  }
+  private shouldOfferMasterCheckout(branch:string):boolean {
+    return branch!=='master'&&!branch.startsWith('feature/rift-');
   }
   openCreationReview(view:FactoryReviewView):void {
     if(this.workflow()!=='creation'||this.repository()?.root!==view.revision.scope.canonicalRoot)return;
@@ -809,7 +812,7 @@ export class AppComponent implements OnInit, OnDestroy {
     }catch(error){if(current())this.creationCheckout.set({phase:'error',message:error instanceof Error?error.message:String(error)});}
   }
 
-  readonly gitWorkspaceKey=computed(()=>{const repo=this.repository();return JSON.stringify([repo?.root,repo?.comparisonId,repo?.targetBranch]);});
+  readonly gitWorkspaceKey=computed(()=>{const repo=this.repository();return JSON.stringify([repo?.root,repo?.branch,repo?.comparisonId,repo?.targetBranch]);});
   readonly gitWorkspaceApi=(window.rift as typeof window.rift & {gitWorkspace?:GitWorkspaceApi}).gitWorkspace;
   insertGitRequest(text:string):void {const terminal=this.aiTerminal;if(!terminal)return;const draft=terminal.pending();if(draft){terminal.retain(draft+'\n\n'+text);return;}void terminal.insert(text);}
   refreshAfterGit():void {void this.refreshRepository();}
@@ -4042,7 +4045,7 @@ export class AppComponent implements OnInit, OnDestroy {
       this.providerSessionsLoading.set(false);
       this.providerSessionOpeningId.set(null);
       this.providerSessionsError.set(null);
-      if(this.workflow()==='creation'&&this.gitWorkspaceApi&&repository.branch!=='master'&&!this.factoryProject()){
+      if(this.workflow()==='creation'&&this.gitWorkspaceApi&&this.shouldOfferMasterCheckout(repository.branch)&&!this.factoryProject()){
         this.showWorkflow('home');
         void this.checkCreationCheckout();
       }

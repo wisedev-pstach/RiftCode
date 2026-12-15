@@ -11,7 +11,7 @@ import {validateDraft,validateApproval,validateGenerate,validateReview,exact,tex
 import {openSession,claimRoot} from './session';
 import {approveCommand,type ApprovedCommand} from './process';
 import {VerificationRunner} from './verification';
-import {captureGitState,assertGitState} from './git-state';
+import {captureGitState,assertGitState,createFeatureBranch,featureBranchName} from './git-state';
 import {createProviderRuntime,type ProviderDiscovery,type ResolvedProvider} from './provider-runtime';
 import {loadFactorySkill,buildFactoryPrompt} from './skills';
 import {findVerificationTools,implementationPlanSpec,readImplementationPlan} from './implementation-plan';
@@ -33,6 +33,7 @@ export interface FactoryServiceOptions {
  providerDiscovery?:ProviderDiscovery;providerMode?:'production'|'fixture';limits?:Partial<FactoryLimits>;
  /** Parent repository-session/lifetime fence. Also abort/dispose on repository switches. */
  isCurrent?:()=>boolean;
+ assertGitIdle?:()=>void;
  chooseContextFolder?:()=>Promise<string|null>;
  contextChat?:FactoryApi['contextChat'];
 }
@@ -59,7 +60,7 @@ export async function createFactoryService(options:FactoryServiceOptions):Promis
   if(bytes){const v=JSON.parse(bytes.toString());exact(v,['version','scope','active','plans']);assertScope(indexStore,v);if(!Array.isArray(v.plans)||!v.plans.length||v.plans.length>8||new Set(v.plans).size!==v.plans.length||!v.plans.includes(v.active))throw new Error('Invalid owned factory plan index.');v.plans.forEach(assertId);index=v;}
   else {if(await readManifest(indexStore))throw new Error('Legacy factory manifest without owned-plan index; explicit evidence migration required.');const id=newId('plan');index={version:1,scope:indexStore.scope,active:id,plans:[id]};bytes=Buffer.from(JSON.stringify(index));await withStoreLock(indexStore,()=>publishBytes(indexStore,'plans.json',bytes!,false));indexHash=sha256(bytes);}
   const checkIndex=async()=>{assertCurrent();const current=await readIndex();if(!current||sha256(current)!==indexHash)throw new Error('Factory owned-plan index generation changed externally; reconciliation required.');};
-  const get=async(id=index.active,initialRevision=0):Promise<PlanService>=>{await checkIndex();let service=services.get(id);if(!service){executable();service=await createPlanService({...options,userData:join(options.userData,'factory-plans',indexStore.scope.workspaceId,id),isCurrent:()=>!closing&&(options.isCurrent?.()??true)},checkIndex,planning,initialRevision,message=>{uncertainty??=message;},message=>{if(message===null)gitFailures.delete(id);else gitFailures.set(id,message);},executable);services.set(id,service);}return service;};
+  const get=async(id=index.active,initialRevision=0):Promise<PlanService>=>{await checkIndex();let service=services.get(id);if(!service){executable();service=await createPlanService({...options,userData:join(options.userData,'factory-plans',indexStore.scope.workspaceId,id),isCurrent:()=>!closing&&(options.isCurrent?.()??true)},id,checkIndex,planning,initialRevision,message=>{uncertainty??=message;},message=>{if(message===null)gitFailures.delete(id);else gitFailures.set(id,message);},executable);services.set(id,service);}return service;};
   await get();
   let pendingOperations=0;
   const serial=<T>(work:()=>Promise<T>,exclusive=false):Promise<T>=>{
@@ -153,7 +154,7 @@ export async function createFactoryService(options:FactoryServiceOptions):Promis
 function digest(m:FactoryManifest):string{return sha256(JSON.stringify(m));}
 const providerBinding=(p:ResolvedProvider):string=>sha256(JSON.stringify([p.provider,p.version,p.executable,p.identity,p.verification??null]));
 const copy=<T>(value:T):T=>structuredClone(value);
-async function createPlanService(options:FactoryServiceOptions,checkParent:()=>Promise<void>,planning:PlanningSession,initialRevision=0,observeUncertainty:(message:string)=>void=()=>{},observeGitFailure:(message:string|null)=>void=()=>{},assertRootExecutable:()=>void=()=>{}):Promise<PlanService>{
+async function createPlanService(options:FactoryServiceOptions,planId:string,checkParent:()=>Promise<void>,planning:PlanningSession,initialRevision=0,observeUncertainty:(message:string)=>void=()=>{},observeGitFailure:(message:string|null)=>void=()=>{},assertRootExecutable:()=>void=()=>{}):Promise<PlanService>{
  const store=await openFactoryStore({root:options.root,userData:options.userData,limits:options.limits});const release=()=>{};
  try{
  const session=await openSession(store);const rootIdentity=await lstat(store.scope.canonicalRoot);const s=session.state;if(s.draftRevision===0&&s.manifestDigest===null)s.draftRevision=initialRevision;const runtime=createProviderRuntime({root:store.scope.canonicalRoot,environment:options.environment,discovery:options.providerDiscovery,mode:options.providerMode,observeCleanupFailure:observeUncertainty,observeSettlement:()=>gitCheck()});
@@ -196,7 +197,8 @@ async function createPlanService(options:FactoryServiceOptions,checkParent:()=>P
   const stale=s.superseded.includes(r.id);
   return {id:r.id,taskId:r.taskId,title:(stale?'[Superseded / needs re-review] ':'')+(s.approvedDraft?.tasks.find(t=>t.id===r.taskId)?.title??r.taskId),
    createdAt:r.createdAt,files:r.changes.length,checksPassed:true,decision:decisions.at(-1)?.decision??'unreviewed',previousRevisionId:r.previousRevisionId,
-   ...(r.implementationSummary?{implementationSummary:r.implementationSummary}:{})};
+   ...(r.implementationSummary?{implementationSummary:r.implementationSummary}:{}),
+   ...(s.approval?.createFeatureBranch&&s.approvedDraft?{branch:featureBranchName(s.approvedDraft.title,planId)}:{})};
  };
  const summaries=async(m:FactoryManifest|null):Promise<FactoryReviewSummary[]>=>{
   const result:FactoryReviewSummary[]=[];
@@ -414,7 +416,15 @@ async function createPlanService(options:FactoryServiceOptions,checkParent:()=>P
    finally{controller=null;}
   });},
   approve:(input:FactoryApprovalInput)=>{const approval=validateApproval(input);return serial(async()=>{idle();await check();if(s.approval)throw new Error('Approved plan cannot be overwritten; new plan storage/index integration required.');if(approval.draftRevision!==s.draftRevision)throw new Error('Draft revision changed; approval rejected.');const draft=validateDraft(s.draft);if(!draft.tasks.length||!draft.title||!hasFactoryBrief(draft)||draft.tasks.some(t=>!t.acceptanceCriteria.length))throw new Error('Approval requires title, context, tasks and acceptance criteria.');
-   try{if(!s.gitBaseline){s.gitBaseline=await captureGitState(store.scope.canonicalRoot);await session.save();}await gitCheck();
+   try{
+   if(approval.createFeatureBranch){
+    if(s.gitBaseline)await gitCheck();
+    await createFeatureBranch(store.scope.canonicalRoot,featureBranchName(draft.title,planId),async()=>{
+     await check();
+     options.assertGitIdle?.();
+    });
+   }
+   if(!s.gitBaseline||approval.createFeatureBranch){s.gitBaseline=await captureGitState(store.scope.canonicalRoot);await session.save();}await gitCheck();
    // approveCommand registers only these exact user-approved commands, never provider output.
    for(const command of draft.commands){await approveCommand(command,{repositoryRoot:store.scope.canonicalRoot,policyId:'factory-approved-plan',approvalRevision:approval.draftRevision,environment:options.environment});await check();}
    resolved=await observeProvider(()=>runtime.resolve(approval.provider,approval.consents,approval.draftRevision,undefined,alive));await check();if(!resolved.status.supported){s.runState='blocked';s.message=resolved.status.reason;await session.save();return view();}

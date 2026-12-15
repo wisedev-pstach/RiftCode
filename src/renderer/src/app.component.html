@@ -75,7 +75,7 @@
            }
         </div>
       <div class="comparison-picker">
-        <rift-git-workspace [hidden]="!standardReviewVisible()" [bridge]="gitWorkspaceApi" [contextKey]="gitWorkspaceKey()" (refreshed)="refreshAfterGit()" [agentReady]="terminalReady()" (insertRequest)="insertGitRequest($event)" (openAgent)="openTerminal()"/>
+        <rift-git-workspace [hidden]="!standardReviewVisible()" [bridge]="gitWorkspaceApi" [contextKey]="gitWorkspaceKey()" [repositoryBranch]="repository()!.branch" (refreshed)="refreshAfterGit()" [agentReady]="terminalReady()" (insertRequest)="insertGitRequest($event)" (openAgent)="openTerminal()"/>
         <button class="repository-switcher" (click)="chooseRepository()" [title]="repository()!.root">
           {{ repository()!.name }}
         </button>
@@ -185,7 +185,7 @@
     @if (factoryApi && factoryVisited()) {
       <section class="creation-surface" [hidden]="workflow() !== 'creation'" [attr.inert]="workflow() !== 'creation' ? '' : null" aria-label="Creation workspace">
         <rift-factory-workbench [api]="factoryApi" [root]="repository()!.root" [repositoryLabel]="repository()!.name" [branch]="repository()!.branch" [projectKind]="factoryProject()?'project':'feature'"
-          [reviewInWorkspace]="true" [showingRevision]="!!creationReview()" (revisionOpened)="openCreationReview($event)" (exit)="selectWorkflow($event)" />
+          [reviewInWorkspace]="true" [showingRevision]="!!creationReview()" (revisionOpened)="openCreationReview($event)" (repositoryChanged)="refreshAfterGit()" (exit)="selectWorkflow($event)" />
       </section>
     }
     <div class="retained-review" [hidden]="workflow() !== 'review'" [attr.inert]="workflow() !== 'review' ? '' : null">
@@ -377,7 +377,9 @@
       <section class="diff-panel" [attr.inert]="contextPanelOpen() && contextPanelMode()==='full' ? '' : null" [class.context-obscured]="contextPanelOpen() && contextPanelMode()==='full'">
         @if (creationReview(); as revision) {
           <div class="prompt-comparison creation-comparison" role="region" aria-label="Creation revision">
-            <div class="creation-comparison-title"><small>From Creation</small><strong>{{ revision.summary.title }}</strong></div>
+            <div class="creation-comparison-title"><small>From Creation</small><strong>{{ revision.summary.title }}</strong>
+              @if(revision.summary.branch;as branch){<small class="mono" aria-label="Feature branch">{{branch}}</small>}
+            </div>
             <div class="creation-comparison-actions">
               <span role="status">{{ factoryWorkbench?.pending() || (factoryWorkbench?.currentDecision()==='accepted' ? 'Approved' : factoryWorkbench?.currentDecision()==='changesrequested' ? 'Changes requested' : factoryWorkbench?.running() ? 'Decisions open after the run' : '') }}</span>
               <button (click)="selectWorkflow('creation')">Review queue</button>

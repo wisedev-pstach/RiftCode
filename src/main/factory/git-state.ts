@@ -3,6 +3,7 @@ import {lstat,open,realpath} from 'node:fs/promises';
 import {dirname,isAbsolute,resolve} from 'node:path';
 import {readOnlyGit} from './snapshot';
 import {safeDirectory,sha256} from './store';
+import {runGit} from '../git-workspace/process';
 
 const MAX_INDEX_BYTES=16*1024*1024;
 async function optionalGit(root:string,args:string[]):Promise<string|null>{
@@ -44,4 +45,23 @@ export async function captureGitState(root:string):Promise<string>{
 }
 export async function assertGitState(root:string,baseline:string|null):Promise<void>{
  if(!baseline||await captureGitState(root)!==baseline)throw new Error('Git HEAD/index metadata changed or approved baseline missing; manual reconciliation required. No rollback performed.');
+}
+
+export function featureBranchName(title:string,planId:string):string{
+ const slug=title.toLowerCase().replace(/[^a-z0-9]+/g,'-').slice(0,48).replace(/^-+|-+$/g,'')||'feature';
+ const suffix=planId.replace(/^plan-/,'').replace(/-/g,'').slice(0,12);
+ return `feature/rift-${slug}-${suffix}`;
+}
+
+/** Split off the current commit without stashing or discarding working changes. */
+export async function createFeatureBranch(root:string,name:string,check:()=>Promise<void>):Promise<void>{
+ const [ref,head]=await identity(root);
+ if(!ref?.startsWith('refs/heads/')||!head)throw new Error('Feature creation needs a checked-out branch with a commit.');
+ const nextRef=`refs/heads/${name}`;
+ if(ref===nextRef)return;
+ await check();
+ await runGit(root,['-c',`core.hooksPath=${process.platform==='win32'?'NUL':'/dev/null'}`,'switch','--no-track','--no-guess','--no-overwrite-ignore','--no-recurse-submodules','-c',name,head]);
+ const [actualRef,actualHead]=await identity(root);
+ if(actualRef!==nextRef||actualHead!==head)throw new Error('The feature branch could not be verified. Inspect the current Git branch before retrying.');
+ await check();
 }

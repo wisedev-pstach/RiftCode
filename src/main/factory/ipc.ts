@@ -28,7 +28,8 @@ function draft(value:unknown):FactoryDraftInput{
  return structuredClone(v) as unknown as FactoryDraftInput;
 }
 function approval(value:unknown):FactoryApprovalInput{
- const v=record(value,['draftRevision','provider','consents','maxTaskAttempts','maxRunMs'],'approval');provider(v.provider);consents(v.consents);
+ const v=record(value,['draftRevision','provider','consents','maxTaskAttempts','maxRunMs'],'approval',['createFeatureBranch']);provider(v.provider);consents(v.consents);
+ if(Object.hasOwn(v,'createFeatureBranch')&&v.createFeatureBranch!==true)throw Error('Invalid feature branch request.');
  if(!Number.isSafeInteger(v.draftRevision)||(v.draftRevision as number)<1||!Number.isSafeInteger(v.maxTaskAttempts)||(v.maxTaskAttempts as number)<1||(v.maxTaskAttempts as number)>5||!Number.isSafeInteger(v.maxRunMs)||(v.maxRunMs as number)<1||(v.maxRunMs as number)>3600000)throw Error('Invalid approval bounds');
  return structuredClone(v) as unknown as FactoryApprovalInput;
 }

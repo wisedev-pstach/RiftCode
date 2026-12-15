@@ -154,6 +154,7 @@ const factoryManager = new FactoryManager(() => {
     userData:app.getPath('userData'),
     resourcesRoot:app.isPackaged?process.resourcesPath:join(app.getAppPath(),'resources'),
     contextChat:factoryContextChat,
+    assertGitIdle:assertGitWorkspaceIdle,
     chooseContextFolder:async()=>{
       if(!mainWindow||mainWindow.isDestroyed())throw new Error('Factory workspace is unavailable.');
       const result=await dialog.showOpenDialog(mainWindow,{title:'Add a folder to the planning brief',buttonLabel:'Add folder',properties:['openDirectory']});
@@ -1201,16 +1202,20 @@ function assertGitWorkspaceIdle():void {
   if(gitWorkspaceService?.isMutating())throw Error('A Git operation is running. Wait for it to finish before starting Agent or Review.');
 }
 function gitWorkspaceBinding(): GitBinding | null {
-  const current=contextBinding();if(!current)return null;
+  const root=currentRepositoryPath;
+  if(!root||snapshot?.root!==root||contextRootPending!==null||contextQuitting||!mainWindow||mainWindow.isDestroyed()||mainWindow.webContents.isDestroyed())return null;
+  contextEpoch();
   // Resolved comparison/target strings are publication output (auto may resolve
   // during checkout), not intent. Explicit changes increment comparison generation;
   // root/frame generations still fence A→B→A and renderer replacement.
-  return {key:current.key,root:current.snapshot.root,epoch:JSON.stringify([repositoryGeneration,contextComparisonGeneration,contextRendererGeneration,contextFrameGeneration,currentRepositoryPath,contextQuitting])};
+  return {key:JSON.stringify([root,repositoryGeneration,contextRendererGeneration,contextFrameGeneration]),root,
+    epoch:JSON.stringify([repositoryGeneration,contextComparisonGeneration,contextRendererGeneration,contextFrameGeneration,root,contextQuitting])};
 }
 function gitWorkspaceBusyReason(): string | null {
   // Retained/running sessions are not Git locks. Explicit Git actions keep their
   // own mutex and fresh HEAD/index/worktree checks without controlling any PTY.
   if(gitTerminalStarts||gitAgentStarts)return 'Agent or Review is starting. Wait for startup to finish.';
+  if(factoryManager.isBusy())return 'Creation is working in this repository. Wait for it to finish or stop the run before changing Git.';
   return null;
 }
 function getGitWorkspaceService(): GitWorkspaceApi {

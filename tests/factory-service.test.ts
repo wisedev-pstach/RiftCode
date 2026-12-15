@@ -251,12 +251,28 @@ test('one change request starts rework and saves its own implementation summary'
  });`);
  let service=await createFactoryService(f.options);
  try{
-  await approved(service,f.draft);
+  const git=(...args:string[])=>execFileSync('git',args,{cwd:f.root,encoding:'utf8'}).trim();
+  git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','--allow-empty','-m','Initial');
+  const originalBranch=git('branch','--show-current'),originalHead=git('rev-parse','HEAD');
+  git('add','work.txt');
+  await writeFile(join(f.root,'work.txt'),'working changes\n');
+  const originalIndex=git('ls-files','--stage');
+  const approveFeature=async()=>{
+   const saved=await service.saveDraft(f.draft);
+   return service.approve({draftRevision:saved.draftRevision,provider:'claude',consents:[...consent],maxTaskAttempts:3,maxRunMs:20000,createFeatureBranch:true});
+  };
+  await approveFeature();
+  const featureBranch=git('branch','--show-current');
+  assert.match(featureBranch,/^feature\/rift-fixture-plan-[a-f0-9]{12}$/);
+  assert.equal(git('rev-parse','HEAD'),originalHead);
+  assert.equal(git('ls-files','--stage'),originalIndex);
+  assert.equal(await readFile(join(f.root,'work.txt'),'utf8'),'working changes\n');
   await service.start();
   const first=await wait(service);
   assert.equal(first.runState,'completed',first.message);
   assert.deepEqual(first.tasks[0].completion,{summary:'Implemented task a.',reworked:false});
   const old=await service.readRevision(first.reviews[0].id);
+  assert.equal(old.summary.branch,featureBranch);
   const saved=await service.review({revisionId:old.revision.id,decision:'changesrequested',comment:'An older request from the preview.'});
   assert.equal(saved.runState,'completed');
   assert.equal(await readFile(join(f.root,'work.txt'),'utf8'),'B-good\n');
@@ -271,6 +287,8 @@ test('one change request starts rework and saves its own implementation summary'
   assert.equal(final.reviews[2].previousRevisionId,first.reviews[0].id);
   assert.equal(final.reviews[3].previousRevisionId,first.reviews[1].id);
   const reworked=await service.readRevision(final.reviews[2].id);
+  assert.equal(reworked.summary.branch,featureBranch);
+  assert.equal(git('branch','--show-current'),featureBranch);
   assert.deepEqual(final.tasks[0].completion,{summary:'Added the review marker.',reworked:true});
   assert.equal(reworked.summary.implementationSummary,'Added the review marker.');
   assert.equal(final.reviews[0].implementationSummary,'Implemented task a.');
@@ -284,6 +302,9 @@ test('one change request starts rework and saves its own implementation summary'
   service=await createFactoryService(f.options);
   assert.deepEqual((await service.load()).tasks[0].completion,final.tasks[0].completion);
   assert.equal((await service.readRevision(old.revision.id)).summary.implementationSummary,'Implemented task a.');
+  await approveFeature();
+  assert.notEqual(git('branch','--show-current'),featureBranch);
+  assert.equal(git('rev-parse',originalBranch),originalHead);
  }finally{await service.disposeAsync();await f.cleanup();}
 });
 

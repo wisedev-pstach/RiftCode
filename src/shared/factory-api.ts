@@ -56,6 +56,7 @@ export interface FactoryApprovalInput {
   consents:FactoryProviderConsent[];
   maxTaskAttempts:number;
   maxRunMs:number;
+  createFeatureBranch?:true;
 }
 interface FactoryGenerationOptions {
   instruction:string;
@@ -125,6 +126,7 @@ export interface FactoryReviewSummary {
   decision:'unreviewed'|'accepted'|'changesrequested';
   previousRevisionId:string|null;
   implementationSummary?:string;
+  branch?:string;
 }
 export interface FactoryWorkspaceView {
   workspaceId:string;

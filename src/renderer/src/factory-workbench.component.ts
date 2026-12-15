@@ -131,6 +131,7 @@ nav button.advanced-toggle{border-color:var(--fw-line)}
 export class FactoryWorkbench implements OnDestroy {
  @Output() readonly exit=new EventEmitter<'review'|'home'>();
  @Output() readonly revisionOpened=new EventEmitter<FactoryReviewView>();
+ @Output() readonly repositoryChanged=new EventEmitter<void>();
   @Input() reviewInWorkspace=false;
  @Input() showingRevision=false;
  @Input() repositoryLabel='';
@@ -457,7 +458,9 @@ export class FactoryWorkbench implements OnDestroy {
   void this.action('Starting implementation',async(api,current)=>{
    const saved=saveDraft?await api.saveDraft(draft):currentState;
    if(!current())return saved;
-   const result=await api.approveAndStart!({draftRevision:saved.draftRevision,provider,consents,maxTaskAttempts:this.attempts(),maxRunMs:this.runMs()});
+   const branch=this.projectKind==='feature';
+   const result=await api.approveAndStart!({draftRevision:saved.draftRevision,provider,consents,maxTaskAttempts:this.attempts(),maxRunMs:this.runMs(),
+    ...(branch?{createFeatureBranch:true}:{})}).finally(()=>{if(branch&&current())this.repositoryChanged.emit();});
    if(current()){
     if(result.approval)this.step.set('run');
     else this.error.set(result.message);
@@ -484,7 +487,13 @@ export class FactoryWorkbench implements OnDestroy {
  }
  commandArgs(command:VerificationCommandDTO,index:number):string{return this.argumentTexts()[index]??command.args.map(arg=>JSON.stringify(arg)).join('\n');}
  removeCommand(index:number):void{this.draft.update(d=>({...d,commands:d.commands.filter((_,i)=>i!==index)}));this.argumentTexts.update(v=>Object.fromEntries(Object.entries(v).filter(([i])=>Number(i)!==index).map(([i,t])=>[Number(i)>index?Number(i)-1:Number(i),t])));this.invalidArguments.update(v=>v.filter(i=>i!==index).map(i=>i>index?i-1:i));this.changed();}
- approve():void{if(!this.approvalReady())return;void this.action('Approving plan',api=>api.approve({draftRevision:this.state()!.draftRevision,provider:this.provider(),consents:[...this.consents()],maxTaskAttempts:this.attempts(),maxRunMs:this.runMs()}));}
+ approve():void{
+  if(!this.approvalReady())return;
+  const branch=this.projectKind==='feature';
+  void this.action('Approving plan',(api,current)=>api.approve({draftRevision:this.state()!.draftRevision,provider:this.provider(),consents:[...this.consents()],
+   maxTaskAttempts:this.attempts(),maxRunMs:this.runMs(),...(branch?{createFeatureBranch:true}:{})})
+   .finally(()=>{if(branch&&current())this.repositoryChanged.emit();}));
+ }
  generate():void{if(!this.consentReady()||this.dirty()||this.running()||!['requirements','architecture','plan'].includes(this.step()))return;void this.planAction('Generating',api=>api.generate({stage:this.step() as 'requirements'|'architecture'|'plan',instruction:this.instruction(),provider:this.provider(),consents:[...this.consents()]}));}
  start():void{if(this.startReady())void this.action('Starting run',api=>api.start());}
  stop():void{if(this.running())void this.action('Stopping — waiting for native confirmation',api=>api.stop());}
