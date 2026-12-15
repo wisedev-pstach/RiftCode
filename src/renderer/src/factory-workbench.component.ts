@@ -81,6 +81,37 @@ nav button.advanced-toggle{border-color:var(--fw-line)}
 .task-activity li small{margin-left:auto;white-space:nowrap}
 .task-activity .activity-result{color:var(--fw-muted);font-size:12px}
 .task-activity .activity-failed{color:var(--fw-del)}
+.queue-preview{max-width:850px;margin:0 auto}
+.queue-preview h2{color:var(--fw-muted);margin:18px 0 6px}
+.queue-revision{display:flex;align-items:center;gap:12px;width:100%;margin-bottom:6px;padding:12px;text-align:left}
+.queue-revision strong,.queue-revision small{display:block;overflow-wrap:anywhere}
+.queue-revision small{margin-top:3px}
+.queue-arrow{color:var(--fw-muted);margin-left:auto}
+.creation-review{display:flex;flex-direction:column;flex:1;min-height:0}
+.revision-top{gap:14px;justify-content:space-between}
+.revision-top h1{font-size:clamp(17px,2.4vw,25px);overflow-wrap:anywhere;margin:2px 0 0}
+.revision-origin{color:var(--fw-muted);font-weight:550}
+.revision-links{display:flex;flex-wrap:wrap;gap:6px}
+.revision-state{margin-left:6px}
+.revision-grid{min-height:0;flex:1;display:grid;grid-template-columns:minmax(180px,23%) minmax(0,1fr)}
+.revision-files{border-left:0;border-right:1px solid var(--fw-line);padding:14px;overflow:auto}
+.revision-file{display:flex;align-items:flex-start;text-align:left;width:100%;margin:4px 0;padding:7px 8px;gap:7px;overflow-wrap:anywhere}
+.revision-file .file-status{font-size:11px;width:17px;flex-shrink:0;text-align:center;color:var(--fw-muted);font-weight:600}
+.revision-file small{display:block;font-size:11px}
+.revision-files .file-added{color:var(--fw-add)}
+.revision-files .file-deleted{color:var(--fw-del)}
+.revision-main{display:flex;flex-direction:column;min-width:0;min-height:0}
+.revision-main nav{overflow-x:auto;flex-wrap:nowrap}
+.revision-content{flex:1;min-height:0;overflow:auto;padding:16px}
+.revision-content .patch{max-height:none;min-height:64px}
+.revision-content .patch span{display:block;min-width:max-content;padding:0 6px}
+.revision-content .patch .addition{background:color-mix(in srgb,var(--fw-add) 10%,transparent)}
+.revision-content .patch .deletion{background:color-mix(in srgb,var(--fw-del) 10%,transparent)}
+.revision-actions{align-items:flex-end}
+.revision-actions label{margin:0;flex:1;min-width:min(220px,100%);max-width:720px}
+.revision-actions textarea{min-height:38px;max-height:160px;padding:6px 8px;resize:vertical}
+.revision-action-note{align-self:center}
+@media(max-width:650px){.revision-top{gap:7px}.revision-grid{grid-template-columns:minmax(115px,30%) minmax(0,1fr)}.revision-files,.revision-content{padding:10px}}
 .run-review{margin:16px 0}
 @media(prefers-reduced-motion:reduce){.plan-button[aria-busy=true]::before,.run-spinner{animation:none}}
 .planning-note,.plan-title{margin:12px 0 0;color:var(--fw-muted)}
@@ -121,6 +152,10 @@ nav button.advanced-toggle{border-color:var(--fw-line)}
 `]})
 export class FactoryWorkbench implements OnDestroy {
  @Output() readonly exit=new EventEmitter<'review'|'home'>();
+ @Output() readonly revisionOpened=new EventEmitter<string>();
+ @Output() readonly returnedToQueue=new EventEmitter<void>();
+ @Input() reviewInWorkspace=false;
+ @Input() showingRevision=false;
  @Input() repositoryLabel='';
  private branchValue='';
  @Input() set branch(value:string){
@@ -183,7 +218,7 @@ export class FactoryWorkbench implements OnDestroy {
  }
  private async pollRun():Promise<void>{
   const api=this.bridge;
-  if(!api?.runProgress||this.step()==='review'){await this.refresh();return;}
+  if(!api?.runProgress||this.step()==='review'&&!this.showingRevision){await this.refresh();return;}
   const context=this.context,id=++this.request;
   const current=()=>this.valid(context)&&id===this.request;
   try{
@@ -480,12 +515,39 @@ export class FactoryWorkbench implements OnDestroy {
  reviews(decision:string){return this.state()?.reviews.filter(r=>r.decision===decision)||[];}
  groupLabel(decision:string):string{return decision==='unreviewed'?'Unreviewed':decision==='accepted'?'Accepted':'Changes requested';}
  currentDecision():string{return this.state()?.reviews.find(r=>r.id===this.selectedId())?.decision||'unreviewed';}
- async openRevision(id:string):Promise<void>{if(!this.bridge)return;const api=this.bridge,context=this.context,request=++this.reviewRequest,workspace=this.state()?.workspaceId;this.artifactRequest++;this.artifactLoading.set(false);this.selectedId.set(id);this.selectedReview.set(null);this.artifact.set(null);this.file.set(null);this.comment.set('');this.tab.set('code');this.reviewLoading.set(true);this.error.set('');try{const value=await api.readRevision(id);if(!this.valid(context)||request!==this.reviewRequest)return;if(value.revision.id!==id||value.revision.scope.workspaceId!==workspace||value.revision.scope.canonicalRoot!==this.state()?.repositoryRoot)throw Error('Saved revision does not match this workspace.');this.selectedReview.set(value);}catch(e){if(this.valid(context)&&request===this.reviewRequest)this.error.set(this.message(e));}finally{if(this.valid(context)&&request===this.reviewRequest)this.reviewLoading.set(false);}}
+ decisionLabel():string{return this.currentDecision()==='accepted'?'Approved':this.currentDecision()==='changesrequested'?'Changes requested':'Awaiting review';}
+ fileName(path:string):string{return path.slice(path.lastIndexOf('/')+1);}
+ fileDirectory(path:string):string{return path.slice(0,Math.max(0,path.lastIndexOf('/')));}
+ showRevisionChanges():void{
+  const file=this.file()??this.selectedReview()?.changes[0];
+  if(file)this.selectFile(file);
+  else this.chooseTab('code');
+ }
+ async openRevision(id:string):Promise<void>{
+  const api=this.bridge;if(!api||this.pending())return;
+  const context=this.context,request=++this.reviewRequest,workspace=this.state()?.workspaceId;
+  this.artifactRequest++;this.artifactLoading.set(false);this.selectedId.set(id);this.selectedReview.set(null);this.artifact.set(null);
+  this.file.set(null);this.comment.set('');this.tab.set('code');this.reviewLoading.set(true);this.error.set('');
+  try{
+   const value=await api.readRevision(id);
+   if(!this.valid(context)||request!==this.reviewRequest)return;
+   const root=this.state()?.repositoryRoot;
+   if(!root||value.revision.id!==id||value.revision.scope.workspaceId!==workspace||value.revision.scope.canonicalRoot!==root)throw Error('Saved revision does not match this workspace.');
+   this.selectedReview.set(value);
+   if(this.reviewInWorkspace&&this.step()==='review'){
+    this.revisionOpened.emit(root);
+    if(value.changes[0])this.selectFile(value.changes[0]);
+    requestAnimationFrame(()=>document.getElementById('factory-creation-review-title')?.focus());
+   }
+  }catch(e){if(this.valid(context)&&request===this.reviewRequest)this.error.set(this.message(e));}
+  finally{if(this.valid(context)&&request===this.reviewRequest)this.reviewLoading.set(false);}
+ }
+ returnToQueue():void{this.selectStep('review');this.returnedToQueue.emit();}
  chooseTab(tab:string):void{this.tab.set(tab);this.artifactRequest++;this.artifact.set(null);this.artifactLoading.set(false);}
  openWorkspaceArtifact(id:string):void{this.clearEvidence();void this.readArtifact(id);}
  formatArgs(args:readonly string[]):string{return JSON.stringify(args,null,2);}
- selectFile(file:FactoryChangedFile):void{this.file.set(file);void this.readArtifact(file.patchArtifactId);}
- async readArtifact(id:string):Promise<void>{if(!this.bridge)return;const view=this.selectedReview();const allowed=view?[...view.revision.artifactIds,...view.artifacts.map(a=>a.id),...view.changes.flatMap(c=>[c.patchArtifactId,c.beforeSourceId,c.afterSourceId].filter((s):s is string=>!!s))]:this.state()?.artifacts.map(a=>a.id)||[];if(!allowed.includes(id)){this.error.set('Artifact is not part of the selected immutable revision.');return;}const context=this.context,request=++this.artifactRequest,revisionId=this.selectedId(),workspace=this.state()?.workspaceId,api=this.bridge;this.artifact.set(null);this.artifactLoading.set(true);this.error.set('');try{const value=await api.readArtifact(id);if(!this.valid(context)||request!==this.artifactRequest||revisionId!==this.selectedId())return;if(value.record.id!==id||value.record.scope.workspaceId!==workspace||value.record.scope.canonicalRoot!==this.state()?.repositoryRoot)throw Error('Artifact does not match this workspace.');if(new TextEncoder().encode(value.content).length>1048576)throw Error('Artifact exceeds the 1 MiB display limit.');this.artifact.set(value);}catch(e){if(this.valid(context)&&request===this.artifactRequest)this.error.set(this.message(e));}finally{if(this.valid(context)&&request===this.artifactRequest)this.artifactLoading.set(false);}}
+ selectFile(file:FactoryChangedFile):void{this.tab.set('code');this.file.set(file);void this.readArtifact(file.patchArtifactId);}
+ async readArtifact(id:string):Promise<void>{if(!this.bridge)return;const view=this.selectedReview();const allowed=view?[...view.revision.artifactIds,...view.artifacts.map(a=>a.id),...view.changes.flatMap(c=>[c.patchArtifactId,c.beforeSourceId,c.afterSourceId].filter((s):s is string=>!!s))]:this.state()?.artifacts.map(a=>a.id)||[];if(!allowed.includes(id)){this.error.set('Artifact is not part of the selected immutable revision.');return;}const context=this.context,request=++this.artifactRequest,revisionId=this.selectedId(),workspace=this.state()?.workspaceId,api=this.bridge;this.artifact.set(null);this.artifactLoading.set(true);this.error.set('');try{const value=view?.patches?.find(p=>p.record.id===id)??await api.readArtifact(id);if(!this.valid(context)||request!==this.artifactRequest||revisionId!==this.selectedId())return;if(value.record.id!==id||value.record.scope.workspaceId!==workspace||value.record.scope.canonicalRoot!==this.state()?.repositoryRoot)throw Error('Artifact does not match this workspace.');if(new TextEncoder().encode(value.content).length>1048576)throw Error('Artifact exceeds the 1 MiB display limit.');this.artifact.set(value);}catch(e){if(this.valid(context)&&request===this.artifactRequest)this.error.set(this.message(e));}finally{if(this.valid(context)&&request===this.artifactRequest)this.artifactLoading.set(false);}}
  documentArtifacts(){return this.selectedReview()?.artifacts.filter(a=>this.tab()==='diagrams'?a.kind==='mermaid':this.tab()==='documents'?a.kind==='markdown':true)||[];}
  patchLines():{text:string;kind:string}[]{return (this.artifact()?.content||'').split('\n').map(text=>({text,kind:text.startsWith('@@')?'hunk':text.startsWith('+')&&!text.startsWith('+++')?'addition':text.startsWith('-')&&!text.startsWith('---')?'deletion':'context'}));}
  decide(decision:'accepted'|'changesrequested'):void{const revisionId=this.selectedId();if(!revisionId||!this.selectedReview()||this.pending())return;void this.action('Saving review decision',api=>api.review({revisionId,decision,comment:this.comment()}));}

@@ -140,6 +140,8 @@ export interface FactoryReviewView {
   changes:FactoryChangedFile[];
   receipts:VerificationReceipt[];
   artifacts:FactoryArtifact[];
+  /** Bounded previews of saved text patches for the review workspace. */
+  patches?:FactoryArtifactView[];
 }
 export interface FactoryArtifactView {record:FactoryArtifact;content:string}
 /** Main owns repository/storage/executable paths and actual receipt creation. */

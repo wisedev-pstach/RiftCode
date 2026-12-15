@@ -77,10 +77,23 @@ export async function captureSnapshot(store:FactoryStore,checkCurrent:()=>void=(
   await publishRecord(store,snapshot,publish);return snapshot;
  });
 }
-export async function readSnapshot(store:FactoryStore,id:string):Promise<FactorySnapshot>{
+type SourceProof=Pick<FactorySnapshotFile,'sha256'|'bytes'|'binary'>;
+async function readVerifiedSnapshot(store:FactoryStore,id:string,proofs:Map<string,SourceProof>):Promise<FactorySnapshot>{
  const snapshot=await readRecord<FactorySnapshot>(store,id);if(!id.startsWith('snapshot-')||!Array.isArray(snapshot.files)||snapshot.files.length>store.limits.maxSnapshotFiles)throw new Error('Invalid snapshot.');let bytes=0;const paths=new Set<string>();
- for(const f of snapshot.files){pathOK(f.path);if(paths.has(f.path)||![0o100644,0o100755].includes(f.mode))throw new Error('Invalid snapshot file metadata.');paths.add(f.path);const a=await readArtifact(store,f.objectId);if(a.record.kind!=='source'||a.record.sha256!==f.sha256||a.record.bytes!==f.bytes||f.bytes>store.limits.maxFileBytes||f.binary!==(a.content.includes(0)||!isUtf8(a.content)))throw new Error('Snapshot source integrity mismatch.');bytes+=f.bytes;}
+ for(const f of snapshot.files){
+  pathOK(f.path);if(paths.has(f.path)||![0o100644,0o100755].includes(f.mode))throw new Error('Invalid snapshot file metadata.');paths.add(f.path);
+  let proof=proofs.get(f.objectId);
+  if(!proof){
+   const a=await readArtifact(store,f.objectId);if(a.record.kind!=='source')throw new Error('Snapshot source integrity mismatch.');
+   proof={sha256:a.record.sha256,bytes:a.record.bytes,binary:a.content.includes(0)||!isUtf8(a.content)};proofs.set(f.objectId,proof);
+  }
+  if(proof.sha256!==f.sha256||proof.bytes!==f.bytes||f.bytes>store.limits.maxFileBytes||f.binary!==proof.binary)throw new Error('Snapshot source integrity mismatch.');
+  bytes+=f.bytes;
+ }
  if(bytes>store.limits.maxSnapshotBytes||fingerprint(snapshot.files)!==snapshot.fingerprint)throw new Error('Snapshot integrity/limit mismatch.');return snapshot;
+}
+export function readSnapshot(store:FactoryStore,id:string):Promise<FactorySnapshot>{
+ return readVerifiedSnapshot(store,id,new Map());
 }
 async function patchText(store:FactoryStore,path:string,a:Buffer|undefined,b:Buffer|undefined):Promise<string>{
  // Scratch is inside private external storage; never in checkout or global home.
@@ -99,7 +112,8 @@ async function validateEvidence(store:FactoryStore,taskId:string,after:FactorySn
 export async function createTaskRevision(store:FactoryStore,input:TaskRevisionInput):Promise<FactoryTaskRevision>{return withStoreLock(store,async()=>{
  const manifest=await readManifest(store),task=manifest?.tasks.find(t=>t.id===input.taskId);if(!task)throw new Error('Task is outside approved manifest.');
  const queued:FactoryTaskRevision[]=[];for(const id of manifest!.revisionIds)queued.push(await readTaskRevision(store,id));if(task.dependencies.some(id=>!queued.some(revision=>revision.taskId===id)))throw new Error('Task dependencies lack queued verified revisions.');
- const before=await readSnapshot(store,input.beforeSnapshotId),after=await readSnapshot(store,input.afterSnapshotId);await validateEvidence(store,input.taskId,after,input.receiptIds,task.testCommandIds);
+ const proofs=new Map<string,SourceProof>();
+ const before=await readVerifiedSnapshot(store,input.beforeSnapshotId,proofs),after=await readVerifiedSnapshot(store,input.afterSnapshotId,proofs);await validateEvidence(store,input.taskId,after,input.receiptIds,task.testCommandIds);
  for(const id of input.artifactIds)await readArtifact(store,id);
  if(input.previousRevisionId){const previous=await readTaskRevision(store,input.previousRevisionId);if(previous.taskId!==input.taskId)throw new Error('Rework task mismatch.');}
  const a=new Map(before.files.map(f=>[f.path,f])),b=new Map(after.files.map(f=>[f.path,f]));const changes:FactoryChangedFile[]=[];
@@ -114,13 +128,18 @@ export async function createTaskRevision(store:FactoryStore,input:TaskRevisionIn
  await publishRecord(store,revision);return revision;
  });}
 export async function readTaskRevision(store:FactoryStore,id:string):Promise<FactoryTaskRevision>{
- const revision=await readRecord<FactoryTaskRevision>(store,id);if(!id.startsWith('revision-')||!Array.isArray(revision.changes))throw new Error('Invalid task revision.');await readSnapshot(store,revision.beforeSnapshotId);const after=await readSnapshot(store,revision.afterSnapshotId);if(after.fingerprint!==revision.sourceFingerprint)throw new Error('Revision source fingerprint mismatch.');
+ const revision=await readRecord<FactoryTaskRevision>(store,id);if(!id.startsWith('revision-')||!Array.isArray(revision.changes))throw new Error('Invalid task revision.');
+ const proofs=new Map<string,SourceProof>();
+ await readVerifiedSnapshot(store,revision.beforeSnapshotId,proofs);const after=await readVerifiedSnapshot(store,revision.afterSnapshotId,proofs);if(after.fingerprint!==revision.sourceFingerprint)throw new Error('Revision source fingerprint mismatch.');
  for(const c of revision.changes){pathOK(c.path);const patch=await readArtifact(store,c.patchArtifactId);if(patch.record.kind!=='patch')throw new Error('Invalid patch artifact.');for(const source of [c.beforeSourceId,c.afterSourceId])if(source)await readArtifact(store,source);}
  for(const a of revision.artifactIds)await readArtifact(store,a);await validateEvidence(store,revision.taskId,after,revision.receiptIds,[]);return revision;
 }
 export async function listReviewDecisions(store:FactoryStore,revisionId:string):Promise<FactoryReviewDecision[]>{
- await readTaskRevision(store,revisionId);const entries=await readdir(store.directory);if(entries.length>store.limits.maxWorkspaceFiles)throw new Error('Factory workspace file limit exceeded; blocked.');const decisions:FactoryReviewDecision[]=[];
+ return (await readTaskReview(store,revisionId)).decisions;
+}
+export async function readTaskReview(store:FactoryStore,revisionId:string):Promise<{revision:FactoryTaskRevision;decisions:FactoryReviewDecision[]}>{
+ const revision=await readTaskRevision(store,revisionId);const entries=await readdir(store.directory);if(entries.length>store.limits.maxWorkspaceFiles)throw new Error('Factory workspace file limit exceeded; blocked.');const decisions:FactoryReviewDecision[]=[];
  for(const name of entries.filter(n=>n.startsWith('decision-')&&n.endsWith('.json')).sort()){const record=await readRecord<FactoryReviewDecision>(store,name.slice(0,-5));if(!['accepted','changesrequested'].includes(record.decision)||typeof record.comment!=='string')throw new Error('Invalid saved review decision.');if(record.revisionId===revisionId)decisions.push(record);}
- return decisions.sort((a,b)=>a.createdAt.localeCompare(b.createdAt)||a.id.localeCompare(b.id));
+ return {revision,decisions:decisions.sort((a,b)=>a.createdAt.localeCompare(b.createdAt)||a.id.localeCompare(b.id))};
 }
 export async function appendReviewDecision(store:FactoryStore,input:{revisionId:string;decision:'accepted'|'changesrequested';comment:string}):Promise<FactoryReviewDecision>{return withStoreLock(store,async()=>{await readTaskRevision(store,input.revisionId);if(!['accepted','changesrequested'].includes(input.decision)||typeof input.comment!=='string'||Buffer.byteLength(input.comment)>16384)throw new Error('Invalid review decision.');const record:FactoryReviewDecision={version:1,id:newId('decision'),scope:store.scope,...input,createdAt:new Date().toISOString()};await publishRecord(store,record);return record;});}

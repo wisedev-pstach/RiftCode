@@ -615,6 +615,12 @@ export class AppComponent implements OnInit, OnDestroy {
   });
   readonly workflow = signal<'home' | 'creation' | 'review'>(this.factoryApi ? 'home' : 'review');
   readonly factoryVisited = signal(false);
+  private readonly creationReviewRoot = signal<string|null>(null);
+  readonly creationReviewActive = computed(() => {
+    const root=this.creationReviewRoot();
+    return !!root&&this.workflow()==='review'&&this.repository()?.root===root;
+  });
+  readonly standardReviewVisible = computed(() => this.workflow()==='review'&&!this.creationReviewActive());
   readonly creationCheckout = signal<{phase:'loading'|'confirm'|'switching'|'error';state?:GitWorkspaceState;message?:string}|null>(null);
   private creationCheckoutRequest=0;
   @ViewChild(FactoryWorkbench) factoryWorkbench?: FactoryWorkbench;
@@ -628,10 +634,14 @@ export class AppComponent implements OnInit, OnDestroy {
     }
     this.showWorkflow(mode);
   }
-  private showWorkflow(mode:'home'|'creation'|'review'):void {
+  openCreationReview(repositoryRoot:string):void {
+    if(this.workflow()==='creation'&&this.repository()?.root===repositoryRoot)this.showWorkflow('review',repositoryRoot);
+  }
+  private showWorkflow(mode:'home'|'creation'|'review',creationReviewRoot:string|null=null):void {
     if(mode!==this.workflow())this.invalidateRepositoryCreation();
     this.clearCreationCheckout();
     if (mode === 'creation') this.factoryVisited.set(true);
+    this.creationReviewRoot.set(creationReviewRoot);
     this.workflow.set(mode);
   }
   private clearCreationCheckout():void {
@@ -2177,6 +2187,7 @@ export class AppComponent implements OnInit, OnDestroy {
 
   @HostListener("document:keydown", ["$event"])
   handleKeyboardShortcut(event: KeyboardEvent): void {
+    if (this.creationReviewActive()) return;
     if (event.target instanceof Element && event.target.closest("rift-ai-terminal,rift-review-terminal")) return;
     if (!(event.ctrlKey || event.metaKey)) return;
     if (event.key.toLowerCase() === "f") {
@@ -3855,6 +3866,7 @@ export class AppComponent implements OnInit, OnDestroy {
     if(comparisonChanged){this.pendingOrdinarySource=null;this.sourceTarget.set(null);this.sourceOrigin.set(null);this.highlightRequest++;this.patchRequest++;}
     this.repository.set(repository);
     if (previousRoot !== repository.root) {
+      this.creationReviewRoot.set(null);
       this.clearCreationCheckout();
       this.invalidateRepositoryCreation();
       this.repositoryToken += 1;

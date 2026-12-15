@@ -75,11 +75,11 @@
            }
         </div>
       <div class="comparison-picker">
-        <rift-git-workspace [hidden]="workflow() !== 'review'" [bridge]="gitWorkspaceApi" [contextKey]="gitWorkspaceKey()" (refreshed)="refreshAfterGit()" [agentReady]="terminalReady()" (insertRequest)="insertGitRequest($event)" (openAgent)="openTerminal()"/>
+        <rift-git-workspace [hidden]="!standardReviewVisible()" [bridge]="gitWorkspaceApi" [contextKey]="gitWorkspaceKey()" (refreshed)="refreshAfterGit()" [agentReady]="terminalReady()" (insertRequest)="insertGitRequest($event)" (openAgent)="openTerminal()"/>
         <button class="repository-switcher" (click)="chooseRepository()" [title]="repository()!.root">
           {{ repository()!.name }}
         </button>
-         @if (workflow() === 'review') {
+         @if (standardReviewVisible()) {
          <span class="comparison-arrow">/</span>
          @if (repository()!.targetBranches.length > 0) {
            <rift-searchable-select id="target" label="Select target comparison branch" searchLabel="Search target branches" prefix="vs"
@@ -124,7 +124,7 @@
           <button class="workflow-switcher" (click)="selectWorkflow('home')" [attr.aria-current]="workflow() === 'home' ? 'page' : null" title="Choose Creation or Review">Workflows</button>
         }
 
-        @if (workflow() === 'review' && (!generatedContextReady() || !remoteContextReady())) {
+        @if (standardReviewVisible() && (!generatedContextReady() || !remoteContextReady())) {
           <div class="context-readiness" role="status" aria-label="Saved agent context readiness" aria-live="polite">
             <button class="context-status-button" popovertarget="context-readiness-details" aria-label="Context status" [title]="generatedHydration().status === 'error' ? 'Saved context needs attention' : !generatedContextReady() ? 'Loading saved context' : 'Fetched context needs attention'">
               @if (!generatedContextReady() && generatedHydration().status !== 'error') { <span class="context-progress-mark" aria-hidden="true"></span><span class="visually-hidden">Loading saved context</span> }
@@ -144,7 +144,7 @@
             </div>
           </div>
         }
-        <button class="project-context-button" [hidden]="workflow() !== 'review'" (click)="openContextSources()" title="Add Confluence, Jira or DevOps links, notes and files for analysis" aria-label="Context sources"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h6l2 2h10v12H3Z"/></svg><span>Context sources</span>@if (contextItemCount()) { <small>{{ contextItemCount() }}</small> }</button>
+        <button class="project-context-button" [hidden]="!standardReviewVisible()" (click)="openContextSources()" title="Add Confluence, Jira or DevOps links, notes and files for analysis" aria-label="Context sources"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h6l2 2h10v12H3Z"/></svg><span>Context sources</span>@if (contextItemCount()) { <small>{{ contextItemCount() }}</small> }</button>
       </div>
     </header>
 
@@ -183,11 +183,13 @@
       <p class="workflow-footnote">Switching workflows does not stop a running session. Creation runs only after explicit approval and Start.</p>
     </section>
     @if (factoryApi && factoryVisited()) {
-      <section class="creation-surface" [hidden]="workflow() !== 'creation'" [attr.inert]="workflow() !== 'creation' ? '' : null" aria-label="Creation workspace">
-        <rift-factory-workbench [api]="factoryApi" [root]="repository()!.root" [repositoryLabel]="repository()!.name" [branch]="repository()!.branch" [projectKind]="factoryProject()?'project':'feature'" (exit)="selectWorkflow($event)" />
+      <section class="creation-surface" [hidden]="workflow() !== 'creation' && !creationReviewActive()" [attr.inert]="workflow() !== 'creation' && !creationReviewActive() ? '' : null" [attr.aria-label]="creationReviewActive()?'Creation review workspace':'Creation workspace'">
+        <rift-factory-workbench [api]="factoryApi" [root]="repository()!.root" [repositoryLabel]="repository()!.name" [branch]="repository()!.branch" [projectKind]="factoryProject()?'project':'feature'"
+          [reviewInWorkspace]="true" [showingRevision]="creationReviewActive()" (revisionOpened)="openCreationReview($event)"
+          (returnedToQueue)="selectWorkflow('creation')" (exit)="selectWorkflow($event)" />
       </section>
     }
-    <div class="retained-review" [hidden]="workflow() !== 'review'" [attr.inert]="workflow() !== 'review' ? '' : null">
+    <div class="retained-review" [hidden]="!standardReviewVisible()" [attr.inert]="!standardReviewVisible() ? '' : null">
     <section #workspace class="workspace" [class.context-open]="contextPanelOpen()" [class.context-full]="contextPanelOpen() && contextPanelMode()==='full'" [style.--context-width]="contextPanelWidth()+'px'" [style.--dock-height]="effectiveDockHeight() + 'px'" [class.terminal-docked]="agentDockVisible()" [class.review-open]="reviewSidebarOpen()" [class.resizing-changes]="changesPanelResizing()" [style.--changes-width]="effectiveChangesPanelWidth() + 'px'">
       <aside class="changes-panel">
         <div class="panel-title">

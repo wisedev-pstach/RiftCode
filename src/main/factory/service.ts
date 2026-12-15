@@ -5,7 +5,7 @@ import {hasFactoryBrief,MAX_FACTORY_CONTEXT_MARKDOWN_BYTES,MAX_FACTORY_CONTEXT_S
 import type {FactoryManifest,FactorySnapshot,FactoryArtifact} from '../../shared/factory';
 import type {VerificationReceipt} from '../../shared/factory-verification';
 import {openFactoryStore,readManifest,createManifest,writeManifest,sha256,assertId,newId,safeRead,publishBytes,withStoreLock,assertScope,type FactoryLimits} from './store';
-import {captureSnapshot,createTaskRevision,readTaskRevision,appendReviewDecision,listReviewDecisions,workingTreeFingerprint} from './snapshot';
+import {captureSnapshot,createTaskRevision,readTaskRevision,appendReviewDecision,readTaskReview,workingTreeFingerprint} from './snapshot';
 import {writeArtifact,readArtifact as readStoredArtifact} from './artifacts';
 import {validateDraft,validateApproval,validateGenerate,validateReview,exact,text} from './draft';
 import {openSession,claimRoot} from './session';
@@ -37,9 +37,10 @@ export interface FactoryServiceOptions {
  contextChat?:FactoryApi['contextChat'];
 }
 export interface FactoryService extends FactoryApi {disposeAsync():Promise<void>;isBusy?():boolean}
+interface PlanService extends FactoryService {ownsRevision(id:string):Promise<boolean>}
 export async function createFactoryService(options:FactoryServiceOptions):Promise<FactoryService>{
  const indexStore=await openFactoryStore({root:options.root,userData:options.userData,limits:options.limits});const release=claimRoot(indexStore.scope.canonicalRoot);const file=join(indexStore.directory,'plans.json');
- const services=new Map<string,FactoryService>();let uncertainty:string|null=null;const gitFailures=new Map<string,string>();const executable=()=>{if(uncertainty)throw new Error(uncertainty);};let closing=false;let disposal:Promise<void>|null=null;let operations=Promise.resolve();
+ const services=new Map<string,PlanService>();let uncertainty:string|null=null;const gitFailures=new Map<string,string>();const executable=()=>{if(uncertainty)throw new Error(uncertainty);};let closing=false;let disposal:Promise<void>|null=null;let operations=Promise.resolve();
  const assertCurrent=()=>{if(closing||options.isCurrent?.()===false)throw new Error('Factory repository session disposed or obsolete.');};
  let grants:GrantStore|undefined;
  const getGrants=async()=>grants??=await GrantStore.open(join(options.userData,'factory-context'),indexStore.scope.canonicalRoot,assertCurrent);
@@ -55,7 +56,7 @@ export async function createFactoryService(options:FactoryServiceOptions):Promis
   if(bytes){const v=JSON.parse(bytes.toString());exact(v,['version','scope','active','plans']);assertScope(indexStore,v);if(!Array.isArray(v.plans)||!v.plans.length||v.plans.length>8||new Set(v.plans).size!==v.plans.length||!v.plans.includes(v.active))throw new Error('Invalid owned factory plan index.');v.plans.forEach(assertId);index=v;}
   else {if(await readManifest(indexStore))throw new Error('Legacy factory manifest without owned-plan index; explicit evidence migration required.');const id=newId('plan');index={version:1,scope:indexStore.scope,active:id,plans:[id]};bytes=Buffer.from(JSON.stringify(index));await withStoreLock(indexStore,()=>publishBytes(indexStore,'plans.json',bytes!,false));indexHash=sha256(bytes);}
   const checkIndex=async()=>{assertCurrent();const current=await readIndex();if(!current||sha256(current)!==indexHash)throw new Error('Factory owned-plan index generation changed externally; reconciliation required.');};
-  const get=async(id=index.active,initialRevision=0):Promise<FactoryService>=>{await checkIndex();let service=services.get(id);if(!service){executable();service=await createPlanService({...options,userData:join(options.userData,'factory-plans',indexStore.scope.workspaceId,id),isCurrent:()=>!closing&&(options.isCurrent?.()??true)},checkIndex,planning,initialRevision,message=>{uncertainty??=message;},message=>{if(message===null)gitFailures.delete(id);else gitFailures.set(id,message);},executable);services.set(id,service);}return service;};
+  const get=async(id=index.active,initialRevision=0):Promise<PlanService>=>{await checkIndex();let service=services.get(id);if(!service){executable();service=await createPlanService({...options,userData:join(options.userData,'factory-plans',indexStore.scope.workspaceId,id),isCurrent:()=>!closing&&(options.isCurrent?.()??true)},checkIndex,planning,initialRevision,message=>{uncertainty??=message;},message=>{if(message===null)gitFailures.delete(id);else gitFailures.set(id,message);},executable);services.set(id,service);}return service;};
   await get();
   let pendingOperations=0;
   const serial=<T>(work:()=>Promise<T>,exclusive=false):Promise<T>=>{
@@ -64,7 +65,7 @@ export async function createFactoryService(options:FactoryServiceOptions):Promis
    operations=result.then(()=>{},()=>{});return result;
   };
   const combined=async():Promise<FactoryWorkspaceView>=>{const result=await (await get()).load();const previous:FactoryReviewSummary[]=[];for(const id of index.plans){if(id===index.active)continue;previous.push(...(await (await get(id)).load()).reviews);}result.reviews=[...previous,...result.reviews];const failure=uncertainty??gitFailures.get(index.active);if(failure){result.runState='blocked';result.message=failure;}if(uncertainty)result.cleanupUnconfirmed=true;await checkIndex();return result;};
-  const revisionOwner=async(revisionId:string):Promise<FactoryService>=>{assertId(revisionId);for(const id of [...index.plans].reverse()){const service=await get(id);if((await service.load()).reviews.some(r=>r.id===revisionId))return service;}throw new Error('Unknown queued revision.');};
+  const revisionOwner=async(revisionId:string):Promise<PlanService>=>{assertId(revisionId);for(const id of [...index.plans].reverse()){const service=await get(id);if(await service.ownsRevision(revisionId))return service;}throw new Error('Unknown queued revision.');};
   const writeIndex=async(next:PlanIndex)=>{await checkIndex();const content=Buffer.from(JSON.stringify(next));await withStoreLock(indexStore,async()=>{await checkIndex();await publishBytes(indexStore,'plans.json',content,true);});index=next;indexHash=sha256(content);};
   const newDraft=async(draft:FactoryDraftInput)=>{executable();const current=await get();const old=await current.load();executable();if(['running','stopping'].includes(old.runState))throw new Error('Factory active; Stop and await child cleanup before editing.');if(!old.approval)return current.saveDraft(draft);if(index.plans.length>=8)throw new Error('Owned plan retention bound (8) reached; explicit archival/retention integration required. No evidence deleted.');const id=newId('plan');const child=await get(id,old.draftRevision);await child.saveDraft(draft);executable();await writeIndex({...index,active:id,plans:[...index.plans,id]});return child.load();};
   return {
@@ -136,7 +137,7 @@ export async function createFactoryService(options:FactoryServiceOptions):Promis
 function digest(m:FactoryManifest):string{return sha256(JSON.stringify(m));}
 const providerBinding=(p:ResolvedProvider):string=>sha256(JSON.stringify([p.provider,p.version,p.executable,p.identity,p.verification??null]));
 const copy=<T>(value:T):T=>structuredClone(value);
-async function createPlanService(options:FactoryServiceOptions,checkParent:()=>Promise<void>,planning:PlanningSession,initialRevision=0,observeUncertainty:(message:string)=>void=()=>{},observeGitFailure:(message:string|null)=>void=()=>{},assertRootExecutable:()=>void=()=>{}):Promise<FactoryService>{
+async function createPlanService(options:FactoryServiceOptions,checkParent:()=>Promise<void>,planning:PlanningSession,initialRevision=0,observeUncertainty:(message:string)=>void=()=>{},observeGitFailure:(message:string|null)=>void=()=>{},assertRootExecutable:()=>void=()=>{}):Promise<PlanService>{
  const store=await openFactoryStore({root:options.root,userData:options.userData,limits:options.limits});const release=()=>{};
  try{
  const session=await openSession(store);const rootIdentity=await lstat(store.scope.canonicalRoot);const s=session.state;if(s.draftRevision===0&&s.manifestDigest===null)s.draftRevision=initialRevision;const runtime=createProviderRuntime({root:store.scope.canonicalRoot,environment:options.environment,discovery:options.providerDiscovery,mode:options.providerMode,observeCleanupFailure:observeUncertainty,observeSettlement:()=>gitCheck()});
@@ -167,7 +168,16 @@ async function createPlanService(options:FactoryServiceOptions,checkParent:()=>P
  const check=()=>withMetadata(rawCheck);
  const idle=()=>{assertRootExecutable();if(cleanupFailure())throw new Error(cleanupFailure()!);if(job||s.runState==='running'||s.runState==='stopping')throw new Error('Factory active; Stop and await cleanup before editing/review/rework.');};
  const serial=<T>(action:()=>Promise<T>):Promise<T>=>{const result=mutex.then(action);mutex=result.then(()=>{},()=>{});return result;};
- const summaries=async(m:FactoryManifest|null):Promise<FactoryReviewSummary[]>=>{const result:FactoryReviewSummary[]=[];for(const id of m?.revisionIds??[]){const r=await readTaskRevision(store,id);const decisions=await listReviewDecisions(store,id);const stale=s.superseded.includes(id);result.push({id,taskId:r.taskId,title:(stale?'[Superseded / needs re-review] ':'')+(s.approvedDraft?.tasks.find(t=>t.id===r.taskId)?.title??r.taskId),createdAt:r.createdAt,files:r.changes.length,checksPassed:true,decision:decisions.at(-1)?.decision??'unreviewed',previousRevisionId:r.previousRevisionId});}return result;};
+ const reviewSummary=({revision:r,decisions}:Awaited<ReturnType<typeof readTaskReview>>):FactoryReviewSummary=>{
+  const stale=s.superseded.includes(r.id);
+  return {id:r.id,taskId:r.taskId,title:(stale?'[Superseded / needs re-review] ':'')+(s.approvedDraft?.tasks.find(t=>t.id===r.taskId)?.title??r.taskId),
+   createdAt:r.createdAt,files:r.changes.length,checksPassed:true,decision:decisions.at(-1)?.decision??'unreviewed',previousRevisionId:r.previousRevisionId};
+ };
+ const summaries=async(m:FactoryManifest|null):Promise<FactoryReviewSummary[]>=>{
+  const result:FactoryReviewSummary[]=[];
+  for(const id of m?.revisionIds??[])result.push(reviewSummary(await readTaskReview(store,id)));
+  return result;
+ };
  const view=async():Promise<FactoryWorkspaceView>=>{
   const m=await check();const artifacts:FactoryArtifact[]=[];for(const id of m?.artifactIds??[])artifacts.push((await readStoredArtifact(store,id)).record);
   let message=s.message;
@@ -303,7 +313,8 @@ async function createPlanService(options:FactoryServiceOptions,checkParent:()=>P
    if(alive())await check().then(()=>session.save()).catch(()=>{});
   }
  };
- const api:FactoryService={
+ const api:PlanService={
+  ownsRevision:id=>serial(async()=>!!(await check())?.revisionIds.includes(id)),
   isBusy:()=>!!job||!!controller||s.runState==='running'||s.runState==='stopping',
   async runProgress(){
    if(!alive())throw new Error('Factory repository session disposed or obsolete.');
@@ -381,8 +392,35 @@ async function createPlanService(options:FactoryServiceOptions,checkParent:()=>P
    for(const revision of revisions)if(affected.has(revision.taskId)&&!s.superseded.includes(revision.id))s.superseded.push(revision.id);
    for(const t of s.tasks)if(affected.has(t.id)){const previous=revisions.filter(x=>x.taskId===t.id).at(-1);if(previous)s.rework[t.id]=previous.id;taskLogs.delete(t.id);t.status='pending';t.attempts=0;t.message='Explicit rework requested; previous evidence superseded, working tree not rolled back.';}
    s.runState='idle';s.message='Rework prepared with linked revisions. Later dependent reviews need re-review; no working-tree rollback. Press Start explicitly.';await session.save();return view();});},
-  readRevision:(revisionId:string)=>{assertId(revisionId);return serial(async()=>{const m=await check();if(!m?.revisionIds.includes(revisionId))throw new Error('Unknown queued revision.');const revision=await readTaskRevision(store,revisionId);const ids=new Set([...revision.artifactIds,...revision.receiptIds,...revision.changes.flatMap(c=>[c.patchArtifactId,c.beforeSourceId,c.afterSourceId].filter((x):x is string=>!!x))]);const artifacts:FactoryArtifact[]=[];for(const id of ids)artifacts.push((await readStoredArtifact(store,id)).record);const receipts:VerificationReceipt[]=[];for(const id of revision.receiptIds)receipts.push(JSON.parse((await readStoredArtifact(store,id)).content.toString()));const result:FactoryReviewView={summary:(await summaries(m)).find(r=>r.id===revisionId)!,revision,changes:revision.changes,receipts,artifacts};await check();return copy(result);});},
-  readArtifact:(artifactId:string)=>{assertId(artifactId);return serial(async()=>{const m=await check();const allowed=new Set(m?.artifactIds??[]);for(const id of m?.revisionIds??[]){const r=await readTaskRevision(store,id);for(const a of [...r.artifactIds,...r.receiptIds,...r.changes.flatMap(c=>[c.patchArtifactId,c.beforeSourceId,c.afterSourceId].filter((x):x is string=>!!x))])allowed.add(a);}if(!allowed.has(artifactId))throw new Error('Artifact is not referenced by approved/queued evidence.');const {record,content}=await readStoredArtifact(store,artifactId);if(content.length>1024*1024||!isUtf8(content)||content.includes(0))throw new Error('Artifact is binary or exceeds bounded text preview.');const result:FactoryArtifactView={record,content:content.toString('utf8')};await check();return copy(result);});},
+  readRevision:(revisionId:string)=>{assertId(revisionId);return serial(async()=>{
+   const m=await check();if(!m?.revisionIds.includes(revisionId))throw new Error('Unknown queued revision.');
+   const review=await readTaskReview(store,revisionId),{revision}=review;
+   const patchIds=new Set(revision.changes.map(c=>c.patchArtifactId));
+   const receiptIds=new Set(revision.receiptIds);
+   const ids=new Set([...revision.artifactIds,...receiptIds,...revision.changes.flatMap(c=>[c.patchArtifactId,c.beforeSourceId,c.afterSourceId].filter((x):x is string=>!!x))]);
+   const artifacts:FactoryArtifact[]=[],patches:FactoryArtifactView[]=[];
+   const receipts=new Map<string,VerificationReceipt>();
+   let patchBudget=1024*1024;
+   for(const id of ids){
+    const {record,content}=await readStoredArtifact(store,id);artifacts.push(record);
+    if(patchIds.has(id)&&content.length<=patchBudget&&isUtf8(content)&&!content.includes(0)){
+     patches.push({record,content:content.toString('utf8')});patchBudget-=content.length;
+    }
+    if(receiptIds.has(id))receipts.set(id,JSON.parse(content.toString()));
+   }
+   const result:FactoryReviewView={summary:reviewSummary(review),revision,changes:revision.changes,receipts:revision.receiptIds.map(id=>receipts.get(id)!),artifacts,patches};await check();return copy(result);
+  });},
+  readArtifact:(artifactId:string)=>{assertId(artifactId);return serial(async()=>{
+   const m=await check();let allowed=m?.artifactIds.includes(artifactId)??false;
+   for(const id of m?.revisionIds??[]){
+    if(allowed)break;
+    const r=await readTaskRevision(store,id);
+    allowed=r.artifactIds.includes(artifactId)||r.receiptIds.includes(artifactId)||r.changes.some(c=>[c.patchArtifactId,c.beforeSourceId,c.afterSourceId].includes(artifactId));
+   }
+   if(!allowed)throw new Error('Artifact is not referenced by approved/queued evidence.');
+   const {record,content}=await readStoredArtifact(store,artifactId);if(content.length>1024*1024||!isUtf8(content)||content.includes(0))throw new Error('Artifact is binary or exceeds bounded text preview.');
+   const result:FactoryArtifactView={record,content:content.toString('utf8')};await check();return copy(result);
+  });},
   disposeAsync(){if(disposal)return disposal;closing=true;stopRequested=true;controller?.abort();runtime.stop();verifier?.stop();const providerCleanup=runtime.disposeAsync();disposal=(async()=>{const results=await Promise.allSettled([job,mutex,providerCleanup]);const failure=results.find((r):r is PromiseRejectedResult=>r.status==='rejected');if(failure)throw failure.reason;if(cleanupFailure())throw new Error(cleanupFailure()!);disposed=true;release();})();return disposal;},
  };
  // Persist restart interruption only after validating the existing generation and references.
