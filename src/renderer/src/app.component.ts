@@ -748,12 +748,11 @@ export class AppComponent implements OnInit, OnDestroy {
       return;
     }
     this.creationReviewError.set('');
-    await workbench.decide(decision,comment);
-  }
-  async queueCreationRework():Promise<void> {
-    const view=this.creationReview(),workbench=this.factoryWorkbench;
-    if(!view||!workbench||workbench.running()||workbench.pending())return;
-    await workbench.rework();
+    if(decision==='accepted'){
+      await workbench.decide(decision);
+      return;
+    }
+    await workbench.requestChangesAndStart(view.revision.id,comment);
     if(this.creationReview()===view&&!workbench.error()){
       workbench.selectStep('run');
       this.selectWorkflow('creation');

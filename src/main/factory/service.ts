@@ -37,7 +37,10 @@ export interface FactoryServiceOptions {
  contextChat?:FactoryApi['contextChat'];
 }
 export interface FactoryService extends FactoryApi {disposeAsync():Promise<void>;isBusy?():boolean}
-interface PlanService extends FactoryService {ownsRevision(id:string):Promise<boolean>}
+interface PlanService extends FactoryService {
+ ownsRevision(id:string):Promise<boolean>;
+ rework(revisionId:string,comment?:string):Promise<FactoryWorkspaceView>;
+}
 export async function createFactoryService(options:FactoryServiceOptions):Promise<FactoryService>{
  const indexStore=await openFactoryStore({root:options.root,userData:options.userData,limits:options.limits});const release=claimRoot(indexStore.scope.canonicalRoot);const file=join(indexStore.directory,'plans.json');
  const services=new Map<string,PlanService>();let uncertainty:string|null=null;const gitFailures=new Map<string,string>();const executable=()=>{if(uncertainty)throw new Error(uncertainty);};let closing=false;let disposal:Promise<void>|null=null;let operations=Promise.resolve();
@@ -65,6 +68,14 @@ export async function createFactoryService(options:FactoryServiceOptions):Promis
    operations=result.then(()=>{},()=>{});return result;
   };
   const combined=async():Promise<FactoryWorkspaceView>=>{const result=await (await get()).load();const previous:FactoryReviewSummary[]=[];for(const id of index.plans){if(id===index.active)continue;previous.push(...(await (await get(id)).load()).reviews);}result.reviews=[...previous,...result.reviews];const failure=uncertainty??gitFailures.get(index.active);if(failure){result.runState='blocked';result.message=failure;}if(uncertainty)result.cleanupUnconfirmed=true;await checkIndex();return result;};
+  const startApprovedPlan=async(service:PlanService):Promise<FactoryWorkspaceView>=>{
+   try{await service.start();}
+   catch(error){
+    const state=await combined();
+    return {...state,runState:'blocked',message:state.runState==='blocked'?state.message:error instanceof Error?error.message:String(error)};
+   }
+   return combined();
+  };
   const revisionOwner=async(revisionId:string):Promise<PlanService>=>{assertId(revisionId);for(const id of [...index.plans].reverse()){const service=await get(id);if(await service.ownsRevision(revisionId))return service;}throw new Error('Unknown queued revision.');};
   const writeIndex=async(next:PlanIndex)=>{await checkIndex();const content=Buffer.from(JSON.stringify(next));await withStoreLock(indexStore,async()=>{await checkIndex();await publishBytes(indexStore,'plans.json',content,true);});index=next;indexHash=sha256(content);};
   const newDraft=async(draft:FactoryDraftInput)=>{executable();const current=await get();const old=await current.load();executable();if(['running','stopping'].includes(old.runState))throw new Error('Factory active; Stop and await child cleanup before editing.');if(!old.approval)return current.saveDraft(draft);if(index.plans.length>=8)throw new Error('Owned plan retention bound (8) reached; explicit archival/retention integration required. No evidence deleted.');const id=newId('plan');const child=await get(id,old.draftRevision);await child.saveDraft(draft);executable();await writeIndex({...index,active:id,plans:[...index.plans,id]});return child.load();};
@@ -116,17 +127,22 @@ export async function createFactoryService(options:FactoryServiceOptions):Promis
      const service=await get();
      const approved=await service.approve(approval);
      if(approved.runState==='blocked'||approved.approvedRevision!==approval.draftRevision)return combined();
-     try{await service.start();}
-     catch(error){
-      const state=await combined();
-      return {...state,runState:'blocked',message:state.runState==='blocked'?state.message:error instanceof Error?error.message:String(error)};
-     }
-     return combined();
+     return startApprovedPlan(service);
     },true);
    },
    start:()=>serial(async()=>{executable();await (await get()).start();return combined();},true),
    stop(){const stopping=Promise.allSettled([...services.values()].map(service=>service.stop()));return serial(async()=>{const results=await stopping;const failure=results.find((r):r is PromiseRejectedResult=>r.status==='rejected');if(failure)throw failure.reason;return combined();});},
-   review(input){const review=validateReview(input);return serial(async()=>{await (await revisionOwner(review.revisionId)).review(review);return combined();});},
+   review(input){
+    const review=validateReview(input);
+    return serial(async()=>{
+     if(review.startRework)executable();
+     const owner=await revisionOwner(review.revisionId);
+     if(!review.startRework){await owner.review(review);return combined();}
+     if(owner!==await get())throw new Error('Rework requires a revision from the current approved plan.');
+     await owner.rework(review.revisionId,review.comment);
+     return startApprovedPlan(owner);
+    },review.startRework);
+   },
    rework(revisionId){assertId(revisionId);return serial(async()=>{executable();const owner=await revisionOwner(revisionId);if(owner!==await get())throw new Error('Archived plan rework cannot silently replace the current approved plan. Save a new editable draft referencing the historical review.');await owner.rework(revisionId);return combined();});},
    readRevision(revisionId){assertId(revisionId);return serial(async()=>{const result=await (await revisionOwner(revisionId)).readRevision(revisionId);await checkIndex();return result;});},
    readArtifact(artifactId){assertId(artifactId);return serial(async()=>{for(const id of [...index.plans].reverse()){try{const result=await (await get(id)).readArtifact(artifactId);await checkIndex();return result;}catch(e){if(!String(e).includes('Artifact is not referenced by approved/queued evidence.'))throw e;}}throw new Error('Unknown approved/queued artifact.');});},
@@ -392,10 +408,11 @@ async function createPlanService(options:FactoryServiceOptions,checkParent:()=>P
   start:()=>serial(async()=>{idle();await check();if(!s.approval||!s.approvedDraft||s.approval.draftRevision!==s.draftRevision)throw new Error('Explicit current plan approval required.');if(s.runState==='interrupted'||s.tasks.some(t=>['failed','blocked','stopped','interrupted'].includes(t.status)))throw new Error('Interrupted/failed work requires explicit reconciliation, not automatic resume.');if(!s.tasks.some(t=>t.status==='pending'))throw new Error('No pending tasks.');await checkBaseline();controller=new AbortController();stopRequested=false;budgetExpired=false;s.runState='running';s.message='Checking the execution provider.';await session.save();const result=await view();activity={startedAt:Date.now(),stage:'checking-provider'};job=Promise.resolve().then(execute).finally(()=>{job=null;controller=null;activity=null;});return result;}),
   stop:()=>{stopRequested=true;if(job&&s.runState==='running')s.runState='stopping';controller?.abort();runtime.stop();verifier?.stop();return serial(async()=>{await check();if(job)await job;return view();});},
   review:(input:FactoryReviewInput)=>{const review=validateReview(input);return serial(async()=>{idle();const m=await check();if(!m?.revisionIds.includes(review.revisionId))throw new Error('Unknown queued revision.');if(s.superseded.includes(review.revisionId)&&review.decision==='accepted')throw new Error('Superseded revision needs re-review/rework; historical evidence remains available.');await appendReviewDecision(store,review);await check();return view();});},
-  rework:(revisionId:string)=>{assertId(revisionId);return serial(async()=>{idle();const m=await check();if(!s.approval||!m?.revisionIds.includes(revisionId))throw new Error('Unknown approved queued revision.');const r=await readTaskRevision(store,revisionId);if(m.revisionIds.some(id=>id!==revisionId&&s.rework[r.taskId]===id))throw new Error('A rework is already pending.');const revisions=await Promise.all(m.revisionIds.map(id=>readTaskRevision(store,id)));if(revisions.filter(x=>x.taskId===r.taskId).at(-1)?.id!==r.id)throw new Error('Rework must target latest task revision.');await checkBaseline();const affected=new Set([r.taskId]);for(const t of s.approvedDraft!.tasks)if(t.dependencies.some(d=>affected.has(d)))affected.add(t.id);
+  rework:(revisionId:string,comment?:string)=>{assertId(revisionId);return serial(async()=>{idle();const m=await check();if(!s.approval||!m?.revisionIds.includes(revisionId))throw new Error('Unknown approved queued revision.');const r=await readTaskRevision(store,revisionId);if(m.revisionIds.some(id=>id!==revisionId&&s.rework[r.taskId]===id))throw new Error('A rework is already pending.');const revisions=await Promise.all(m.revisionIds.map(id=>readTaskRevision(store,id)));if(revisions.filter(x=>x.taskId===r.taskId).at(-1)?.id!==r.id)throw new Error('Rework must target latest task revision.');await checkBaseline();const affected=new Set([r.taskId]);for(const t of s.approvedDraft!.tasks)if(t.dependencies.some(d=>affected.has(d)))affected.add(t.id);
+   if(comment!==undefined){await appendReviewDecision(store,{revisionId,decision:'changesrequested',comment});await check();}
    for(const revision of revisions)if(affected.has(revision.taskId)&&!s.superseded.includes(revision.id))s.superseded.push(revision.id);
    for(const t of s.tasks)if(affected.has(t.id)){const previous=revisions.filter(x=>x.taskId===t.id).at(-1);if(previous)s.rework[t.id]=previous.id;taskLogs.delete(t.id);t.status='pending';t.attempts=0;t.message='Explicit rework requested; previous evidence superseded, working tree not rolled back.';}
-   s.runState='idle';s.message='Rework prepared with linked revisions. Later dependent reviews need re-review; no working-tree rollback. Press Start explicitly.';await session.save();return view();});},
+   s.runState='idle';s.message='Rework is ready to start.';await session.save();return view();});},
   readRevision:(revisionId:string)=>{assertId(revisionId);return serial(async()=>{
    const m=await check();if(!m?.revisionIds.includes(revisionId))throw new Error('Unknown queued revision.');
    const review=await readTaskReview(store,revisionId),{revision}=review;

@@ -381,10 +381,7 @@
             <div class="creation-comparison-actions">
               <span role="status">{{ factoryWorkbench?.pending() || (factoryWorkbench?.currentDecision()==='accepted' ? 'Approved' : factoryWorkbench?.currentDecision()==='changesrequested' ? 'Changes requested' : factoryWorkbench?.running() ? 'Decisions open after the run' : '') }}</span>
               <button (click)="selectWorkflow('creation')">Review queue</button>
-              @if (factoryWorkbench?.currentDecision()==='changesrequested') {
-                <button [disabled]="!!factoryWorkbench?.pending() || !!factoryWorkbench?.running()" (click)="queueCreationRework()">Queue rework</button>
-              }
-              <button [disabled]="!!factoryWorkbench?.pending() || !!factoryWorkbench?.running()" (click)="decideCreationReview('changesrequested')" title="Send active comments back to Creation">Request changes</button>
+              <button [disabled]="!!factoryWorkbench?.pending() || !!factoryWorkbench?.running()" (click)="decideCreationReview('changesrequested')" title="Start rework using the active comments">Request changes</button>
               <button [disabled]="!!factoryWorkbench?.pending() || !!factoryWorkbench?.running() || factoryWorkbench?.currentDecision()==='accepted'" (click)="decideCreationReview('accepted')">Approve</button>
             </div>
           </div>

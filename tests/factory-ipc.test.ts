@@ -19,6 +19,9 @@ test('factory IPC rejects unknown senders and malformed arity before obtaining a
  await assert.rejects(async()=>handlers.get('factory:context-chat-send')!('trusted',{text:'Draft a brief',provider:'codex',resume:'prior-review'}),/fields/);
  await assert.rejects(async()=>handlers.get('factory:save-context-document')!('trusted',{draft,draftRevision:0,markdown:'# Brief',path:'/arbitrary/path'}),/fields/);
  await assert.rejects(async()=>handlers.get('factory:approve')!('trusted',{draftRevision:1,provider:'unknown',consents:[],maxTaskAttempts:3,maxRunMs:1000}),/provider/);
+ const decision={revisionId:'revision-11111111-1111-1111-1111-111111111111',decision:'changesrequested',comment:'   ',startRework:true};
+ await assert.rejects(async()=>handlers.get('factory:review')!('trusted',decision),/requires a change request with comments/);
+ await assert.rejects(async()=>handlers.get('factory:review')!('trusted',{...decision,decision:'accepted',comment:'Check complete'}),/requires a change request with comments/);
  assert.equal(obtained,0);
 });
 

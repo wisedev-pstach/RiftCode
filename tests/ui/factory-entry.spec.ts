@@ -412,7 +412,7 @@ test('notes, source selection and docked Agent retain Enter-free routing across 
  expect(await page.evaluate(()=>(window as any).fixtureCalls.filter((c:any)=>c.start||c.stop||c.reviewSubmit))).toEqual([{start:'claude',mode:'edit'}]);
 });
 
-test('Creation queue uses the existing Review workspace and sends its active comments to Creation',async({page})=>{
+test('Request changes starts a Creation rework run with the active comments',async({page})=>{
  await installEntryFixture(page);
  await page.addInitScript(()=>{
   const w=window as any;
@@ -422,10 +422,12 @@ test('Creation queue uses the existing Review workspace and sends its active com
   const summary={id:'revision-fixture',title:'Add feature export',files:1,checksPassed:true,decision:'unreviewed'};
   const change={path:'src/implementation.ts',status:'modified',binary:false,patchArtifactId:'patch-fixture'};
   const patch={record:{id:change.patchArtifactId,kind:'patch',scope},content:'@@ -1 +1 @@\n-const exportEnabled = false;\n+const exportEnabled = true;\n'};
-  const calls:{revisionId:string;decision:string;comment:string}[]=[];
- w.creationReviewFixture={calls,artifactReads:0,rework:[]};
- let runState='completed';
- const state=async()=>({...await load(),runState,reviews:[{...summary}]});
+  const calls:{revisionId:string;decision:string;comment:string;startRework?:true}[]=[];
+  w.creationReviewFixture={calls,artifactReads:0};
+  let runState='completed';
+  const state=async()=>({...await load(),runState,reviews:[{...summary}],tasks:[
+   {id:'export',title:summary.title,status:runState==='running'?'implementing':'readyforreview',message:'Working on review comments',attempts:1}
+  ]});
   w.rift.factory={
    ...w.rift.factory,
    load:state,
@@ -436,12 +438,9 @@ test('Creation queue uses the existing Review workspace and sends its active com
    readArtifact:async()=>{w.creationReviewFixture.artifactReads++;return patch;},
    review:async(input:(typeof calls)[number])=>{
     calls.push(input);
+    await new Promise<void>(resolve=>{w.creationReviewFixture.finishRequest=resolve;});
     summary.decision=input.decision;
-    return state();
-   },
-   rework:async(revisionId:string)=>{
-    w.creationReviewFixture.rework.push(revisionId);
-    runState='idle';
+    if(input.startRework)runState='running';
     return state();
    }
   };
@@ -482,10 +481,6 @@ test('Creation queue uses the existing Review workspace and sends its active com
  await addComment('This one is already resolved.');
  await workspace.locator('.review-note').filter({hasText:'This one is already resolved.'}).getByRole('button',{name:'Mark comment done'}).click();
  await expect(workspace.getByRole('button',{name:'Open comment: Use the report filters.'})).toBeVisible();
- await review.getByRole('button',{name:'Request changes',exact:true}).click();
- await expect(review.getByRole('status')).toHaveText('Changes requested');
- const decisions=await page.evaluate(()=>(window as any).creationReviewFixture.calls);
- expect(decisions).toEqual([{revisionId:'revision-fixture',decision:'changesrequested',comment:'src/implementation.ts:1\nUse the report filters.'}]);
  await review.getByRole('button',{name:'Review queue',exact:true}).click();
  await expect(queued).toBeVisible();
  await expect(page.getByRole('button',{name:'Request changes',exact:true})).toHaveCount(0);
@@ -505,9 +500,17 @@ test('Creation queue uses the existing Review workspace and sends its active com
  await expect(page.getByText('Opening saved revision…',{exact:true})).toBeVisible();
  await page.evaluate(()=>(window as any).creationReviewFixture.finish());
  await expect(workspace.getByText('Use the report filters.',{exact:true})).toBeVisible();
- await review.getByRole('button',{name:'Queue rework',exact:true}).click();
+ const request=review.getByRole('button',{name:'Request changes',exact:true});
+ await request.click();
+ await expect(review.getByRole('status')).toHaveText('Starting rework…');
+ await expect(request).toBeDisabled();
+ const decisions=await page.evaluate(()=>(window as any).creationReviewFixture.calls);
+ expect(decisions).toEqual([{revisionId:'revision-fixture',decision:'changesrequested',comment:'src/implementation.ts:1\nUse the report filters.',startRework:true}]);
+ await page.evaluate(()=>(window as any).creationReviewFixture.finishRequest());
  await expect(page.getByRole('heading',{name:'Run',exact:true})).toBeVisible();
- expect(await page.evaluate(()=>(window as any).creationReviewFixture.rework)).toEqual(['revision-fixture']);
+ await expect(page.getByText('Run state: running',{exact:true})).toBeVisible();
+ await expect(page.getByRole('button',{name:'Stop run',exact:true})).toBeVisible();
+ await expect(page.getByRole('button',{name:'Start run',exact:true})).toHaveCount(0);
 });
 
 test('legacy bridge without factory goes straight to retained Review',async({page})=>{

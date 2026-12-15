@@ -1,7 +1,7 @@
 import {MAX_FACTORY_CONTEXT_MARKDOWN_BYTES,type FactoryApi,type FactoryDraftInput,type FactoryApprovalInput,type FactoryGenerateInput,type FactoryReviewInput,type FactoryContextDocumentInput} from '../../shared/factory-api';
 import type {ReviewChatSend} from '../../shared/review-chat';
 import {validateVerificationCommand} from '../../shared/factory-verification';
-import {validateContextSources} from './draft';
+import {validateContextSources,validateReview} from './draft';
 
 type Handler=(event:unknown,...args:unknown[])=>Promise<unknown>;
 interface Registrar {handle(name:string,handler:Handler):unknown}
@@ -42,7 +42,8 @@ function generate(value:unknown):FactoryGenerateInput{
  text(v.instruction,65536,'instruction');provider(v.provider);consents(v.consents);return structuredClone(v) as unknown as FactoryGenerateInput;
 }
 function review(value:unknown):FactoryReviewInput{
- const v=record(value,['revisionId','decision','comment'],'review');id(v.revisionId);if(!['accepted','changesrequested'].includes(v.decision as string))throw Error('Invalid review decision');text(v.comment,32768,'review comment');return structuredClone(v) as unknown as FactoryReviewInput;
+ const v=record(value,['revisionId','decision','comment'],'review',['startRework']);id(v.revisionId);
+ return validateReview({...v});
 }
 
 /** Register only closed operations; repository/store paths and receipts are never IPC arguments. */

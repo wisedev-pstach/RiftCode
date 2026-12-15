@@ -71,6 +71,7 @@ export interface FactoryReviewInput {
   revisionId:string;
   decision:'accepted'|'changesrequested';
   comment:string;
+  startRework?:true;
 }
 export interface FactoryProviderStatus {
   provider:FactoryProvider;

@@ -512,5 +512,8 @@ export class FactoryWorkbench implements OnDestroy {
  documentArtifacts(){return this.selectedReview()?.artifacts.filter(a=>this.tab()==='diagrams'?a.kind==='mermaid':this.tab()==='documents'?a.kind==='markdown':true)||[];}
  patchLines():{text:string;kind:string}[]{return (this.artifact()?.content||'').split('\n').map(text=>({text,kind:text.startsWith('@@')?'hunk':text.startsWith('+')&&!text.startsWith('+++')?'addition':text.startsWith('-')&&!text.startsWith('---')?'deletion':'context'}));}
  async decide(decision:'accepted'|'changesrequested',comment=this.comment()):Promise<void>{const revisionId=this.selectedId();if(!revisionId||!this.selectedReview()||this.pending())return;await this.action('Saving review decision',api=>api.review({revisionId,decision,comment}));}
+ async requestChangesAndStart(revisionId:string,comment:string):Promise<void>{
+  await this.action('Starting rework…',api=>api.review({revisionId,decision:'changesrequested',comment,startRework:true}));
+ }
  async rework():Promise<void>{const id=this.selectedId();if(!id||this.running()||this.pending())return;await this.action('Queuing rework',api=>api.rework(id));}
 }

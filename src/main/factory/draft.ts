@@ -50,5 +50,12 @@ export function validateGenerate(value:unknown):FactoryGenerateInput{
  if(v.stage!=='requirements'&&v.stage!=='architecture'&&v.stage!=='plan')throw new Error('Unknown generation stage.');
  return {...options,stage:v.stage};
 }
-export function validateReview(value:unknown):FactoryReviewInput{const v=exact(value,['revisionId','decision','comment']);assertId(v.revisionId as string);if(!['accepted','changesrequested'].includes(v.decision as string))throw new Error('Unknown review decision.');return {revisionId:v.revisionId as string,decision:v.decision as FactoryReviewInput['decision'],comment:text(v.comment,MAX_FACTORY_REVIEW_COMMENT_BYTES)};}
+export function validateReview(value:unknown):FactoryReviewInput{
+ const v=exact(value,['revisionId','decision','comment'],['startRework']);assertId(v.revisionId as string);
+ if(v.decision!=='accepted'&&v.decision!=='changesrequested')throw new Error('Unknown review decision.');
+ const comment=text(v.comment,MAX_FACTORY_REVIEW_COMMENT_BYTES);
+ if(!Object.hasOwn(v,'startRework'))return {revisionId:v.revisionId as string,decision:v.decision,comment};
+ if(v.startRework!==true||v.decision!=='changesrequested'||!comment.trim())throw new Error('Starting rework requires a change request with comments.');
+ return {revisionId:v.revisionId as string,decision:v.decision,comment,startRework:true};
+}
 export function emptyDraft():FactoryDraftInput{return {title:'',requirements:'',architecture:'',diagram:'',tasks:[],commands:[]};}
