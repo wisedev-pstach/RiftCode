@@ -4,9 +4,9 @@ A thin travelling outline appears only while supported observations indicate pro
 
 ## What the status means
 
-- **Starting session / open / unknown:** static outline; an open process never causes animation.
+- **Starting session** shows a travelling outline during launch. An open session with unknown activity stays static.
 - **Session active — turn activity unavailable:** the CLI process is alive, but no reliable turn observation is available. This is not a claim the model is working.
-- **Request submitted — policy/start pending:** static; a supported provider hook observed a request, but provider approval/policy may still prevent execution.
+- **Request submitted — policy/start pending** shows the starting outline while approval or policy checks may still prevent execution.
 - **Response received — check result:** a solid green rounded outline and check from a response-stop observation, distinct from amber approval waiting. The outline stays static and solid with reduced motion too. A blockable stop hook does not prove task success. Opening the tab clears unread attention only; the green response state remains until a new processing/request observation or an explicit lifecycle/scope reset.
 - **Finished processing — check result:** a supported structured completion event also uses the static solid green outline; it does not verify the requested job.
 - **Session ended / Failed / Session stopped:** actual process-lifecycle state, not model acceptance criteria. A clean process exit does not get the green response outline or a completion check.
@@ -18,8 +18,9 @@ No completion is inferred from output silence, terminal text or bracketed-paste 
 ## Supported observation contracts
 
 - **Claude Code, POSIX native executable with advertised additive settings input:** on explicit Start, a bounded `--help` probe (5 seconds, 1 MiB) must advertise `--settings <file-or-json>` as a settings file/JSON string to load **more** settings from. There is no Claude version allowlist. Rift then uses the documented command-hook settings contract best-effort, including optional `MessageDisplay`. This probe checks the input flag/format and additive description, **not** every hook schema or future CLI semantics. Only accepted launch-scoped runtime callbacks can report observations: `SessionStart` binds the conversation; a matching first `UserPromptSubmit` gives static pending; a matching valid non-final `MessageDisplay` gives assistant-text streaming. A final display segment stops animation without claiming the whole turn finished. No model thinking/tool execution is inferred. Missing, changed or denied callbacks remain unknown; later ambiguous submissions fall back to unknown.
-- **Codex 0.175.0, POSIX native executable:** turn-ID-correlated repeated observations, subject to provider hook trust and managed policy. Existing notification settings are not overwritten. Blockable Stop remains an observation, not final completion. Its existing exact gate is unchanged; this Claude compatibility change does not establish future Codex contracts.
-- **OpenCode, Windows, missing/incompatible capability advertisement, unavailable/untrusted runtime, or disabled/untrusted hooks:** ordinary lifecycle/unknown fallback. Missing advertisement or probe/materialization failure preserves the original CLI argv. Installed-but-silent hooks leave static unknown; Rift does not change permission policy or bypass provider trust to obtain a status.
+- **Codex** uses its existing turn-ID hooks on supported 0.175.0 POSIX launches. Without that observer Rift listens for Codex OSC 7501 status frames, verified with 0.177.4. Working starts the outline. Done marks a response and a subsequent idle signal preserves it. Idle alone ends animation without claiming a response. These terminal signals can also be emitted by child processes and are for display only.
+- **OpenCode Mini** uses the bundled standalone plugin’s execution events. Thinking and tool calls belong to the same turn. Interruptions, failures and disconnects stop the animation. When the latest Thinking disclosure loses its prompt row or scrolls out of view, it stays accessible above the terminal.
+- **Other launches** keep a static session indicator when no supported signal is available. Rift respects provider hook trust and permission settings.
 
 Only private launch-scoped helper settings are created. Provider global configuration and authentication caches are not modified. Hook content is discarded; the application consumes bounded informational event metadata. Same-user provider tools are not an OS sandbox, and these indicators never authorize Git operations, tool approvals or model submission.
 

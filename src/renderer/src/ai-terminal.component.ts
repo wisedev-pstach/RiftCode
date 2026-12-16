@@ -1,4 +1,7 @@
 import { Component, ElementRef, ViewChild, AfterViewInit, OnDestroy, Input, Output, EventEmitter, signal, effect, HostListener } from '@angular/core';
+import {replyRange,formattedReply,type ReplyRange} from './opencode-reply';
+import {reviewReference} from './review-markdown';
+import {ThinkingHistory,type ThinkingRow} from './opencode-thinking';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import type { AgentSession,PromptSummary } from '../../shared/contracts';
@@ -94,6 +97,43 @@ export class AiTerminalComponent implements AfterViewInit, OnDestroy {
     this.reviewReferences.set([...unique.values()].slice(-8));
   }
   readonly available=!!window.rift?.terminalStart;
+  private readonly thinkingHistory=new ThinkingHistory();
+  readonly thinkingRows=signal<ThinkingRow[]>([]);
+  readonly thinkingHeight=signal(0);
+  readonly thinkingViewport=signal(0);
+  readonly reply=signal<(ReplyRange & {html:string;turn:number})|undefined>(undefined);
+  readonly nativeReply=signal(false);
+  private refreshReply(){
+    const terminal=this.terminal;
+    const message=this.state()?.openCodeReply;
+    const range=terminal && message && replyRange(terminal,message.text);
+    if(!range || !message){this.reply.set(undefined);return}
+    const previous=this.reply();
+    if(previous?.turn===message.turn && previous.first===range.first && previous.end===range.end)return;
+    const html=formattedReply(message.text,this.paths(),this.root());
+    this.reply.set(html?{...range,html,turn:message.turn}:undefined);
+  }
+  followReplyLink(event:MouseEvent){
+    const ref=reviewReference(event.target);
+    if(ref && (event.ctrlKey||event.metaKey))this.navigate.emit({...ref,column:1});
+  }
+  private refreshThinking(){
+    const terminal=this.terminal;
+    if(!terminal)return;
+    const rows=this.thinkingHistory.visible(terminal);
+    if(!rows.length && !this.thinkingRows().length && !this.state()?.openCodeReply)return;
+    const height=this.surface.nativeElement.querySelector('.xterm-screen')?.clientHeight??0;
+    if(!height)return;
+    this.thinkingHeight.set(height/terminal.rows);
+    this.thinkingViewport.set(height);
+    this.thinkingRows.set(rows);
+  }
+  private clearThinking(){
+    this.reply.set(undefined);
+    this.nativeReply.set(false);
+    this.thinkingHistory.reset();
+    this.thinkingRows.set([]);
+  }
   private terminal?: Terminal; private fit=new FitAddon(); private observer?: ResizeObserver; private fitFrame?:number;
   private timer?: ReturnType<typeof setTimeout>; private cursor=0; private destroyed=false; private generation=0;
   private previousRoot=''; readonly disconnected=signal(false); private polling=false;
@@ -102,11 +142,13 @@ export class AiTerminalComponent implements AfterViewInit, OnDestroy {
     effect(()=>{const tracking=(this.tracking()&&this.trackOpen())||this.reviewSending();if(this.terminal)this.terminal.options.disableStdin=tracking;});
     effect(()=>{this.root();this.provider();const choice=this.choice();this.resumeId.set('');this.sessions.set([]);this.sessionError.set('');this.listGeneration++;this.loadingSessions.set(false);if(choice==='resume')void this.loadSessions();});
     effect(() => { const dark=this.dark(); if(this.terminal) this.terminal.options.theme=dark?{background:'#0b0d10',foreground:'#d9dde5',cursor:'#c8ff63'}:{background:'#fafbfc',foreground:'#25313e',cursor:'#476a1c'}; });
-    effect(() => { const root=this.root(); if(this.previousRoot && root!==this.previousRoot) { this.reviewSending.set(false);this.reviewRuns.set(0);this.lastReview.set('');this.briefCollapsed.set(false);this.reviewReferences.set([]);this.generation++;this.tracking.set(false);this.summaries.set([]);this.summaryRequest++;this.summaryLoading.set(false);this.summaryError.set(''); this.starting.set(false); this.state.set(null); this.error.set(''); this.disconnected.set(false); this.cursor=0; this.hasOutput.set(false); this.activeTitle.set(''); this.terminal?.reset(); this.setReady(false); } this.previousRoot=root; });
+    effect(() => { const root=this.root(); if(this.previousRoot && root!==this.previousRoot) { this.reviewSending.set(false);this.reviewRuns.set(0);this.lastReview.set('');this.briefCollapsed.set(false);this.reviewReferences.set([]);this.generation++;this.tracking.set(false);this.summaries.set([]);this.summaryRequest++;this.summaryLoading.set(false);this.summaryError.set(''); this.starting.set(false); this.state.set(null); this.error.set(''); this.disconnected.set(false); this.cursor=0; this.hasOutput.set(false); this.activeTitle.set(''); this.clearThinking();this.terminal?.reset(); this.setReady(false); } this.previousRoot=root; });
   }
   ngAfterViewInit(): void {
     this.terminal=new Terminal({fontSize:13,fontFamily:'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',scrollback:3000,convertEol:false,allowProposedApi:false,linkHandler:{activate:()=>{}},theme:this.dark()?{background:'#0b0d10',foreground:'#d9dde5',cursor:'#c8ff63'}:{background:'#fafbfc',foreground:'#25313e',cursor:'#476a1c'}});
     this.terminal.loadAddon(this.fit); this.terminal.open(this.surface.nativeElement);
+    this.terminal.onScroll(()=>{this.refreshThinking();this.refreshReply()});
+    this.terminal.onResize(()=>{this.refreshThinking();this.refreshReply()});
     this.terminal.onData(data => { if(this.reviewSending()||(this.tracking()&&this.trackOpen()))return;const id=this.state()?.id, generation=this.generation; if(!this.disconnected()&&id&&this.state()?.status==='running') void window.rift.terminalInput(id,data,false,this.slot).catch(e=>{if(!this.destroyed&&generation===this.generation&&this.state()?.id===id)this.fail(e);}); });
     this.terminal.onResize(({cols,rows}) => { const id=this.state()?.id, generation=this.generation; if(id&&this.state()?.status==='running') void window.rift.terminalResize(id,cols,rows,this.slot).catch(e=>{if(!this.destroyed&&generation===this.generation&&this.state()?.id===id)this.fail(e);}); });
     this.terminal.registerLinkProvider({provideLinks:(line,callback)=>callback(this.links(line))});
@@ -134,6 +176,10 @@ export class AiTerminalComponent implements AfterViewInit, OnDestroy {
           // Its public scrollToLine applies a delta against DOM scroll, not an
           // absolute position; one bounded correction reconciles them pre-paint.
           if(buffer!.viewportY!==target)terminal!.scrollToLine(target);
+        }
+        if(this.state()?.provider==='opencode'){
+          this.refreshThinking();
+          this.refreshReply();
         }
       } finally {anchor?.dispose();}
     }
@@ -176,14 +222,14 @@ export class AiTerminalComponent implements AfterViewInit, OnDestroy {
       this.fitVisible();
       const state=await window.rift.terminalStart(this.provider(),this.mode(),this.terminal.cols,this.terminal.rows,this.choice()==='resume'?this.resumeId():undefined,this.slot);
       if(this.destroyed||generation!==this.generation)return;
-      this.terminal.reset();this.reviewReferences.set([]); this.cursor=0; this.state.set(state);this.reviewRuns.set(0);this.lastReview.set('');this.briefCollapsed.set(false);this.summaries.set([]);this.summaryError.set('');if(!this.reviewWorkbench)this.checkpointReset.emit(); if(this.surface.nativeElement.checkVisibility())this.terminal.focus();
+      this.clearThinking();this.terminal.reset();this.reviewReferences.set([]); this.cursor=0; this.state.set(state);this.reviewRuns.set(0);this.lastReview.set('');this.briefCollapsed.set(false);this.summaries.set([]);this.summaryError.set('');if(!this.reviewWorkbench)this.checkpointReset.emit(); if(this.surface.nativeElement.checkVisibility())this.terminal.focus();
       if(!this.timer) void this.poll();
     } catch(e) { if(generation===this.generation)this.error.set(message(e)); }
     finally { if(generation===this.generation)this.starting.set(false); }
   }
   async stop(): Promise<void> {
     const generation=++this.generation; this.starting.set(false);this.tracking.set(false);this.reviewSending.set(false);this.summaryRequest++;this.summaryLoading.set(false); this.setReady(false);
-    try { const stopped=await window.rift.terminalStop(this.slot); if(this.destroyed||generation!==this.generation)return; this.state.set(null); this.cursor=0; this.hasOutput.set(false); this.terminal?.reset(); this.error.set(''); this.disconnected.set(false);if(stopped?.checkpointError)this.summaryError.set(`Session stopped, but checkpoint freeze failed: ${stopped.checkpointError}. Previous summary may be stale; retry Finish checkpoint.`);else await this.refreshCheckpoints(); if(!this.timer) void this.poll(); }
+    try { const stopped=await window.rift.terminalStop(this.slot); if(this.destroyed||generation!==this.generation)return; this.state.set(null); this.cursor=0; this.hasOutput.set(false); this.clearThinking();this.terminal?.reset(); this.error.set(''); this.disconnected.set(false);if(stopped?.checkpointError)this.summaryError.set(`Session stopped, but checkpoint freeze failed: ${stopped.checkpointError}. Previous summary may be stale; retry Finish checkpoint.`);else await this.refreshCheckpoints(); if(!this.timer) void this.poll(); }
     catch(e) {if(!this.destroyed&&generation===this.generation)this.fail(e);}
   }
   retain(text:string):void { this.pending.set(text.slice(0,32768));this.error.set(text.length>32768?'Context preview truncated to 32 KiB; saved history is unchanged.':''); }
@@ -205,11 +251,21 @@ export class AiTerminalComponent implements AfterViewInit, OnDestroy {
     try {
       const result=await window.rift.terminalRead(this.state()?.id??null,this.cursor,this.slot);
       if(this.destroyed||generation!==this.generation)return;
+      const replyChanged=this.state()?.openCodeReply?.turn!==result.state?.openCodeReply?.turn;
       this.state.set(result.state); this.cursor=result.cursor;
+      if(this.terminal){
+        const spacing=result.state?.provider==='opencode'?1.4:1;
+        if(this.terminal.options.lineHeight!==spacing){this.terminal.options.lineHeight=spacing;this.scheduleFit()}
+      }
       if(this.terminal){const previous=this.terminal.options.windowsPty;const next:{backend?:'conpty'|'winpty';buildNumber?:number}=result.state?.windowsPty??{};if(previous?.backend!==next.backend||previous?.buildNumber!==next.buildNumber)this.terminal.options.windowsPty=next;}
       if(result.state){this.provider.set(result.state.provider);this.mode.set(result.state.mode);}
       if(result.data) await new Promise<void>(resolve=>this.terminal!.write((result.truncated?'\r\n[Earlier output truncated]\r\n':'')+result.data,resolve));
       if(this.destroyed||generation!==this.generation)return;
+      if(this.terminal){
+        this.thinkingHistory.update(this.terminal,result.state);
+        this.refreshThinking();
+        if(result.data || replyChanged)this.refreshReply();
+      }
       if(result.data)this.collectReviewReferences();
       // Wait for xterm's parser, not raw nonempty data: partial escape frames are not visible output.
       if(!this.hasOutput() && this.terminal) {
@@ -242,6 +298,6 @@ export class AiTerminalComponent implements AfterViewInit, OnDestroy {
   }
   private setReady(value:boolean):void {this.ready.set(value);this.readyChange.emit(value);}
   private fail(e:unknown):void {this.disconnected.set(true);this.setReady(false);this.error.set(`Terminal connection unavailable: ${message(e)}. Use Stop, then Start to recover.`);}
-  ngOnDestroy():void {this.destroyed=true;this.generation++;this.listGeneration++;if(this.timer)clearTimeout(this.timer);if(this.fitFrame!==undefined)cancelAnimationFrame(this.fitFrame);this.observer?.disconnect();this.terminal?.dispose();}
+  ngOnDestroy():void {this.destroyed=true;this.generation++;this.listGeneration++;if(this.timer)clearTimeout(this.timer);if(this.fitFrame!==undefined)cancelAnimationFrame(this.fitFrame);this.observer?.disconnect();this.clearThinking();this.terminal?.dispose();}
 }
 function message(e:unknown):string{return e instanceof Error?e.message:String(e);}

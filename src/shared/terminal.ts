@@ -3,10 +3,12 @@ export type TerminalMode = 'review' | 'edit';
 export interface TerminalActivitySnapshot {
   revision:number; runId:string;
   status:'unknown'|'working'|'waiting'|'response-observed'|'cancelled'|'error';
-  reason:'observer-unavailable'|'no-observer-runtime'|'settings-unsupported'|'waiting-hook'|'callback-received'|'correlation-lost'|'observer-setup-failed'|'request-submitted'|'approval-request-observed'|'provider-idle-observed'|'response-stream-observed'|'response-stop-observed'|'response-failure-observed'|'interrupted';
+  reason:'execution-started'|'provider-idle'|'observer-unavailable'|'no-observer-runtime'|'settings-unsupported'|'waiting-hook'|'callback-received'|'correlation-lost'|'observer-setup-failed'|'request-submitted'|'approval-request-observed'|'provider-idle-observed'|'response-stream-observed'|'response-stop-observed'|'response-failure-observed'|'interrupted';
 }
 export interface TerminalState {
   openCodeNotice?:string;
+  openCodeReply?:{turn:number;text:string};
+  openCodeThinking?:{turn:number;text:string;streaming:boolean};
   /** Informational native observations only; never permission or job-verification authority. */
   activity?:TerminalActivitySnapshot;
   id: string; provider: TerminalProvider; mode: TerminalMode; cwd: string;

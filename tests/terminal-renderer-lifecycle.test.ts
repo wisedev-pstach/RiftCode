@@ -1,3 +1,6 @@
+import * as thinking from '../src/renderer/src/opencode-thinking';
+import * as reply from '../src/renderer/src/opencode-reply';
+import * as markdown from '../src/renderer/src/review-markdown';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -13,7 +16,7 @@ function harness(slot:'terminal'|'review'='terminal') {
     options:any;buffer={active:{viewportY:0,length:0}};modes={bracketedPasteMode:false};
     constructor(options:any){this.options=options;}
     data!:(value:string)=>void; resize!:(value:{cols:number;rows:number})=>void;
-    loadAddon(){} open(){} registerLinkProvider(){} dispose(){} focus(){}
+    onScroll(){} loadAddon(){} open(){} registerLinkProvider(){} dispose(){} focus(){}
     onData(callback:Terminal['data']){this.data=callback;}
     onResize(callback:Terminal['resize']){this.resize=callback;}
   }
@@ -22,9 +25,12 @@ function harness(slot:'terminal'|'review'='terminal') {
   const exports:any={};
   const source=readFileSync(new URL('../src/renderer/src/ai-terminal.component.ts',import.meta.url),'utf8');
   const compiled=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,experimentalDecorators:true}}).outputText;
-  vm.runInNewContext(compiled,{exports,window:{rift:bridge},ResizeObserver:class {observe(){} disconnect(){}},clearTimeout,setTimeout:()=>1,
+  vm.runInNewContext(compiled,{exports,window:{rift:bridge},ResizeObserver:class {observe(){} disconnect(){}},requestAnimationFrame:()=>1,cancelAnimationFrame:()=>{},clearTimeout,setTimeout:()=>1,
     require:(id:string)=>{
       if(id==='@angular/core')return {Component:decorator,Input:decorator,Output:decorator,ViewChild:decorator,HostListener:decorator,signal,effect:()=>{},EventEmitter:class {emit(){}}};
+      if(id==='./opencode-thinking')return thinking;
+      if(id==='./opencode-reply')return reply;
+      if(id==='./review-markdown')return markdown;
       if(id==='@xterm/xterm')return {Terminal};
       if(id==='@xterm/addon-fit')return {FitAddon:class {}};
       if(id==='../../shared/review-request')return {buildTerminalReview:()=> 'Synthetic prepared review'};

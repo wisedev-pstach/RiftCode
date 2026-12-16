@@ -38,6 +38,7 @@ async function registerSearch(ctx) {
 
 export async function observe(ctx, events, emit) {
   let session, message, retrying=false, output=false, called=false, empty=false
+  let reply=''
   let localSession
   await ctx.session.hook('context', async request => {
     if (request.sessionID===localSession) localSession=undefined
@@ -52,16 +53,27 @@ export async function observe(ctx, events, emit) {
     if (!session || d?.sessionID!==session) continue
     if (type==='session.execution.started') {
       empty=false
+      message=undefined
+      reply=''
       if (!retrying) emit('turn')
     }
     if (type==='session.step.started') {
+      reply=''
       message=d.assistantMessageID
       called=output=empty=false
     }
     if (d.assistantMessageID && d.assistantMessageID!==message) continue
     switch(type) {
+      case 'session.reasoning.started': emit('thinking'); break
+      case 'session.reasoning.delta': emit('delta',d.delta); break
+      case 'session.reasoning.ended': emit('thought',d.text); break
       case 'session.text.delta': if (d.delta?.trim()) output=true; break
-      case 'session.text.ended': if (d.text?.trim()) output=true; break
+      case 'session.text.ended':
+        if (d.text?.trim()) {
+          output=true
+          reply=(reply ? reply+'\n\n'+d.text : d.text).slice(0,16385)
+        }
+        break
       case 'session.tool.input.started':
       case 'session.tool.called': called=true; break
       case 'session.step.ended':
@@ -74,6 +86,7 @@ export async function observe(ctx, events, emit) {
           try { await ctx.session.prompt({sessionID:session,text:retryText}); break }
           catch { /* Surface an explicit failure instead of retrying again. */ }
         }
+        if (!empty && !called && reply && reply.length<=16384) emit('reply',reply)
         emit(empty?'empty':'end')
         retrying=false
         session=undefined
@@ -82,7 +95,7 @@ export async function observe(ctx, events, emit) {
       case 'session.execution.failed':
         retrying=false
         session=undefined
-        emit('end')
+        emit(type==='session.execution.failed'?'failed':'interrupted')
     }
   }
 }
@@ -98,9 +111,11 @@ export default {
     client.on('error',()=>client.destroy())
     client.write(token+'\n')
     const abort=new AbortController()
-    // Send only fixed recovery states. Mini owns the complete interactive transcript.
-    const emit=type=>{
-      if(!client.destroyed) client.write(type+'\n')
+    // Never mix provider reasoning with terminal control sequences.
+    const emit=(type,text)=>{
+      if(client.destroyed || client.writableLength>262144) return
+      const line=typeof text==='string' ? JSON.stringify([type,text.slice(0,16384)]) : type
+      client.write(line+'\n')
     }
     void observe(ctx,ctx.event.subscribe({signal:abort.signal}),emit).catch(()=>emit('unavailable'))
     return ()=>{abort.abort();client.destroy()}

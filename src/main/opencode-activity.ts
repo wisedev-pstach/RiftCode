@@ -1,3 +1,4 @@
+import type {TerminalActivitySnapshot} from '../shared/terminal';
 import {randomUUID} from 'node:crypto';
 import {createServer, type Socket} from 'node:net';
 import {pathToFileURL} from 'node:url';
@@ -11,6 +12,21 @@ export class OpenCodeActivity {
   private connected=false;
   private closed=false;
   private notice?:string;
+  private turn=0;
+  private activity?:TerminalActivitySnapshot;
+  poll(){return this.activity}
+  private transition(status:TerminalActivitySnapshot['status'],reason:TerminalActivitySnapshot['reason']){
+    this.activity={revision:(this.activity?.revision??0)+1,runId:String(this.turn),status,reason};
+  }
+  private previous='';
+  private reply='';
+  answer(){return this.reply ? {turn:this.turn,text:this.reply} : undefined}
+  private current='';
+  private streaming=false;
+  thinking(){
+    const text=this.previous+this.current;
+    return text || this.streaming ? {turn:this.turn,text,streaming:this.streaming} : undefined;
+  }
   private static readonly retry='Retrying an empty tool response…';
   private timer?:ReturnType<typeof setTimeout>;
 
@@ -25,7 +41,7 @@ export class OpenCodeActivity {
     return {
       RIFT_ACTIVITY_PORT:String(address.port), RIFT_ACTIVITY_TOKEN:this.token,
       OPENCODE_CONFIG_CONTENT:JSON.stringify({plugins:[pathToFileURL(plugin).href]}),
-      OPENCODE_CLI_CONFIG_CONTENT:JSON.stringify({mini:{tools:'show',thinking:'show',shell_output:'hide'}})
+      OPENCODE_CLI_CONFIG_CONTENT:JSON.stringify({mini:{tools:'show',thinking:'hide',shell_output:'hide'}})
     };
   }
   private accept(socket:Socket) {
@@ -43,7 +59,7 @@ export class OpenCodeActivity {
       buffer+=chunk;
       let end;
       while((end=buffer.indexOf('\n'))>=0){
-        if(end>64){socket.destroy();return}
+        if(end>(authorized?100000:64)){socket.destroy();return}
         const line=buffer.slice(0,end);
         buffer=buffer.slice(end+1);
         if(!authorized){
@@ -57,21 +73,63 @@ export class OpenCodeActivity {
         }
         this.event(line);
       }
-      if(buffer.length>64)socket.destroy();
+      if(buffer.length>(authorized?100000:64))socket.destroy();
     });
   }
   private event(type:string){
+    let value='';
+    if(type.startsWith('[')){
+      try {
+        const pair=JSON.parse(type);
+        if(!Array.isArray(pair)||pair.length!==2||!pair.every(v=>typeof v==='string'))return;
+        [type,value]=pair;
+      } catch {return}
+    }
     switch(type){
+      case 'reply': this.reply=value.slice(0,16384); return;
+      case 'thinking':
+        this.previous=(this.previous+this.current).slice(-16384);
+        if(this.previous)this.previous+='\n\n';
+        this.current='';
+        this.streaming=true;
+        return;
+      case 'delta':
+        if(this.streaming)this.current=(this.current+value).slice(0,16384);
+        return;
+      case 'thought':
+        if(value)this.current=value.slice(0,16384);
+        this.streaming=false;
+        return;
       case 'turn':
-      case 'end': this.notice=undefined; break;
+        this.turn++;
+        this.transition('working','execution-started');
+        this.reply='';
+        this.previous=this.current='';
+        this.streaming=false;
+        this.notice=undefined;
+        return;
+      case 'end':
+      case 'interrupted':
+      case 'failed':
+      case 'empty':
+        if(this.activity?.status!=='working')return;
+        this.streaming=false;
+        this.notice=type==='empty'?'No tool call or answer received. Try another model.':undefined;
+        if(type==='end')this.transition('response-observed','response-stop-observed');
+        else if(type==='interrupted')this.transition('cancelled','interrupted');
+        else this.transition('error','response-failure-observed');
+        break;
       case 'retry': this.notice=OpenCodeActivity.retry; break;
-      case 'empty': this.notice='No tool call or answer received. Try another model.'; break;
-      case 'unavailable': this.notice='OpenCode tool recovery unavailable.'; break;
+      case 'unavailable':
+        this.streaming=false;
+        if(this.activity?.status==='working')this.transition('unknown','correlation-lost');
+        this.notice='OpenCode tool recovery unavailable.'; break;
     }
   }
   snapshot(){return this.notice}
   close(){
     this.closed=true;
+    this.streaming=false;
     clearTimeout(this.timer);
     this.server.close();
     for(const socket of this.sockets)socket.destroy();

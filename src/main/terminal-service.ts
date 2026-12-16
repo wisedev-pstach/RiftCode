@@ -1,3 +1,4 @@
+import {CodexStatus} from './terminal-activity/codex-status';
 import {OpenCodeActivity} from './opencode-activity';
 import * as pty from 'node-pty';
 import {join} from 'node:path';
@@ -132,8 +133,13 @@ export class TerminalService {
       this.output = ''; this.offset = 0;this.pasteReady=false;this.controlTail='';this.checkpoints.clear();
       const id = this.state.id;
       const briefs=new ReviewBriefStore(cwd);this.reviewBriefs=briefs;
+      const codex=provider==='codex' && !activity ? new CodexStatus() : undefined;
       child.onData(data => {
         if (this.state?.id !== id) return;
+        if(codex && this.state.status==='running'){
+          const status=codex.read(data);
+          if(status)this.state.activity=status;
+        }
         this.controlTail+=data;
         for(const match of this.controlTail.matchAll(/\x1b\[\?2004([hl])/g))this.pasteReady=match[1]==='h';
         this.controlTail=this.controlTail.slice(-16);
@@ -164,7 +170,12 @@ export class TerminalService {
     const start = id === null ? this.offset : Math.max(this.offset, cursor);
     const end = Math.min(this.offset + this.output.length, start + 65536);
     if(this.state?.status==='running'&&this.activity)this.state.activity=this.activity.poll();
-    if(this.state && this.openCode)this.state.openCodeNotice=this.openCode.snapshot();
+    if(this.state && this.openCode){
+      if(this.state.status==='running')this.state.activity=this.openCode.poll();
+      this.state.openCodeNotice=this.openCode.snapshot();
+      this.state.openCodeReply=this.openCode.answer();
+      this.state.openCodeThinking=this.openCode.thinking();
+    }
     return {state: this.state ? {...this.state} : null, data: this.output.slice(start-this.offset,end-this.offset),cursor:end,truncated: id !== null && cursor < this.offset};
   }
   input(id: string, data: string, paste = false): void {
