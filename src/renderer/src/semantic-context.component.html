@@ -42,7 +42,7 @@
 }} @else {
  @if(!busy() && !preparing()){<section class="setup" aria-label="Create context">
   <button class="primary create-context" [disabled]="!apiValue() || !scopeValue() || providerInfo()?.available===false" (click)="analyse('briefing')">Analyse &amp; create context</button>
-  <p>No context for this branch yet. Rift writes a branch briefing, shows an instant code summary for every changed file, and then has {{provider()==='claude' ? 'your Claude model' : provider()}} explain each file in the background.</p>
+  <p>No briefing saved for this comparison. Merging or changing the base branch can change the comparison. Your sources are saved separately.</p>
   <p class="muted"><button class="link-button" (click)="addSources.emit()">Add sources first</button> · usage charges apply</p>
  </section>}
 }

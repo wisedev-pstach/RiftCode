@@ -106,13 +106,30 @@ export class GrantStore {
         }
         check();
         const uid = process.getuid?.();
+        let repaired = store.grants;
         if (uid !== undefined) {
             const cacheDirectory = path.join(target, 'devops-context');
-            const repaired = await Promise.all(store.grants.map(grant => repairDevOpsGrant(grant, cacheDirectory, stat.dev, uid)));
+            repaired = await Promise.all(store.grants.map(grant => repairDevOpsGrant(grant, cacheDirectory, stat.dev, uid)));
             check();
-            if (repaired.some((grant, index) => grant !== store.grants[index]))
-                await store.write(repaired, check);
         }
+        // Older versions appended a new authorization when an existing path was
+        // picked again. Only retire duplicates if one saved identity still matches.
+        const duplicates = repaired.filter((grant, i) => repaired.some((other, j) =>
+            i !== j && grant.path === other.path && grant.kind === other.kind));
+        for (const grant of duplicates) {
+            if (!repaired.includes(grant)) continue;
+            try {
+                const stat = await fs.lstat(await noLinks(grant.path));
+                if (stat.dev !== grant.dev || stat.ino !== grant.ino ||
+                    (grant.kind === 'file' ? !stat.isFile() : !stat.isDirectory())) continue;
+                repaired = repaired.filter(other => other === grant || other.path !== grant.path || other.kind !== grant.kind);
+            } catch {
+                // Missing or unsafe paths still require an explicit picker selection.
+            }
+            check();
+        }
+        if (repaired.length !== store.grants.length || repaired.some((grant, index) => grant !== store.grants[index]))
+            await store.write(repaired, check);
         return store;
     }
     async assert(check: () => void) {
@@ -210,14 +227,15 @@ export class GrantStore {
             const existing = this.grants.find(reference => sameGrant(reference, grant));
             if (existing)
                 return existing;
-            if (this.grants.length >= LIMITS.grants)
+            const retained = this.grants.filter(reference => reference.path !== canonical || reference.kind !== kind);
+            if (retained.length >= LIMITS.grants)
                 throw new ContextFault('unavailable', 'Local reference limit reached.');
             await noLinks(canonical);
             const final = await fs.lstat(canonical);
             check();
             if (final.dev !== stat.dev || final.ino !== stat.ino)
                 throw new ContextFault('stale', 'Native selection changed.');
-            await this.write([...this.grants, grant], check);
+            await this.write([...retained, grant], check);
             onAdded?.(grant);
             return grant;
         });

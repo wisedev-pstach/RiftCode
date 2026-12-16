@@ -109,3 +109,37 @@ test('PR grant repair leaves external, replaced and linked files unavailable', {
         await f.close();
     }
 });
+
+test('re-picking after a device change restores the folder across restarts and repairs legacy duplicates', async () => {
+    const f = await fixture();
+    await f.service.dispose();
+    const userData = path.join(f.base, 'data');
+    const folder = path.join(f.base, 'Prospect');
+    const manifest = path.join(userData, 'context-local', `grants-${hash(f.root)}.json`);
+    const check = () => {};
+    try {
+        await fs.mkdir(folder);
+        await fs.writeFile(path.join(folder, 'design.md'), '# Design');
+        const initial = await GrantStore.open(userData, f.root, check);
+        const first = await initial.add(folder, 'directory', check);
+        const stale = {...first, dev: first.dev + 1};
+        await fs.writeFile(manifest, JSON.stringify([stale]));
+        const store = await GrantStore.open(userData, f.root, check);
+        assert.deepEqual(await store.roots(check), []);
+        const current = await store.add(folder, 'directory', check);
+        assert.notEqual(current.id, stale.id);
+        assert.deepEqual(JSON.parse(await fs.readFile(manifest, 'utf8')), [current]);
+        for (const grants of [[stale, current], [current, stale], [current]]) {
+            await fs.writeFile(manifest, JSON.stringify(grants));
+            const service = await createContextService({userData, getRepository: () => ({snapshot:f.snapshot,epoch:'one'}), chooseReference:async()=>null});
+            try {
+                const catalog = await service.discover({requestId:'discover'});
+                assert(catalog.ok);
+                const evidence = await service.generationEvidence({scope:catalog.scope, requestId:'prepare'});
+                assert(evidence.ok);
+                assert.deepEqual(evidence.value.sources.map(source => source.body), ['# Design']);
+                assert.deepEqual(JSON.parse(await fs.readFile(manifest,'utf8')), [current]);
+            } finally { await service.dispose(); }
+        }
+    } finally { await f.close(); }
+});

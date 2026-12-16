@@ -192,7 +192,7 @@ export async function createContextService(options: ContextServiceOptions): Prom
             throw new ContextFault('stale', 'Native reference changed during discovery.');
         for (const grant of store.list())
             if (!currentRoots.some(r => r.id === grant.id)) {
-                issues.push({ code: 'reference-unavailable', message: 'A native-selected reference is missing or changed.', sourceId: grant.id });
+                issues.push({ code: 'reference-unavailable', message: 'Rift could not verify the saved file or folder. Select it again in Sources.', sourceId: grant.id });
                 value.catalog.sources.push({ id: grant.id, label: grant.label, kind: grant.kind, origin: 'picked-reference', state: 'unavailable', detail: 'Reference is missing, unsafe or replaced. Pick it again to authorize the current object.', resource: { path: grant.path, kind: grant.kind, label: grant.label } });
             }
         for (const d of value.docs)
@@ -212,6 +212,8 @@ export async function createContextService(options: ContextServiceOptions): Prom
                 const docs = loaded.docs.filter(doc => ids.has(doc.sourceId));
                 for (const source of attached) {
                     const issue = issues.find(issue => issue.sourceId === source.id && attachmentBlockers.has(issue.code));
+                    if (issue?.code === 'reference-unavailable')
+                        throw new ContextFault('unavailable', `Rift could not verify “${source.label}”. Select it again in Sources or remove it before analysis.`);
                     if (source.state !== 'readable' || issue)
                         throw new ContextFault('unavailable', `Attached local evidence is unavailable, unsupported or partial. ${source.label}: ${issue?.message ?? source.detail} Refresh, re-pick or remove it in Sources before analysis.`);
                     if (!docs.some(doc => doc.sourceId === source.id))
