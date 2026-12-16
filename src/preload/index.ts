@@ -2,6 +2,30 @@ import { contextBridge, ipcRenderer } from "electron";
 import type { RiftApi } from "../shared/contracts";
 
 const api: RiftApi = {
+  factory: {
+    load:()=>ipcRenderer.invoke('factory:load'),
+    saveDraft:input=>ipcRenderer.invoke('factory:save-draft',input),
+    generate:input=>ipcRenderer.invoke('factory:generate',input),
+    planningProgress:()=>ipcRenderer.invoke('factory:planning-progress'),
+    runProgress:()=>ipcRenderer.invoke('factory:run-progress'),
+    taskActivity:taskId=>ipcRenderer.invoke('factory:task-activity',taskId),
+    chooseContextFolder:()=>ipcRenderer.invoke('factory:choose-context-folder'),
+    saveContextDocument:input=>ipcRenderer.invoke('factory:save-context-document',input),
+    contextChat:{
+      send:input=>ipcRenderer.invoke('factory:context-chat-send',input),
+      read:revision=>ipcRenderer.invoke('factory:context-chat-read',revision),
+      stop:()=>ipcRenderer.invoke('factory:context-chat-stop'),
+      reset:()=>ipcRenderer.invoke('factory:context-chat-reset')
+    },
+    approve:input=>ipcRenderer.invoke('factory:approve',input),
+    approveAndStart:input=>ipcRenderer.invoke('factory:approve-and-start',input),
+    start:()=>ipcRenderer.invoke('factory:start'),
+    stop:()=>ipcRenderer.invoke('factory:stop'),
+    review:input=>ipcRenderer.invoke('factory:review',input),
+    rework:id=>ipcRenderer.invoke('factory:rework',id),
+    readRevision:id=>ipcRenderer.invoke('factory:revision',id),
+    readArtifact:id=>ipcRenderer.invoke('factory:artifact',id)
+  },
   gitWorkspace: Object.freeze({
     load: input => ipcRenderer.invoke('git-workspace:load',input),
     execute: input => ipcRenderer.invoke('git-workspace:execute',input),
@@ -72,6 +96,7 @@ const api: RiftApi = {
   readRepositoryFile: (path) => ipcRenderer.invoke("repository:read-file", path),
   writeRepositoryFile: (path, content, repositoryRoot) => ipcRenderer.invoke("repository:write-file", path, content, repositoryRoot),
   openRepository: (path) => ipcRenderer.invoke("repository:open", path),
+  createRepository: (name) => ipcRenderer.invoke('repository:create', name),
   refreshRepository: () => ipcRenderer.invoke("repository:refresh"),
   getFilePatch: (path, fullFile) => ipcRenderer.invoke("repository:patch", path, fullFile),
   listRepositoryFiles: () => ipcRenderer.invoke("repository:list-files"),

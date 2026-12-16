@@ -47,19 +47,21 @@ export class ReviewChatService {
  constructor(private readonly deps:ReviewChatDeps){}
 
  private changed(){this.state.revision++;}
+ isWorking():boolean{return this.state.status==='working';}
  read(revision:number):ReviewChatState|null{
   if(!Number.isSafeInteger(revision))throw new Error('Invalid revision.');
   if(revision===this.state.revision)return null;
   return {...this.state,conversation:this.log.conversation??this.state.conversation,items:this.log.items.map(item=>({...item}))};
  }
 
- async send(root:string,input:ReviewChatSend):Promise<void>{
+ async send(root:string,input:ReviewChatSend,options:{instructions?:string;assertCurrent?:()=>void}={}):Promise<void>{
   const {provider,text}=input;
   assertTerminalProvider(provider);
   if(typeof text!=='string'||!text.trim())throw new Error('Message is empty. Nothing sent.');
   if(Buffer.byteLength(text,'utf8')>MAX_INPUT)throw new Error('Review request exceeds 8 MiB. Nothing sent; reduce context or split the review.');
   if(this.state.status==='working')throw new Error('The reviewer is still working. Wait or stop it first.');
   const cwd=await realpath(root);if(!(await stat(cwd)).isDirectory())throw new Error('Repository unavailable.');
+  options.assertCurrent?.();
   if(this.state.cwd&&this.state.cwd!==cwd)this.reset();
   if(this.state.provider&&this.state.provider!==provider&&this.log.items.length)throw new Error('Start a new conversation to switch provider.');
   let conversation=this.log.conversation;
@@ -67,6 +69,7 @@ export class ReviewChatService {
    if(!validResumeSessionId(provider,input.resume))throw new Error('Invalid provider session ID.');
    const sessions=await this.deps.sessions(cwd,provider);
    if(!sessions.some(session=>session.id===input.resume))throw new Error('Session does not belong to this repository and provider.');
+   options.assertCurrent?.();
    conversation=input.resume;this.log.conversation=conversation;
   }
   const command=await this.deps.resolveCommand(provider);
@@ -77,6 +80,7 @@ export class ReviewChatService {
   const args=reviewTurnArgs(provider,conversation,{permissionPrompts:advertised('--permission-prompts'),partial:advertised('--include-partial-messages')});
   const launch=reviewLaunch(command,args);
 
+  options.assertCurrent?.();
   const generation=++this.generation;
   this.log.root=cwd;
   this.state={...this.state,provider,cwd,status:'working',startedAt:Date.now()};
@@ -108,7 +112,7 @@ export class ReviewChatService {
   };
   child.once('error',()=>{if(generation!==this.generation)return;this.log.push({kind:'notice',tone:'error',text:'Could not start the provider CLI. Check its installation.'});this.log.failed=true;end(1);});
   child.once('exit',code=>{const finish=()=>end(code);if(child.stdout!.readableEnded)finish();else{const timer=setTimeout(finish,300);child.stdout!.once('end',()=>{clearTimeout(timer);finish();});}});
-  child.stdin!.end(text);
+  child.stdin!.end(options.instructions?`${options.instructions}\n\n${text}`:text);
   this.changed();
  }
 

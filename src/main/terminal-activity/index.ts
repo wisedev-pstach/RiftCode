@@ -9,7 +9,7 @@ import {helperSource} from './helper-source';
 
 export interface ActivityBinding {sessionId:string;generation:number}
 export interface ActivityObserver {poll():TerminalActivitySnapshot;invalidate():void;retire():void;cleanup():void}
-export interface PreparedTerminalLaunch {args:string[];activity?:ActivityObserver;activitySnapshot?:TerminalActivitySnapshot;directory?:string}
+export interface PreparedTerminalLaunch {openCodePlugin?:string;args:string[];activity?:ActivityObserver;activitySnapshot?:TerminalActivitySnapshot;directory?:string}
 interface Options {provider:TerminalProvider;version:string;help?:string;command:string;args:string[];root:string;binding:ActivityBinding;runtime?:string;resumeSessionId?:string;platform?:NodeJS.Platform}
 const MAX_FILE=4096,MAX_PENDING=64;
 const claudeEvents=['SessionStart','UserPromptSubmit','PermissionRequest','Notification','Stop','StopFailure'];

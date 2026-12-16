@@ -43,7 +43,7 @@ main() {
   git -C "$checkout" -c core.hooksPath=/dev/null checkout -q --detach "$actual"
   [[ "$(git -C "$checkout" rev-parse HEAD)" == "$actual" ]] || return 1
   cd -- "$checkout"
-  node -e 'const p=require("./package.json"); if(p.name!=="rift" || !/^0\.(?:8|9|10)\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(p.version)) throw Error("Expected Rift 0.8–0.10 source"); if(p.build?.beforePack!=="build/before-pack.cjs") throw Error("Expected reviewed native-prebuild packaging hook"); console.log("Building Rift " + p.version + " preview");'
+  node -e 'const p=require("./package.json"); if(p.name!=="rift" || !/^(?:0\.(?:8|9|10)\.\d+(?:[-+][0-9A-Za-z.-]+)?|1\.0\.0)$/.test(p.version)) throw Error("Expected Rift 0.8–0.10 or 1.0.0 source"); if(p.build?.beforePack!=="build/before-pack.cjs") throw Error("Expected reviewed native-prebuild packaging hook"); console.log("Building Rift " + p.version + " preview");'
   printf 'Source: %s (%s)\n' "$ref" "$actual"
   # Preserve node-pty shipped prebuilds. Never run its compiler/install scripts.
   npm ci --ignore-scripts --no-audit --no-fund

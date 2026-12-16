@@ -8,16 +8,33 @@
   <main class="center-state">
     <section class="repository-welcome" aria-labelledby="repository-welcome-title">
       <span class="welcome-wordmark" aria-label="RIFTcode"><strong>RIFT</strong><small>/code</small><em>v{{ appVersion }}</em></span>
-      <h1 id="repository-welcome-title">Open a Git repository</h1>
+      <h1 id="repository-welcome-title">{{ canCreateRepository ? 'Start with a repository' : 'Open a Git repository' }}</h1>
+      @if (repositoryCreateForm()) {
+        <p>Create a new local Git repository, then shape your project in Creation.</p>
+        <form class="repository-create-form" (submit)="$event.preventDefault(); createRepository()">
+          <label for="project-name">Project name</label>
+          <input id="project-name" name="project-name" autocomplete="off" maxlength="128" [value]="repositoryProjectName()" (input)="repositoryProjectName.set($any($event.target).value)" [disabled]="repositoryCreating()" aria-describedby="creation-hint" [attr.aria-invalid]="repositoryProjectName() && projectNameError() ? 'true' : null">
+          <p id="creation-hint">Choose a parent folder next. Rift creates a new folder with this exact name. No remote, scaffold or initial commit.</p>
+          @if (repositoryCreationError()) { <p class="creation-error" role="alert">{{ repositoryCreationError() }}</p> }
+          @else if (repositoryProjectName() && projectNameError()) { <p class="creation-error" role="alert">{{ projectNameError() }}</p> }
+          <div class="repository-welcome-actions">
+            <button type="submit" class="primary-button" [disabled]="repositoryCreating() || !!projectNameError()">{{ repositoryCreating() ? 'Creating…' : 'Choose parent and create' }}</button>
+            <button type="button" class="welcome-retry" [disabled]="repositoryCreating()" (click)="showRepositoryCreation(false)">Cancel</button>
+          </div>
+          @if (repositoryCreating()) { <p class="creation-progress" role="status">Choose a parent folder in the native dialog. Initialization stays local.</p> }
+        </form>
+      } @else {
       @if (error()) {
         <p role="alert">{{ repositoryErrorMessage() }}</p>
-      } @else { <p>Choose an existing checkout to start reviewing code.</p> }
+      } @else { <p>{{ canCreateRepository ? 'Create something new, or open an existing checkout.' : 'Choose an existing checkout to start reviewing code.' }}</p> }
       <div class="repository-welcome-actions">
-        <button class="primary-button" [disabled]="repositoryChoosing()" (click)="chooseRepository()">{{ repositoryChoosing() ? 'Choosing…' : 'Choose repository' }}</button>
+        @if (canCreateRepository) { <button class="primary-button" [disabled]="repositoryChoosing()" (click)="showRepositoryCreation()">Create repository</button> }
+        <button [class.primary-button]="!canCreateRepository" [class.welcome-retry]="canCreateRepository" [disabled]="repositoryChoosing()" (click)="chooseRepository()">{{ repositoryChoosing() ? 'Choosing…' : 'Choose repository' }}</button>
         @if (error()) { <button class="welcome-retry" [disabled]="repositoryChoosing()" (click)="retryRepository()">Retry</button> }
       </div>
       @if (error()) {
         <details class="repository-error-details"><summary>Technical details</summary><pre>{{ error() }}</pre></details>
+      }
       }
     </section>
   </main>
@@ -58,10 +75,11 @@
            }
         </div>
       <div class="comparison-picker">
-        <rift-git-workspace [bridge]="gitWorkspaceApi" [contextKey]="gitWorkspaceKey()" (refreshed)="refreshAfterGit()" [agentReady]="terminalReady()" (insertRequest)="insertGitRequest($event)" (openAgent)="openTerminal()"/>
+        <rift-git-workspace [hidden]="!standardReviewVisible()" [bridge]="gitWorkspaceApi" [contextKey]="gitWorkspaceKey()" [repositoryBranch]="repository()!.branch" (refreshed)="refreshAfterGit()" [agentReady]="terminalReady()" (insertRequest)="insertGitRequest($event)" (openAgent)="openTerminal()"/>
         <button class="repository-switcher" (click)="chooseRepository()" [title]="repository()!.root">
           {{ repository()!.name }}
         </button>
+         @if (standardReviewVisible()) {
          <span class="comparison-arrow">/</span>
          @if (repository()!.targetBranches.length > 0) {
            <rift-searchable-select id="target" label="Select target comparison branch" searchLabel="Search target branches" prefix="vs"
@@ -73,6 +91,8 @@
            [options]="comparisonChoices()" [value]="repository()!.comparisonId" [disabled]="comparisonChanging()"
            (valueChange)="selectComparison($event)" />
          <rift-devops-menu class="integrations" [api]="devopsApi" [activePr]="activeDevopsPr()" [busy]="devopsBusy()" (openPr)="openPullRequest($event)" (exit)="leaveDevOpsMode()" (refresh)="refreshDevOpsComments()" />
+         }
+
        </div>
        @if (devopsOpening(); as opening) {
          <div class="devops-opening" role="alertdialog" aria-modal="true" aria-busy="true" [attr.aria-label]="'Opening pull request ' + opening.pr.id">
@@ -97,8 +117,14 @@
        }
        @if (devopsNotice()) { <div class="devops-notice" role="status"><span>{{ devopsNotice() }}</span><button (click)="devopsNotice.set(null)" aria-label="Dismiss">×</button></div> }
       <div class="app-actions">
+        @if (factoryApi) {
+          @if (workflow() !== 'creation' && factoryWorkbench?.running()) {
+            <button class="workflow-running" (click)="selectWorkflow('creation')" aria-label="Open running Creation">Creation running · View</button>
+          }
+          <button class="workflow-switcher" (click)="selectWorkflow('home')" [attr.aria-current]="workflow() === 'home' ? 'page' : null" title="Choose Creation or Review">Workflows</button>
+        }
 
-        @if (!generatedContextReady() || !remoteContextReady()) {
+        @if (standardReviewVisible() && (!generatedContextReady() || !remoteContextReady())) {
           <div class="context-readiness" role="status" aria-label="Saved agent context readiness" aria-live="polite">
             <button class="context-status-button" popovertarget="context-readiness-details" aria-label="Context status" [title]="generatedHydration().status === 'error' ? 'Saved context needs attention' : !generatedContextReady() ? 'Loading saved context' : 'Fetched context needs attention'">
               @if (!generatedContextReady() && generatedHydration().status !== 'error') { <span class="context-progress-mark" aria-hidden="true"></span><span class="visually-hidden">Loading saved context</span> }
@@ -118,10 +144,51 @@
             </div>
           </div>
         }
-        <button class="project-context-button" (click)="openContextSources()" title="Add Confluence, Jira or DevOps links, notes and files for analysis" aria-label="Context sources"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h6l2 2h10v12H3Z"/></svg><span>Context sources</span>@if (contextItemCount()) { <small>{{ contextItemCount() }}</small> }</button>
+        <button class="project-context-button" [hidden]="!standardReviewVisible()" (click)="openContextSources()" title="Add Confluence, Jira or DevOps links, notes and files for analysis" aria-label="Context sources"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h6l2 2h10v12H3Z"/></svg><span>Context sources</span>@if (contextItemCount()) { <small>{{ contextItemCount() }}</small> }</button>
       </div>
     </header>
 
+    <section class="workflow-home" [hidden]="workflow() !== 'home'" [attr.inert]="workflow() !== 'home' ? '' : null" aria-labelledby="workflow-title">
+      <div class="workflow-intro"><span class="workflow-eyebrow">YOUR WORKSPACE / {{ repository()!.name }}</span><h1 id="workflow-title">Choose your workflow</h1><p>Build something new. Or take a closer look at what changed.</p></div>
+      <div class="workflow-choices">
+        <section aria-labelledby="creation-title" class="workflow-card">
+          <h2 id="creation-title">Creation</h2>
+          @if(creationCheckout();as checkout){
+            <div class="creation-checkout">
+              @if(checkout.phase==='loading' || checkout.phase==='switching'){
+                <p role="status">{{checkout.phase==='loading'?'Checking the current branch…':'Switching to master…'}}</p>
+              }@else if(checkout.state;as git){
+                <p>Switch from <code>{{git.branch ?? 'detached HEAD'}}</code> to <code>master</code> before opening Creation?</p>
+                @if(git.changes.length){
+                  <p>This will permanently discard staged and unstaged changes and remove untracked files. Ignored files are kept.</p>
+                }
+                <button class="primary-button" (click)="confirmCreationCheckout()">{{git.changes.length?'Discard changes and switch to master':'Switch to master'}}</button>
+                <button class="workflow-review-button" (click)="continueCreation()">Continue on current checkout</button>
+              }@else{
+                <p role="alert">{{checkout.message}}</p>
+                <button class="workflow-review-button" (click)="checkCreationCheckout()">Check branch again</button>
+                <button class="workflow-review-button" (click)="continueCreation()">Continue on current checkout</button>
+              }
+            </div>
+          }@else{
+            <p>{{factoryProject()?'Plan and build your new project.':'Plan and implement a feature in this repository.'}}</p>
+            <ul><li>Describe what you want to build</li><li>Review the agent’s tasks and verification checks</li><li>Run the plan and review the changes</li></ul>
+            <button class="primary-button" (click)="selectWorkflow('creation')">Open Creation <span aria-hidden="true">↗</span></button>
+          }
+        </section>
+        <section aria-labelledby="review-title" class="workflow-card">
+          <span class="workflow-number" aria-hidden="true">02 / REVIEW</span><h2 id="review-title">Review</h2><p>Your existing code-review workspace, unchanged.</p><ul><li>Explore branches, files and exact diffs</li><li>Keep Notes and retained Agent / Review sessions</li><li>Return anytime without stopping your work</li></ul><button class="workflow-review-button" (click)="selectWorkflow('review')">Open Review <span aria-hidden="true">→</span></button>
+        </section>
+      </div>
+      <p class="workflow-footnote">Switching workflows does not stop a running session. Creation runs only after explicit approval and Start.</p>
+    </section>
+    @if (factoryApi && factoryVisited()) {
+      <section class="creation-surface" [hidden]="workflow() !== 'creation'" [attr.inert]="workflow() !== 'creation' ? '' : null" aria-label="Creation workspace">
+        <rift-factory-workbench [api]="factoryApi" [root]="repository()!.root" [repositoryLabel]="repository()!.name" [branch]="repository()!.branch" [projectKind]="factoryProject()?'project':'feature'"
+          [reviewInWorkspace]="true" [showingRevision]="!!creationReview()" (revisionOpened)="openCreationReview($event)" (repositoryChanged)="refreshAfterGit()" (exit)="selectWorkflow($event)" />
+      </section>
+    }
+    <div class="retained-review" [hidden]="workflow() !== 'review'" [attr.inert]="workflow() !== 'review' ? '' : null">
     <section #workspace class="workspace" [class.context-open]="contextPanelOpen()" [class.context-full]="contextPanelOpen() && contextPanelMode()==='full'" [style.--context-width]="contextPanelWidth()+'px'" [style.--dock-height]="effectiveDockHeight() + 'px'" [class.terminal-docked]="agentDockVisible()" [class.review-open]="reviewSidebarOpen()" [class.resizing-changes]="changesPanelResizing()" [style.--changes-width]="effectiveChangesPanelWidth() + 'px'">
       <aside class="changes-panel">
         <div class="panel-title">
@@ -134,7 +201,7 @@
               <button class="file-list-options-trigger" popovertarget="file-list-options" aria-label="File list options">⋯</button>
               <div id="file-list-options" class="file-list-options" popover aria-label="File list options">
                 <button [attr.aria-pressed]="hideReviewed()" (click)="toggleHideReviewed()">{{ hideReviewed() ? 'Show reviewed files' : 'Hide reviewed files' }}</button>
-                @if (reviewSessionStarted()) { <button [disabled]="agentRunning()" (click)="clearReviewSession()" title="Clear context, notes, chats, reviewed files, and selections">{{ clearSessionArmed() ? 'Confirm clear' : 'Clear review session' }}</button> }
+                @if (reviewSessionStarted() && !creationReview()) { <button [disabled]="agentRunning()" (click)="clearReviewSession()" title="Clear context, notes, chats, reviewed files, and selections">{{ clearSessionArmed() ? 'Confirm clear' : 'Clear review session' }}</button> }
               </div>
               <button
                 class="all-changes-button"
@@ -144,14 +211,14 @@
               >All</button>
               <span class="count" [title]="kindScopedReviewedCount() + ' of ' + kindScopedFiles().length + ' files reviewed' + (kindScopedFiles().length < comparisonFiles().length ? ' (kind filter on)' : '')">{{ kindScopedReviewedCount() }}/{{ kindScopedFiles().length }}</span>
             } @else {
-              <button
+              @if(!creationReview()){<button
                 class="explorer-scope-button"
                 [class.active]="explorerShowAll()"
                 [attr.aria-pressed]="explorerShowAll()"
                 (click)="toggleExplorerShowAll()"
                 [title]="explorerShowAll() ? 'Show changed files only' : 'Show full solution'"
-              >Full</button>
-              <span class="count" [title]="explorerNarrowed() ? explorerVisibleFileCount() + ' of ' + explorerFileCount() + ' files match the filters' : explorerFileCount() + (explorerShowAll() ? ' solution files' : ' changed files')">{{ explorerNarrowed() ? explorerVisibleFileCount() + "/" + explorerFileCount() : explorerFileCount() }}</span>
+              >Full</button>}
+              <span class="count" [title]="explorerNarrowed() ? explorerVisibleFileCount() + ' of ' + explorerFileCount() + ' files match the filters' : explorerFileCount() + (showFullExplorer() ? ' solution files' : ' changed files')">{{ explorerNarrowed() ? explorerVisibleFileCount() + "/" + explorerFileCount() : explorerFileCount() }}</span>
             }
           </span>
         </div>
@@ -205,9 +272,9 @@
             ><span aria-hidden="true">⌖</span></button>
           </div>
           <div class="explorer-tree" #explorerTree aria-label="Repository files" (keydown)="handleExplorerTreeKeydown($event)">
-            @if (explorerShowAll() && repositoryPathsLoading() && repositoryPaths().length === 0) {
+            @if (showFullExplorer() && repositoryPathsLoading() && repositoryPaths().length === 0) {
               <p class="empty-copy">Loading repository files...</p>
-            } @else if (repositoryPathsError()) {
+            } @else if (showFullExplorer() && repositoryPathsError()) {
               <p class="empty-copy">{{ repositoryPathsError() }}</p>
             } @else {
               @for (entry of explorerEntries(); track entry.kind + ':' + entry.path) {
@@ -308,15 +375,37 @@
       }
       @if (!terminalOpen() || agentDockVisible()) {
       <section class="diff-panel" [attr.inert]="contextPanelOpen() && contextPanelMode()==='full' ? '' : null" [class.context-obscured]="contextPanelOpen() && contextPanelMode()==='full'">
+        @if (creationReview(); as revision) {
+          <div class="prompt-comparison creation-comparison" role="region" aria-label="Creation revision">
+            <div class="creation-comparison-title"><small>From Creation</small><strong>{{ revision.summary.title }}</strong>
+              @if(revision.summary.branch;as branch){<small class="mono" aria-label="Feature branch">{{branch}}</small>}
+            </div>
+            <div class="creation-comparison-actions">
+              <span role="status">{{ factoryWorkbench?.pending() || (factoryWorkbench?.currentDecision()==='accepted' ? 'Approved' : factoryWorkbench?.currentDecision()==='changesrequested' ? 'Changes requested' : factoryWorkbench?.running() ? 'Decisions open after the run' : '') }}</span>
+              <button (click)="selectWorkflow('creation')">Review queue</button>
+              <button [disabled]="!!factoryWorkbench?.pending() || !!factoryWorkbench?.running()" (click)="decideCreationReview('changesrequested')" title="Start rework using the active comments">Request changes</button>
+              <button [disabled]="!!factoryWorkbench?.pending() || !!factoryWorkbench?.running() || factoryWorkbench?.currentDecision()==='accepted'" (click)="decideCreationReview('accepted')">Approve</button>
+            </div>
+          </div>
+          @if (revision.summary.implementationSummary; as implementationSummary) {
+            <details class="creation-review-summary">
+              <summary>{{revision.summary.previousRevisionId?'Rework summary':'Implementation summary'}}</summary>
+              <p>{{implementationSummary}}</p>
+            </details>
+          }
+          @if (creationReviewError() || factoryWorkbench?.error()) {
+            <p class="creation-comparison-error" role="alert">{{ creationReviewError() || factoryWorkbench?.error() }}</p>
+          }
+        }
         @if (promptReview(); as prompt) { <div class="prompt-comparison" role="status" aria-label="Prompt comparison"><span>Changes since prompt {{ prompt.number }}: {{ prompt.label }} · {{ prompt.live ? 'captured live view' : 'frozen' }} · {{ prompt.files.length }} {{ prompt.files.length === 1 ? 'file' : 'files' }} · +{{ prompt.additions }} −{{ prompt.deletions }}</span><button (click)="leavePromptReview()">Repository comparison</button></div> }
         <div class="diff-toolbar">
           <div>
             <strong>{{ selectedPath() ? shortName(selectedPath()!) : "No file selected" }}</strong>
             @if (selectedPath()) { <span>{{ selectedPath() }}</span> }
-            <button class="search-shortcut-hint" (click)="openRepositorySearch()" title="Search all repository files and contents"><kbd>{{ platform === "darwin" ? "Cmd+F" : "Ctrl+F" }}</kbd><span>Search repo</span></button>
+            @if(!creationReview()){<button class="search-shortcut-hint" (click)="openRepositorySearch()" title="Search all repository files and contents"><kbd>{{ platform === "darwin" ? "Cmd+F" : "Ctrl+F" }}</kbd><span>Search repo</span></button>}
           </div>
           <div class="diff-options">
-            <button class="edit-file-button" [class.active]="editMode()" [disabled]="!!promptReview() || !selectedFile() || selectedFile()?.status === 'deleted' || patch()?.binary" (click)="toggleEditMode()" [title]="editMode() ? 'Exit edit mode (Escape)' : 'Enter edit mode (Ctrl+E)'">{{ editMode() ? "Editing" : "Edit" }}</button>
+            <button class="edit-file-button" [class.active]="editMode()" [disabled]="!!promptReview() || !!creationReview() || !selectedFile() || selectedFile()?.status === 'deleted' || patch()?.binary" (click)="toggleEditMode()" [title]="editMode() ? 'Exit edit mode (Escape)' : 'Enter edit mode (Ctrl+E)'">{{ editMode() ? "Editing" : "Edit" }}</button>
             @if (editMode()) {
               <button class="save-file-button" [class.dirty]="selectedFileHasEdits()" [disabled]="!selectedFileHasEdits() || fileSaving()" (click)="saveCurrentFile()">{{ fileSaving() ? "Saving..." : "Save" }} <kbd>Ctrl+S</kbd></button>
             }
@@ -337,7 +426,7 @@
               </select>
             </label>
             <label class="full-file-toggle" title="Show unchanged lines across the full file">
-              <input type="checkbox" [checked]="fullFile()" [disabled]="!!promptReview() || !selectedFile() || patch()?.binary" (change)="toggleFullFile($event)">
+              <input type="checkbox" [checked]="!creationReview() && fullFile()" [disabled]="!!promptReview() || !!creationReview() || !selectedFile() || patch()?.binary" (change)="toggleFullFile($event)">
               <span>Full file</span>
             </label>
             </div>
@@ -555,7 +644,7 @@
                     <span class="visually-hidden">Select comment</span>
                   </label>
                   <button class="note-location" (click)="navigateToNote(note)">
-                    <strong>{{ note.filePath ? shortName(note.filePath) : "Pull request" }}</strong>
+                    <strong>{{ note.filePath ? shortName(note.filePath) : creationReview() ? "Whole revision" : "Pull request" }}</strong>
                     <span>{{ noteLocationLabel(note) }}</span>
                   </button>
                   @if (noteIsRemote(note)) { <div class="note-meta"><span class="devops-badge" aria-hidden="true"><ng-container *ngTemplateOutlet="devopsGlyph"></ng-container></span><b>{{ note.devops!.author }}</b><span class="thread-status" [attr.data-status]="note.devops!.status">{{ devopsStatusLabel(note.devops!.status) }}</span></div> }
@@ -669,7 +758,7 @@
             <button class="save-note" (click)="saveNote()" [disabled]="!noteDraft().trim()">{{ devopsMode() ? "Save draft" : "Add comment" }}</button>
           </div>
         } @else {
-          @if (!allChangesSelected()) {
+          @if (!allChangesSelected() || creationReview()) {
             <button role="menuitem" (click)="startNote()"><span class="tool-mark">+</span><span><strong>Add comment</strong><small>{{ devopsMode() ? "Draft a PR comment · push later" : "Attach review feedback" }}</small></span><kbd class="tool-shortcut">{{ platform === "darwin" ? "Cmd+N" : "Ctrl+N" }}</kbd></button>
           }
           <button role="menuitem" (click)="insertTerminalSelection()"><span class="tool-mark" aria-hidden="true">&gt;_</span><span><strong>Insert selection in {{ terminalOpen() && reviewWorkbenchOpen() ? 'Review' : 'Agent' }}</strong><small>Context only — no Enter</small></span><kbd class="tool-shortcut">{{ platform === 'darwin' ? 'Cmd+K' : 'Ctrl+K' }}</kbd></button>
@@ -851,6 +940,7 @@
       <span class="status-spacer"></span>
       <span>{{ comparisonChanging() ? "Changing comparison..." : "Watching repository" }}</span>
     </footer>
+    </div>
   </main>
 }
 <ng-template #kindFilterTpl>

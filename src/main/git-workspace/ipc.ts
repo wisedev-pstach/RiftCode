@@ -11,8 +11,9 @@ export function validateGitRequest(method:'load'|'execute'|'cancel',value:unknow
  const a=value.action;if(!a||typeof a!=='object')throw Error('Invalid Git action.');
  switch((a as GitAction).kind){
   case 'checkout':case 'merge':record(a,['kind','branchId']);text(a.branchId);break;
+  case 'creation-checkout-master':record(a,['kind','discardChanges']);if(typeof a.discardChanges!=='boolean')throw Error('Explicit confirmation of uncommitted changes is required.');break;
   case 'fetch':record(a,['kind','remoteId']);text(a.remoteId);break;
-  case 'push':record(a,['kind']);break;
+  case 'pull':case 'push':record(a,['kind']);break;
   case 'commit':record(a,['kind','paths','message']);if(!Array.isArray(a.paths)||!a.paths.length||a.paths.length>100||new Set(a.paths).size!==a.paths.length)throw Error('Invalid selected paths.');a.paths.forEach(literalGitPath);if(typeof a.message!=='string'||!a.message.trim()||a.message.length>10000||a.message.includes('\0'))throw Error('Invalid commit message.');break;
   default:throw Error('Invalid Git action.');
  }

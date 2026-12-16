@@ -1,6 +1,6 @@
 import {Component,ElementRef,EventEmitter,Input,OnDestroy,OnInit,Output,ViewChild,computed,effect,signal,untracked} from '@angular/core';
 import type {AgentSession} from '../../shared/contracts';
-import type {ReviewChatItem,ReviewChatState} from '../../shared/review-chat';
+import type {ReviewChatApi,ReviewChatItem,ReviewChatState} from '../../shared/review-chat';
 import {buildTerminalReview,type ReviewContext,type ReviewScope} from '../../shared/review-request';
 import type {SourceLocation,TerminalProvider,TerminalState} from '../../shared/terminal';
 import {renderReviewMarkdown,reviewReference} from './review-markdown';
@@ -16,7 +16,14 @@ type Block=
 const PROVIDERS:Record<TerminalProvider,string>={claude:'Claude Code',opencode:'OpenCode',codex:'Codex'};
 
 /** The Review tab: a read-only reviewer conversation shown as chat, never a terminal. */
-@Component({selector:'rift-review-chat',standalone:true,templateUrl:'./review-chat.component.html',host:{role:'region','aria-label':'Code review workbench'},styles:[`:host{position:relative;display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden} :host([hidden]){display:none}`]})
+@Component({selector:'rift-review-chat',standalone:true,templateUrl:'./review-chat.component.html',host:{role:'region','[attr.aria-label]':'chatApi ? "Feature context chat" : "Code review workbench"'},styles:[`
+:host{position:relative;display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden}
+:host([hidden]){display:none}
+.context-chat-intro{max-width:680px;margin:12px auto;color:var(--ws-muted)}
+.context-provider{max-width:9rem;padding:4px 8px}
+.rc-use-context{border-color:var(--ws-line);color:var(--ws-text)}
+.rc-use-context:disabled{opacity:.55;cursor:default}
+`]})
 export class ReviewChatComponent implements OnInit,OnDestroy{
  @Input() reviewContext:ReviewContext|null=null;
  @Input() prepareReviewContext:(()=>ReviewContext)|undefined;
@@ -28,6 +35,11 @@ export class ReviewChatComponent implements OnInit,OnDestroy{
  @Input('selectedNoteCount') set selectedNoteCountInput(value:number){this.selectedNoteCount.set(value);}
  @Input('hasSelection') set hasSelectionInput(value:boolean){this.hasSelection.set(value);}
  @Input() dark=true;
+ @Input() chatApi?:ReviewChatApi;
+ @Input() initialMessage='';
+ @Input() initialProvider?:TerminalProvider;
+ @Input() attaching=false;
+ @Output() readonly useAsContext=new EventEmitter<string>();
  @Output() readonly prProposals=new EventEmitter<string>();
  @Output() readonly notes=new EventEmitter<void>();
  @Output() readonly navigate=new EventEmitter<SourceLocation>();
@@ -38,7 +50,7 @@ export class ReviewChatComponent implements OnInit,OnDestroy{
  @ViewChild('scroller') scroller?:ElementRef<HTMLElement>;
  @ViewChild('composer') composer?:ElementRef<HTMLTextAreaElement>;
 
- readonly available=!!window.rift?.reviewChatSend;
+ get available():boolean{return !!this.chatApi||!!window.rift?.reviewChatSend;}
  readonly provider=signal<TerminalProvider>('claude');
  readonly choice=signal<'new'|'resume'>('new');
  readonly resumeId=signal('');
@@ -59,6 +71,26 @@ export class ReviewChatComponent implements OnInit,OnDestroy{
  readonly items=computed(()=>this.state()?.items??[]);
  readonly started=computed(()=>this.items().length>0);
  readonly activeProvider=computed(()=>this.state()?.provider??this.provider());
+ readonly latestContext=computed(()=>{
+  if(this.working()||this.sending())return '';
+  const items=this.items();
+  for(let i=items.length-1;i>=0;i--){
+   const item=items[i];
+   if(item.kind==='user'||item.kind==='notice')break;
+   if(item.kind==='assistant'&&!item.live)return item.text.trim();
+  }
+  return '';
+ });
+ readonly contextTurnError=computed(()=>{
+  if(this.working()||this.sending())return '';
+  const items=this.items();
+  for(let i=items.length-1;i>=0;i--){
+   const item=items[i];
+   if(item.kind==='user')break;
+   if(item.kind==='notice'&&item.tone==='error')return item.text;
+  }
+  return '';
+ });
  readonly elapsed=computed(()=>{const at=this.state()?.startedAt;if(!at)return '';const s=Math.max(0,Math.round((this.now()-at)/1000));return s<60?`${s}s`:`${Math.floor(s/60)}m ${s%60}s`;});
  /** The tab rail's activity outline, in the shape terminal sessions report it. */
  readonly starting=computed(()=>this.sending()&&!this.working());
@@ -74,6 +106,7 @@ export class ReviewChatComponent implements OnInit,OnDestroy{
  readonly blocks=computed<Block[]>(()=>{
   const out:Block[]=[];const paths=this.paths(),root=this.root();
   for(const item of this.items()){
+   if(this.chatApi&&(item.kind==='tool'||item.kind==='notice'))continue;
    if(item.kind==='tool'){
     const last=out.at(-1);
     if(last?.kind==='tools'){last.items.push(item);continue;}
@@ -99,7 +132,10 @@ export class ReviewChatComponent implements OnInit,OnDestroy{
   effect(()=>{this.provider();const choice=this.choice();untracked(()=>{this.resumeId.set('');this.sessions.set([]);this.sessionError.set('');if(choice==='resume')void this.loadSessions();});});
   effect(()=>{this.items();untracked(()=>queueMicrotask(()=>this.followBottom()));});
  }
- ngOnInit():void{if(this.available)void this.poll();this.clock=setInterval(()=>{if(this.working())this.now.set(Date.now());},1000);}
+ ngOnInit():void{
+  if(this.chatApi){if(this.initialProvider)this.provider.set(this.initialProvider);this.draft.set(this.initialMessage);}
+  if(this.available)void this.poll();this.clock=setInterval(()=>{if(this.working())this.now.set(Date.now());},1000);
+ }
  ngOnDestroy():void{this.destroyed=true;if(this.timer)clearTimeout(this.timer);if(this.clock)clearInterval(this.clock);}
 
  providerLabel(provider:TerminalProvider=this.activeProvider()):string{return PROVIDERS[provider];}
@@ -108,8 +144,14 @@ export class ReviewChatComponent implements OnInit,OnDestroy{
  private async poll():Promise<void>{
   if(this.timer){clearTimeout(this.timer);this.timer=undefined;}
   if(this.destroyed||!this.available)return;
-  try{const next=await window.rift.reviewChatRead(this.revision);if(next){this.revision=next.revision;this.state.set(next);if(next.provider)this.provider.set(next.provider);}}
-  catch(e){this.error.set(message(e));}
+  const root=this.root();
+  try{
+   const next=await (this.chatApi?this.chatApi.read(this.revision):window.rift.reviewChatRead(this.revision));
+   if(!this.destroyed&&this.root()===root&&next){
+    if(this.chatApi&&this.revision===-1&&next.items.length&&this.draft()===this.initialMessage)this.draft.set('');
+    this.revision=next.revision;this.state.set(next);if(next.provider)this.provider.set(next.provider);
+   }
+  }catch(e){if(!this.destroyed&&this.root()===root)this.error.set(message(e));}
   if(!this.destroyed&&(this.working()||this.sending()))this.timer=setTimeout(()=>void this.poll(),120);
  }
 
@@ -126,7 +168,8 @@ export class ReviewChatComponent implements OnInit,OnDestroy{
   if(!this.started()&&this.choice()==='resume'&&!this.resumeId()){this.error.set('Choose a conversation to resume, or switch to New conversation.');return false;}
   this.sending.set(true);this.error.set('');this.stick=true;
   try{
-   await window.rift.reviewChatSend({provider:this.provider(),text,...(title?{title}:{}),...(!this.started()&&this.choice()==='resume'?{resume:this.resumeId()}:{})});
+   if(this.chatApi)await this.chatApi.send({provider:this.provider(),text});
+   else await window.rift.reviewChatSend({provider:this.provider(),text,...(title?{title}:{}),...(!this.started()&&this.choice()==='resume'?{resume:this.resumeId()}:{})});
    this.settingsOpen.set(false);return true;
   }catch(e){this.error.set(message(e));return false;}
   finally{this.sending.set(false);void this.poll();}
@@ -145,10 +188,10 @@ export class ReviewChatComponent implements OnInit,OnDestroy{
  }
  async sendDraft():Promise<void>{const text=this.draft();if(await this.send(text))this.draft.update(current=>current===text?'':current);}
  composerKey(event:KeyboardEvent):void{if(event.key==='Enter'&&!event.shiftKey&&!event.isComposing){event.preventDefault();void this.sendDraft();}}
- async stop():Promise<void>{try{await window.rift.reviewChatStop();}catch(e){this.error.set(message(e));}void this.poll();}
+ async stop():Promise<void>{try{await (this.chatApi?this.chatApi.stop():window.rift.reviewChatStop());}catch(e){this.error.set(message(e));}void this.poll();}
  async newConversation():Promise<void>{
   if(this.working())return;
-  try{await window.rift.reviewChatReset();}catch(e){this.error.set(message(e));}
+  try{await (this.chatApi?this.chatApi.reset():window.rift.reviewChatReset());}catch(e){this.error.set(message(e));}
   this.revision=-1;this.reviewRuns.set(0);this.lastReview.set('');this.briefCollapsed.set(false);this.openGroups.set(new Set());void this.poll();
  }
 

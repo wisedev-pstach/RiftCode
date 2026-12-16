@@ -56,7 +56,7 @@ function inspect(app, tools, preview=false) {
   if(pkg.name !== 'rift' || pkg.main !== 'app-out/main/index.js' ||
       (pkg.build?.appId !== undefined && pkg.build.appId !== 'dev.wise.rift') ||
       (pkg.appId !== undefined && pkg.appId !== 'dev.wise.rift')) throw new Error('Unrecognized archive Rift identity');
-  if(preview && !/^0\.(?:8|9|10)\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(pkg.version)) throw new Error('Expected a Rift 0.8–0.10 preview bundle');
+  if(preview && !/^(?:0\.(?:8|9|10)\.\d+(?:[-+][0-9A-Za-z.-]+)?|1\.0\.0)$/.test(pkg.version)) throw new Error('Expected a Rift 0.8–0.10 or 1.0.0 preview bundle');
   return pkg;
 }
 // Include the whole bundle, not only its manifest: another valid Rift build

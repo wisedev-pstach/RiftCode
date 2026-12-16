@@ -2,7 +2,7 @@ import * as fs from 'node:fs/promises';
 import {constants} from 'node:fs';
 import {join,resolve,dirname} from 'node:path';
 import {randomUUID} from 'node:crypto';
-import {inside,noLinks,readText,hash,syncDirectory} from '../context/io';
+import {inside,noLinks,readText,hash,withFileLockRetry,syncDirectory} from '../context/io';
 import type {RemoteSnapshot} from '../../shared/remote-context';
 const MAX=3*1024*1024;
 /** Owned cache only; never walks a checkout or follows a link. Serial callers own rollback. */
@@ -39,10 +39,13 @@ export class RemoteStore {
    const handle=await fs.open(temp,constants.O_CREAT|constants.O_EXCL|constants.O_WRONLY|(constants.O_NOFOLLOW||0),0o600);
    tempOwned=true;
    try{await handle.writeFile(text,'utf8');await handle.sync();owned=await handle.stat()}finally{await handle.close()}
-   await noLinks(this.directory);guard();
-   // Validate the destination again immediately before replacement.
-   try{await noLinks(target)}catch(e){if((e as NodeJS.ErrnoException).code!=='ENOENT')throw e}
-   guard();await fs.rename(temp,target);published=true;
+   await withFileLockRetry(async()=>{
+    await noLinks(this.directory);guard();
+    // Validate the destination again immediately before replacement.
+    try{await noLinks(target)}catch(e){if((e as NodeJS.ErrnoException).code!=='ENOENT')throw e}
+    guard();await fs.rename(temp,target);
+   },guard);
+   published=true;
    await syncDirectory(this.directory);
    guard();
   }catch(error){

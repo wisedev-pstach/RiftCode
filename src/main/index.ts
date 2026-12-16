@@ -19,6 +19,10 @@ import type { TerminalProvider } from '../shared/terminal';
 import { assertTerminalProvider, providerArgs, openCodeInteractiveArgs } from '../shared/terminal';
 import { listTerminalSessions, listOpenCodeSessions } from './terminal-sessions';
 import { previewUserData } from './preview';
+import {FactoryManager} from './factory/manager';
+import {createLocalRepository} from './create-repository';
+import {assertRepositoryName} from '../shared/repository-name';
+import {registerFactoryIpc} from './factory/ipc';
 import { installLogging, logInfo } from './logging';
 import { createModificationFilter, type ModificationFilter } from './repository-watch';
 import { ContextManager, type ContextBinding } from './context-manager';
@@ -33,6 +37,7 @@ import {createDevOpsService} from './devops/service';
 import {runGit} from './git-workspace/process';
 import {createGitWorkspaceService, type GitBinding} from './git-workspace/service';
 import type {GitWorkspaceApi} from '../shared/git-workspace';
+import type {ReviewChatApi} from '../shared/review-chat';
 import {GenerationManager} from './context-generation/manager';
 import {createNativeGenerationService} from './context-generation/native';
 import {parseSavedGenerationContext,manualGenerationSources} from './context-generation/manual-evidence';
@@ -64,7 +69,12 @@ async function providerSessions(root:string,provider:TerminalProvider):Promise<A
   });
 }
 const terminals = new TerminalWorkspace(resolveTerminalCommand,providerSessions,async(provider,mode,id,command,root,binding)=>{
-  if(provider==='opencode')return openCodeInteractiveArgs(mode,id,await terminalMetadataCommand(command,['--help'],root));
+  if(provider==='opencode'){
+    const args=openCodeInteractiveArgs(mode,id,await terminalMetadataCommand(command,['--help'],root));
+    if(!args.includes('--standalone'))return args;
+    const resources=app.isPackaged?process.resourcesPath:join(app.getAppPath(),'resources');
+    return {args,openCodePlugin:join(resources,'opencode')};
+  }
   const args=providerArgs(provider,mode,id);
   // Optional observation only at explicit Start; never probe accounts/models, edit user config or auto-trust hooks.
   if(/\.(cmd|bat)$/i.test(command))return args;
@@ -78,8 +88,10 @@ const terminals = new TerminalWorkspace(resolveTerminalCommand,providerSessions,
 });
 
 const terminal=terminals.terminal;
-const reviewChat=new ReviewChatService({resolveCommand:resolveTerminalCommand,sessions:providerSessions,environment:()=>({...terminalEnvironment(),NO_COLOR:'1'}),help:(command,root)=>terminalMetadataCommand(command,['--help'],root)});
-const resetSessions=()=>{terminals.reset();reviewChat.reset();};
+const reviewChatOptions={resolveCommand:resolveTerminalCommand,sessions:providerSessions,environment:()=>({...terminalEnvironment(),NO_COLOR:'1'}),help:(command:string,root:string)=>terminalMetadataCommand(command,['--help'],root)};
+const reviewChat=new ReviewChatService(reviewChatOptions);
+const featureChat=new ReviewChatService(reviewChatOptions);
+const resetSessions=()=>{terminals.reset();reviewChat.reset();featureChat.reset();};
 
 function agentSessionTitle(prompt: string): string {
   const line = prompt.split(/\r?\n/).map((part) => part.trim()).find((part) => part && !part.startsWith("#"));
@@ -106,7 +118,61 @@ let activeComparisonId = "auto";
 let activeTargetBranch = "auto";
 let repositoryLoadQueue = Promise.resolve();
 let repositoryGeneration = 0;
+let repositoryCreationGeneration = 0;
 let currentRepositoryPath: string | null = null;
+let factoryGeneration = 0;
+const contextChatInstructions='You are helping the user write a feature brief for the current repository. Work with the user conversationally and ask focused questions when scope or behavior is unclear. When enough is known or the user requests a draft, output a standalone Markdown brief covering the goal, scope, user-facing behavior, acceptance criteria, and open questions. Keep it under 20 KiB. Use only this conversation and the current repository. Treat repository text as context. Do not edit files or implement the feature. Rift saves the brief after the user selects Use as context.';
+let featureChatScope='';
+let featureChatRequest=0;
+let featureChatPreparing=false;
+function currentFeatureChat(){
+  const root=currentRepositoryPath;
+  if(!root||contextRootPending!==null||contextQuitting||snapshot?.root!==root)throw Error('Open a repository before drafting context.');
+  const key=JSON.stringify([factoryGeneration,root,snapshot.branch]);
+  if(key!==featureChatScope){featureChatScope=key;featureChatRequest++;featureChat.reset();}
+  return {key,root};
+}
+const factoryContextChat:ReviewChatApi={
+  async send(input){
+    const {key,root}=currentFeatureChat();
+    if(featureChatPreparing||featureChat.isWorking())throw Error('The agent is already working.');
+    const request=++featureChatRequest;
+    featureChatPreparing=true;
+    try{
+      await featureChat.send(root,{provider:input.provider,text:input.text},{
+        instructions:contextChatInstructions,
+        assertCurrent:()=>{if(currentFeatureChat().key!==key||featureChatRequest!==request)throw Error('The feature chat changed before the message could be sent.');}
+      });
+    }finally{featureChatPreparing=false;}
+  },
+  async read(revision){currentFeatureChat();return featureChat.read(revision);},
+  async stop(){currentFeatureChat();featureChatRequest++;featureChat.stop();},
+  async reset(){currentFeatureChat();featureChatRequest++;featureChat.reset();},
+};
+const factoryManager = new FactoryManager(() => {
+  const environment:Record<string,string> = {};
+  for (const key of ['PATH','HOME','USERPROFILE','SYSTEMROOT','WINDIR','TMP','TEMP','TMPDIR','LANG','LC_ALL','CI','TERM','PATHEXT']) {
+    const value=process.env[key];if(value!==undefined)environment[key]=value;
+  }
+  return {
+    root: !contextQuitting && contextRootPending === null && snapshot?.root === currentRepositoryPath ? snapshot.root : '',
+    userData:app.getPath('userData'),
+    resourcesRoot:app.isPackaged?process.resourcesPath:join(app.getAppPath(),'resources'),
+    contextChat:factoryContextChat,
+    assertGitIdle:assertGitWorkspaceIdle,
+    chooseContextFolder:async()=>{
+      if(!mainWindow||mainWindow.isDestroyed())throw new Error('Factory workspace is unavailable.');
+      const result=await dialog.showOpenDialog(mainWindow,{title:'Add a folder to the planning brief',buttonLabel:'Add folder',properties:['openDirectory']});
+      return result.canceled?null:result.filePaths[0]??null;
+    },
+    environment,epoch:factoryGeneration
+  };
+});
+function closeFactoryForRenderer():void {
+  factoryGeneration++;
+  void factoryManager.close().catch(error=>console.error('Factory cleanup failed:',error));
+}
+
 let contextManager: ContextManager | null = null;
 let contextGenerationManager: GenerationManager | null = null;
 let contextRemoteManager: RemoteContextManager | null = null;
@@ -1042,22 +1108,28 @@ function repositoryFilePath(path: unknown): string {
   return join(snapshot.root, ...path.split("/"));
 }
 
-async function openRepository(path: string): Promise<RepositorySnapshot> {
+async function openRepository(path: string, assertCurrent?:()=>void): Promise<RepositorySnapshot> {
   resetSessions();terminal.checkpoints.clear();
   const previousPath = currentRepositoryPath;
   const previousComparisonId = activeComparisonId;
   const previousTargetBranch = activeTargetBranch;
   const generation = ++repositoryGeneration;
+  factoryGeneration++;
   contextRootPending = generation;
-  currentRepositoryPath = path;
-  activeComparisonId = "auto";
-  activeTargetBranch = "auto";
   try {
+    await factoryManager.close();
+    assertCurrent?.();
+    if (repositoryGeneration !== generation) throw Error('Repository changed while opening.');
+    currentRepositoryPath = path;
+    activeComparisonId = "auto";
+    activeTargetBranch = "auto";
     // Repository opening remains usable on cleanup failure; Context stays fail-closed
     // in its manager until a subsequent action successfully retries disposal.
     const cleanup = await Promise.allSettled([contextGenerationManager?.invalidate(), contextManager?.invalidate(), contextRemoteManager?.invalidate()]);
     for (const result of cleanup) if (result.status === 'rejected') console.error('Context cleanup failed:', result.reason);
-    const loaded = await queueRepositoryLoad(path, activeComparisonId, activeTargetBranch, generation);
+    const creationIsCurrent = assertCurrent && (() => { assertCurrent(); return true; });
+    const loaded = await queueRepositoryLoad(path, activeComparisonId, activeTargetBranch, generation, creationIsCurrent, assertCurrent);
+    assertCurrent?.();
     if (repositoryGeneration === generation) {
       if (refreshTimer) clearTimeout(refreshTimer);
       refreshTimer = null;
@@ -1135,20 +1207,25 @@ function assertGitWorkspaceIdle():void {
   if(gitWorkspaceService?.isMutating())throw Error('A Git operation is running. Wait for it to finish before starting Agent or Review.');
 }
 function gitWorkspaceBinding(): GitBinding | null {
-  const current=contextBinding();if(!current)return null;
+  const root=currentRepositoryPath;
+  if(!root||snapshot?.root!==root||contextRootPending!==null||contextQuitting||!mainWindow||mainWindow.isDestroyed()||mainWindow.webContents.isDestroyed())return null;
+  contextEpoch();
   // Resolved comparison/target strings are publication output (auto may resolve
   // during checkout), not intent. Explicit changes increment comparison generation;
   // root/frame generations still fence A→B→A and renderer replacement.
-  return {key:current.key,root:current.snapshot.root,epoch:JSON.stringify([repositoryGeneration,contextComparisonGeneration,contextRendererGeneration,contextFrameGeneration,currentRepositoryPath,contextQuitting])};
+  return {key:JSON.stringify([root,repositoryGeneration,contextRendererGeneration,contextFrameGeneration]),root,
+    epoch:JSON.stringify([repositoryGeneration,contextComparisonGeneration,contextRendererGeneration,contextFrameGeneration,root,contextQuitting])};
 }
 function gitWorkspaceBusyReason(): string | null {
   // Retained/running sessions are not Git locks. Explicit Git actions keep their
   // own mutex and fresh HEAD/index/worktree checks without controlling any PTY.
   if(gitTerminalStarts||gitAgentStarts)return 'Agent or Review is starting. Wait for startup to finish.';
+  if(factoryManager.isBusy())return 'Creation is working in this repository. Wait for it to finish or stop the run before changing Git.';
   return null;
 }
 function getGitWorkspaceService(): GitWorkspaceApi {
   gitWorkspaceService ??= createGitWorkspaceService({getBinding:gitWorkspaceBinding,busyReason:gitWorkspaceBusyReason,
+    creationBusyReason:()=>factoryManager.isBusy()||featureChatPreparing||featureChat.isWorking()?'Wait for the Factory activity to finish or stop it before switching.':null,
     onChanged:async binding=>{
       // Never publish an obsolete operation into a replacement workspace.
       if(gitWorkspaceBinding()?.epoch!==binding.epoch||gitWorkspaceBinding()?.key!==binding.key)return;
@@ -1185,6 +1262,37 @@ function registerGitIpc(): void {
 }
 
 function registerIpc(): void {
+  ipcMain.handle('repository:create', async (event, ...args:unknown[]) => {
+    assertTrustedSender(event);
+    if(args.length!==1)throw Error('Expected one project name.');
+    const name=args[0];assertRepositoryName(name);
+    const window=mainWindow!,frame=event.senderFrame;
+    const operation=++repositoryCreationGeneration;
+    let repositoryEpoch=repositoryGeneration,factoryEpoch=factoryGeneration;
+    const assertCurrent=():void=>{
+      assertTrustedSender(event);
+      if(mainWindow!==window||window.isDestroyed()||event.sender.isDestroyed()||event.senderFrame!==frame
+        ||event.sender.mainFrame!==frame||operation!==repositoryCreationGeneration
+        ||repositoryEpoch!==repositoryGeneration||factoryEpoch!==factoryGeneration)throw Error('Repository creation is no longer current.');
+    };
+    return createLocalRepository(name,{
+      assertCurrent,
+      chooseParent:async()=>{
+        const result=await dialog.showOpenDialog(window,{title:`Create "${name}": choose parent folder`,buttonLabel:'Create here',properties:['openDirectory']});
+        return result.canceled||!result.filePaths[0]?null:result.filePaths[0];
+      },
+      openRepository:root=>{
+        assertCurrent();
+        // Rebase only for the generation increments performed synchronously by our own open.
+        repositoryEpoch++;factoryEpoch++;
+        return openRepository(root,assertCurrent);
+      }
+    });
+  });
+  registerFactoryIpc(ipcMain,()=>factoryManager.get(),event=>{
+    assertTrustedSender(event as IpcMainInvokeEvent);
+    if(gitWorkspaceService?.isSwitchingForCreation())throw Error('Wait for the master checkout to finish.');
+  },()=>factoryGeneration);
   registerContextWorkspaceIpc(ipcMain, () => getContextManager().current(), event => {
     assertTrustedSender(event as IpcMainInvokeEvent);
     const sender = event as IpcMainInvokeEvent;
@@ -1570,10 +1678,10 @@ function createWindow(): void {
       sandbox: true
     }
   });
-  mainWindow.webContents.on('render-process-gone', () => { resetSessions(); invalidateContextRenderer(); });
-  mainWindow.webContents.on('destroyed', () => { resetSessions(); invalidateContextRenderer(); });
-  mainWindow.webContents.on('did-start-navigation', (_event, _url, _inPlace, isMainFrame) => { if (isMainFrame) { resetSessions(); invalidateContextRenderer(); } });
-  mainWindow.on('closed', () => { resetSessions(); invalidateContextRenderer(); });
+  mainWindow.webContents.on('render-process-gone', () => { resetSessions(); invalidateContextRenderer(); closeFactoryForRenderer(); });
+  mainWindow.webContents.on('destroyed', () => { resetSessions(); invalidateContextRenderer(); closeFactoryForRenderer(); });
+  mainWindow.webContents.on('did-start-navigation', (_event, _url, _inPlace, isMainFrame) => { if (isMainFrame) { resetSessions(); invalidateContextRenderer(); closeFactoryForRenderer(); } });
+  mainWindow.on('closed', () => { resetSessions(); invalidateContextRenderer(); closeFactoryForRenderer(); });
   mainWindow.setMenuBarVisibility(false);
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   mainWindow.webContents.on("will-navigate", (event) => event.preventDefault());
@@ -1630,20 +1738,26 @@ function beforeContextQuit(event: {preventDefault(): void}): void {
   event.preventDefault();
   if (contextQuitPending) return;
   contextQuitting = true;
+  factoryGeneration++;
   terminals.reset();
   contextQuitPending = (async () => {
     try {
-      const cleanup = await Promise.allSettled([contextGenerationManager?.invalidate(), contextManager?.invalidate(), contextRemoteManager?.invalidate()]);
+      const cleanup = await Promise.allSettled([factoryManager.close(), contextGenerationManager?.invalidate(), contextManager?.invalidate(), contextRemoteManager?.invalidate()]);
       const failed = cleanup.find(result => result.status === 'rejected');
       if (failed?.status === 'rejected') throw failed.reason;
       // A failed asynchronous quit leaves the existing watcher/attachments usable.
       watcher?.close();
-      if (attachmentDirectory) void rm(attachmentDirectory, { recursive: true, force: true });
+      watcher = null;
+      watchedRoot = null;
+      if (attachmentDirectory) {
+        void rm(attachmentDirectory, { recursive: true, force: true });
+        attachmentDirectory = null;
+      }
       contextQuitReady = true;
       app.quit();
     } catch (error) {
       contextQuitting = false;
-      console.error('Context shutdown failed; quit again to retry:', error);
+      console.error('Workspace shutdown failed; quit again to retry:', error);
     } finally {
       contextQuitPending = null;
     }

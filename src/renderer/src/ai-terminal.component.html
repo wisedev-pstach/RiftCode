@@ -57,7 +57,22 @@
 @if (error()) { <section class="terminal-error"><p role="alert">{{ error() }}</p><div>@if (!state() && !starting()) { <button (click)="start()" [disabled]="!available || (choice()==='resume' && (!resumeId() || loadingSessions()))">Retry session</button> }<button (click)="error.set('')" aria-label="Dismiss terminal error">Dismiss</button></div></section> }
 @if (pending()) { <section class="terminal-pending"><header><strong>Context ready to insert</strong><span>Not submitted</span></header><textarea [attr.aria-label]="reviewWorkbench ? 'Pending review context' : 'Pending agent context'" [value]="pending()" (input)="pending.set($any($event.target).value)"></textarea><div><button [disabled]="!ready()" (click)="insert(pending())">Insert pending context</button><button (click)="copyPending()">Copy context</button><button (click)="pending.set('')">Discard</button></div></section> }
 @if(reviewWorkbench && (state() || starting())){<nav class="review-references" aria-label="Review source references"><span>Review references</span>@for(reference of reviewReferences();track reference.path+':'+reference.line+':'+reference.column){<button (click)="navigate.emit(reference)" [attr.aria-label]="'Inspect review reference '+reference.path+':'+reference.line+':'+reference.column" [title]="'From Review · Open in Changes · '+reference.path+':'+reference.line+':'+reference.column">{{ reference.path }}:{{ reference.line }}:{{ reference.column }}</button>}</nav>}
-<div class="terminal-stage" [class.launcher-hidden]="!state() && !starting()"><div #surface class="terminal-surface" aria-label="Interactive AI terminal"></div>
+<div class="terminal-stage" [style.padding-top.px]="docked && state()?.provider==='opencode' ? 20 : null" [class.launcher-hidden]="!state() && !starting()"><div #surface class="terminal-surface" aria-label="Interactive AI terminal"></div>
+  @if (reply(); as answer) {
+    @if (!nativeReply() && thinkingHeight()) {
+      <article class="oc-reply" aria-label="OpenCode reply" tabindex="0"
+        [style.top.px]="20 + answer.first * thinkingHeight()" [style.height.px]="(answer.end - answer.first) * thinkingHeight()"
+        [innerHTML]="answer.html" (click)="followReplyLink($event)"></article>
+    }
+  }
+  @for (entry of thinkingRows(); track entry.turn) {
+    <details class="oc-thinking" [style.top.px]="entry.row < 0 ? 0 : 20 + entry.row * thinkingHeight()"
+      [class.oc-up]="(entry.row + 1) * thinkingHeight() > thinkingViewport() / 2"
+      (keydown.escape)="fold.open=false" #fold>
+      <summary [style.line-height.px]="thinkingHeight()">{{ entry.streaming ? 'Thinking…' : 'Thinking' }}</summary>
+      <div [style.max-height.px]="thinkingViewport() * 0.4">{{ entry.text || 'Thinking…' }}</div>
+    </details>
+  }
   @if ((starting() || (state()?.status==='running' && !hasOutput())) && !disconnected() && !error()) { <section class="terminal-connecting"><div role="status" aria-label="Connecting terminal"><span class="connection-glyph" aria-hidden="true">&gt;_</span><span class="eyebrow">{{ choice()==='resume' ? 'RESUMING SESSION' : 'STARTING SESSION' }}</span><h2>Connecting to {{ providerLabel() }}</h2><p>{{ choice()==='resume' ? selectedSessionTitle() : 'Waiting for the first CLI output.' }}</p></div><button (click)="stop()" aria-label="Cancel connection">Cancel</button></section> }
 </div>
-@if (state() || starting()) { <footer class="terminal-footer">{{ reviewWorkbench ? 'Native review output · Ctrl/Cmd+click file:line to inspect' : 'Direct CLI prompts are untracked · use Context → Track a prompt' }} <span>Session retained across views</span></footer> }
+@if (state() || starting()) { <footer class="terminal-footer">@if (state()?.openCodeNotice; as notice) { <span role="status">{{ notice }}</span> } @else { {{ reviewWorkbench ? 'Native review output · Ctrl/Cmd+click file:line to inspect' : 'Direct CLI prompts are untracked · use Context → Track a prompt' }} } @if(reply()){<button class="oc-view" (click)="nativeReply.set(!nativeReply())">{{ nativeReply() ? 'Formatted reply' : 'Plain terminal' }}</button>} @else {<span>Session retained across views</span>}</footer> }

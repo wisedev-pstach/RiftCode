@@ -1,0 +1,428 @@
+<header>
+ <div class="grow creation-location">
+  <strong>{{projectKind==='feature'?'Feature workspace':'New project'}}</strong>
+  <span class="path">{{repositoryLabel || state()?.repositoryRoot || 'Opening repository…'}}</span>
+  @if(projectKind==='feature' && branch){<code class="branch-label" [title]="branch">{{branch}}</code>}
+ </div>
+ <button (click)="exit.emit('home')">Workspace</button><button (click)="exit.emit('review')">Review mode</button>
+</header>
+@if(contextChatOpen() && contextChat){
+ @if(error()){<div role="alert" class="error">{{error()}}</div>}
+ <rift-review-chat class="context-chat" [chatApi]="contextChat" [root]="state()?.repositoryRoot ?? ''"
+  [initialProvider]="provider()" [initialMessage]="draft().requirements || draft().title" [attaching]="!!pending()"
+  (useAsContext)="attachContextDocument($event)" (back)="closeContextChat()" />
+}@else{
+<nav aria-label="Factory stages">
+ @for(stage of advanced()?stages:guidedStages;track stage){
+  <button [class.selected]="step()===stage" [attr.aria-current]="step()===stage?'step':null" (click)="selectStep(stage)">{{stageLabel(stage)}}</button>
+ }
+ <span class="grow"></span>
+ @if(step()!=='run' && state()?.runState && state()?.runState!=='idle' && !showPlanningFeedback()){<small>{{state()?.runState}}</small>}
+ <button class="advanced-toggle" [disabled]="!!pending()" [attr.aria-pressed]="advanced()" (click)="toggleAdvanced()">{{advanced()?'Guided planning':'Advanced planning'}}</button>
+ <button aria-label="Refresh factory state" [disabled]="!!pending() || loading()" (click)="refresh()">↻</button>
+</nav>
+<ng-template #planningFeedback>
+ @if(planningError()){
+  <p role="alert" class="planning-message">{{planningError()}}</p>
+ }@else{
+  <div class="planning-status">
+   @if(planningProgress();as progress){
+    <span role="status">{{progress.stage==='drafting' && progress.lastOutputAt===null ? 'Waiting for '+providerName() : planningStages[progress.stage]}}</span>
+    @if(progress.stage==='drafting' && progress.lastOutputAt!==null){<span>Last activity {{lastProviderActivity(progress.lastOutputAt)}}</span>}
+   }@else{
+    <span role="status">Preparing the brief</span>
+   }
+   <time aria-label="Elapsed time">{{planningElapsed()}}</time>
+  </div>
+ }
+</ng-template>
+@if(error()){<div role="alert" class="error">{{error()}}</div>}
+@if(state() && loadError() && !(running() && step()==='run')){
+ <div class="error" role="alert">{{loadError()}} <button [disabled]="loading()" (click)="refresh()">Retry</button></div>
+}
+<div class="body" [class.advanced]="advanced()"><main class="scroll">@if(state()){
+@if(!advanced() && step()==='requirements'){
+ <section class="guided brief">
+  <h1>{{projectKind==='feature'?'Plan a feature':'Plan a new project'}}</h1>
+  <p class="muted">{{projectKind==='feature'?'Describe what should change in this repository.':'Describe what you want to build and what the first version should do.'}}</p>
+  <div class="planning-card">
+   <label>{{projectKind==='feature'?'Feature title':'Project title'}} <small>Optional</small>
+    <input [attr.aria-label]="projectKind==='feature'?'Feature title':'Project title'" [value]="draft().title" (input)="edit('title',$event)" maxlength="200" [disabled]="!!pending() || running()" [placeholder]="projectKind==='feature'?'Add CSV export to the report':'A shared reading list'">
+   </label>
+   <label>{{projectKind==='feature'?'Feature context':'Project brief'}}
+    <textarea rows="5" [value]="draft().requirements" (input)="edit('requirements',$event)" [disabled]="!!pending() || running()" [placeholder]="projectKind==='feature'?'Describe the behavior, where it belongs, and how you’ll know it works.':'Describe the users, the main workflow, and what the first version needs to do.'"></textarea>
+   </label>
+   <section class="context-sources" aria-label="Context sources">
+    <div class="row"><h2>Context sources</h2>
+     @if(contextChat){<button class="context-chat-launch" type="button" [disabled]="!canDraftContext()" (click)="openContextChat()">Draft with Agent</button>}
+    </div>
+    <p class="muted">Folders contribute Markdown and text. Links can be read when the provider has access.</p>
+    @if(draft().sources?.length){
+     <ul class="source-list">
+      @for(source of draft().sources;track source.kind==='link'?source.url:source.id;let i=$index){
+       <li><small>{{source.kind==='link'?'Link':source.kind==='folder'?'Folder':'Markdown'}}</small><span>{{sourceLabel(source)}}</span>
+        <button type="button" [disabled]="!!pending() || running()" [attr.aria-label]="'Remove source '+sourceLabel(source)" (click)="removeContextSource(i)">Remove</button>
+       </li>
+      }
+     </ul>
+    }
+    <form class="source-actions" (submit)="addLink($event)">
+     <input aria-label="Context link" placeholder="https://…" [value]="contextLink()" (input)="contextLink.set(text($event));contextLinkError.set('')" maxlength="4096" [disabled]="!canEditSources()">
+     <button type="submit" [disabled]="!canEditSources() || !contextLink().trim()">Add link</button>
+     @if(canChooseFolder()){<button type="button" [disabled]="!canEditSources()" (click)="addContextFolder()">Add folder</button>}
+    </form>
+    @if(contextLinkError()){<p role="alert" class="source-error">{{contextLinkError()}}</p>}
+    @if(draft().sources?.length===maxContextSources){<small>Source limit reached</small>}
+   </section>
+   <div class="planning-actions">
+    <label>Planning provider
+     <select [value]="provider()" (change)="chooseProvider($event)" [disabled]="!!pending() || running()">
+      <option value="claude">Claude Code</option>
+      <option value="codex">Codex</option>
+      @if(provider()==='opencode'){<option value="opencode" disabled>OpenCode · planning unavailable</option>}
+     </select>
+    </label>
+    <button class="primary plan-button" [attr.aria-busy]="planningOnCurrentStep()?true:null" [disabled]="!canGeneratePlan()" (click)="generatePlan()">{{planningOnCurrentStep()?'Generating plan…':draft().tasks.length?'Regenerate plan':'Generate plan'}}</button>
+   </div>
+   <div class="planning-note">
+    @if(showPlanningFeedback()){<ng-container *ngTemplateOutlet="planningFeedback"></ng-container>}
+    @else if(!providerReady()){{{providerUnavailable()}}}
+    @else{ {{providerName()}} uses your CLI configuration to draft tasks and checks. Usage charges may apply. }
+   </div>
+  </div>
+ </section>
+}
+@else if(!advanced() && step()==='plan'){
+ <section class="guided plan">
+  <h1>Implementation plan</h1>
+  @if(draft().title){<p class="plan-title">{{draft().title}}</p>}
+  @if(draft().architecture){<div class="planning-card approach"><h2>Approach</h2><p>{{draft().architecture}}</p></div>}
+  <div class="row task-heading"><h2 class="grow">Tasks <small>({{draft().tasks.length}})</small></h2></div>
+  @for(task of draft().tasks;track task.id;let i=$index){
+   <article class="planning-card task-card">
+    <div class="row">
+     <h3 class="grow">{{task.title}}</h3>
+     @if(needsPlanDetails(task)){<small class="needs-plan">Needs planning</small>}
+     <button class="quiet" [disabled]="!!pending() || running()" [attr.aria-label]="'Remove task '+task.title" (click)="removeTask(i)">Remove</button>
+    </div>
+    @if(task.description){<p class="task-description">{{task.description}}</p>}
+    <details>
+     <summary>{{task.comment?'Edit task & comment':'Edit task or add a comment'}}</summary>
+     <label>Task title<input [value]="task.title" maxlength="200" (input)="editTask(i,'title',$event)" [disabled]="!!pending() || running()"></label>
+     <label>Task comment<textarea [value]="task.comment || ''" (input)="editTask(i,'comment',$event)" [disabled]="!!pending() || running()" placeholder="Add guidance for the agent implementing this task."></textarea></label>
+    </details>
+    @if(task.acceptanceCriteria.length || task.pathScope.length){
+     <details>
+      <summary>Acceptance criteria and files</summary>
+      @if(task.acceptanceCriteria.length){<ul>@for(criterion of task.acceptanceCriteria;track $index){<li>{{criterion}}</li>}</ul>}
+      @if(task.pathScope.length){<p class="muted path">{{task.pathScope.join(', ')}}</p>}
+     </details>
+    }
+   </article>
+  }@empty{
+   <p class="muted empty-plan">Generate a plan from your brief or add a task to get started.</p>
+   <button (click)="step.set('requirements')">Back to brief</button>
+  }
+  <form class="add-task" (submit)="$event.preventDefault(); addGuidedTask()">
+   <label class="sr-only" for="factory-new-task">New task title</label>
+   <input id="factory-new-task" placeholder="Describe an additional task" [value]="newTaskTitle()" (input)="newTaskTitle.set(text($event))" maxlength="200" [disabled]="!!pending() || running() || draft().tasks.length>=100">
+   <button type="submit" [disabled]="!newTaskTitle().trim() || !!pending() || running() || draft().tasks.length>=100">Add task</button>
+  </form>
+  @if(draft().tasks.length){
+   @if(planNeedsDetails()||showPlanningFeedback()){
+    <div class="plan-completion">
+     @if(planNeedsDetails()){<button class="plan-button" [attr.aria-busy]="planningOnCurrentStep()?true:null" [disabled]="!canGeneratePlan()" (click)="generatePlan(true)">Fill in missing task details</button>}
+     @if(showPlanningFeedback()){<ng-container *ngTemplateOutlet="planningFeedback"></ng-container>}
+     @else{<small>Ask {{providerName()}} to add missing implementation steps, file scope, and checks.</small>}
+    </div>
+   }
+   <section class="verification planning-card" aria-label="Verification checks">
+    <h2>Verification checks</h2>
+    @if(draft().commands.length){
+     <p class="muted">Rift runs these project checks before a task goes to review.</p>
+     <details>
+      <summary>Review {{draft().commands.length}} proposed {{draft().commands.length===1?'command':'commands'}}</summary>
+      @for(command of draft().commands;track command.commandId){
+       <div class="verification-command">
+        <code>{{commandPreview(command)}}</code>
+        <small>Folder {{command.cwdRelative || '.'}} · {{command.timeoutMs / 1000}}s timeout</small>
+       </div>
+      }
+     </details>
+    }@else{<p class="muted">Verification checks for these tasks haven’t been added yet.</p>}
+   </section>
+  }
+ </section>
+}
+@else{
+@switch(step()){
+@case('requirements'){
+<h1>Requirements</h1><p class="muted">Start with a clear brief. Manual planning needs no provider.</p>
+<label>Project title<input aria-label="Project title" [value]="draft().title" (input)="edit('title',$event)" [disabled]="!!pending() || running()"></label>
+<label>Requirements<textarea class="large" aria-label="Requirements" [value]="draft().requirements" (input)="edit('requirements',$event)" [disabled]="!!pending() || running()"></textarea></label>
+}
+@case('architecture'){
+<h1>Architecture</h1><p class="muted">Describe boundaries, trade-offs and the verification approach.</p>
+<label>Architecture document<textarea class="large" [value]="draft().architecture" (input)="edit('architecture',$event)" [disabled]="!!pending() || running()"></textarea></label>
+<label>Diagram source<textarea class="mono" [value]="draft().diagram" (input)="edit('diagram',$event)" [disabled]="!!pending() || running()"></textarea></label>
+<rift-factory-documents [content]="draft().diagram" kind="mermaid" />
+}
+@case('plan'){
+<div class="row"><h1 class="grow">Task plan</h1><button [disabled]="!!pending() || running()" (click)="addTask()">Add task</button></div>
+<p class="muted">Tasks execute sequentially, respecting dependencies. Review is queued, not an execution gate.</p>
+@for(task of draft().tasks;track $index;let i=$index){<details open><summary>{{task.id}} · {{task.title}}</summary>
+<div class="columns"><label>Task ID<input [value]="task.id" (input)="editTask(i,'id',$event)" [disabled]="!!pending() || running()"></label><label>Task title<input [value]="task.title" (input)="editTask(i,'title',$event)" [disabled]="!!pending() || running()"></label></div>
+<label>Description<textarea [value]="task.description" (input)="editTask(i,'description',$event)" [disabled]="!!pending() || running()"></textarea></label>
+<label>Acceptance criteria · one per line<textarea [value]="task.acceptanceCriteria.join('\n')" (input)="editTask(i,'acceptanceCriteria',$event,true)" [disabled]="!!pending() || running()"></textarea></label>
+<details><summary>Dependencies, path scope &amp; check IDs</summary>
+<label>Dependency task IDs · one per line<textarea [value]="task.dependencies.join('\n')" (input)="editTask(i,'dependencies',$event,true)" [disabled]="!!pending() || running()"></textarea></label>
+<label>Allowed paths · one per line<textarea [value]="task.pathScope.join('\n')" (input)="editTask(i,'pathScope',$event,true)" [disabled]="!!pending() || running()"></textarea></label>
+<label>Verification command IDs · one per line<textarea [value]="task.testCommandIds.join('\n')" (input)="editTask(i,'testCommandIds',$event,true)" [disabled]="!!pending() || running()"></textarea></label></details>
+<button [disabled]="!!pending() || running()" (click)="removeTask(i)">Remove task</button></details>}
+@if(!draft().tasks.length){<p class="muted">No tasks yet. Add a scoped task or ask an available provider to plan.</p>}
+<div class="row"><h2 class="grow">Approved command definitions</h2><button [disabled]="!!pending() || running()" (click)="addCommand()">Add command</button></div>
+<p class="muted">Exact executable and argument array, not a shell command. Native validation remains authoritative. Commands can access the OS and network with your permissions.</p>
+@for(command of draft().commands;track $index;let i=$index){<details open><summary>{{command.commandId}} · {{command.executable || 'Choose an absolute executable'}}</summary>
+<label>Command ID<input [value]="command.commandId" (input)="editCommand(i,'commandId',$event)" [disabled]="!!pending() || running()"></label>
+<label>Absolute executable<input class="mono" [value]="command.executable" (input)="editCommand(i,'executable',$event)" [disabled]="!!pending() || running()"></label>
+<label>Arguments · one JSON string per line<textarea aria-label="Arguments · one JSON string per line" class="mono" [value]="commandArgs(command,i)" (input)="editCommand(i,'args',$event,'args')" [disabled]="!!pending() || running()"></textarea><small>Example: "--test" then "tests/example.test.ts" on the next line. Use "" for an empty argument. No shell interpolation. Invalid JSON remains editable and blocks saving; no different argument array is silently saved.</small></label>
+<label>Working directory relative to repository<input [value]="command.cwdRelative" (input)="editCommand(i,'cwdRelative',$event)" [disabled]="!!pending() || running()"></label>
+<div class="columns"><label>Timeout (ms)<input type="number" min="1" max="600000" [value]="command.timeoutMs" (input)="editCommand(i,'timeoutMs',$event,'number')" [disabled]="!!pending() || running()"></label><label>stdout limit (bytes)<input type="number" min="1" max="16777216" [value]="command.stdoutBytes" (input)="editCommand(i,'stdoutBytes',$event,'number')" [disabled]="!!pending() || running()"></label><label>stderr limit (bytes)<input type="number" min="1" max="16777216" [value]="command.stderrBytes" (input)="editCommand(i,'stderrBytes',$event,'number')" [disabled]="!!pending() || running()"></label></div>
+<label>Environment key allowlist · names only, one per line<textarea [value]="command.environmentKeys.join('\n')" (input)="editCommand(i,'environmentKeys',$event,'lines')" [disabled]="!!pending() || running()"></textarea></label><button [disabled]="!!pending() || running()" (click)="removeCommand(i)">Remove command</button></details>}
+<h2>Bounded execution</h2><div class="columns"><label>Maximum attempts per task<input type="number" min="1" max="5" [value]="attempts()" (input)="attempts.set(number($event))" [disabled]="!!pending() || running()"></label><label>Maximum run duration (ms)<input type="number" min="100" max="3600000" [value]="runMs()" (input)="runMs.set(number($event))" [disabled]="!!pending() || running()"></label></div>
+<p class="muted">Approve only this saved draft revision. Starting the run is a separate action. Editing the plan requires saving and approving again.</p>
+}
+@case('run'){
+<section class="guided run">
+ <h1>Run</h1>
+ <div class="row muted">
+  @if(loadError()){<span>Last known state: {{state()!.runState}}</span>}
+  @else{<span>Run state: {{state()!.runState}}</span>}
+  @if(state()!.tasks.length){<span class="grow"></span><span>{{reviewReadyCount()}} of {{state()!.tasks.length}} tasks ready for review</span>}
+ </div>
+ @if(loadError() && running() && !pending()){
+  <div class="run-summary">
+   <div class="row"><strong class="grow" role="status">Progress unavailable · reconnecting…</strong>
+    <button [disabled]="loading()" (click)="refresh()">Retry now</button>
+   </div>
+   <p class="muted">{{loadError()}}</p>
+  </div>
+ }@else if(running() || pending()){
+  <div class="run-summary">
+   <div class="row">
+    <span class="run-spinner" aria-hidden="true"></span>
+    <strong class="grow" role="status">{{pending() || (state()!.runState==='stopping' ? 'Stopping the run' : runStage())}}</strong>
+    @if(runActivity();as activity){<time class="muted" aria-label="Run elapsed time">{{runElapsed(activity.startedAt)}}</time>}
+   </div>
+   @if(!pending() && state()!.runState==='running'){
+    @if(runTaskTitle();as title){<p>{{title}}</p>}
+    @if(runActivity();as activity){
+     @if(activity.snapshot;as snapshot){
+      @if(snapshot.total){
+       <progress aria-label="Workspace snapshot" [value]="snapshot.completed" [max]="snapshot.total"></progress>
+       <p class="muted">{{snapshot.completed}} of {{snapshot.total}} files</p>
+      }
+     }@else if(activity.checks;as checks){
+      <p class="muted">{{checks.completed}} of {{checks.total}} checks finished</p>
+     }@else if(activity.lastOutputAt;as lastOutput){
+      <p class="muted">Last provider activity {{lastRunActivity(lastOutput)}}</p>
+     }
+    }
+   }
+  </div>
+ }@else if(recoveryNeeded()){
+  <div class="run-summary">
+   <p role="alert">{{state()!.message}}</p>
+   @if(state()!.cleanupUnconfirmed){
+    <p class="muted">Confirm the check and its child processes have exited before reopening Rift.</p>
+   }@else if(state()!.approval){
+    <p class="muted">Check Workspace for any changes from this attempt. Review or update the plan, then approve it to start a new run.</p>
+    <button class="run-review" (click)="editPlan()">Review and retry</button>
+   }
+  </div>
+ }@else if(state()!.message && state()!.runState!=='completed'){
+  <p class="muted">{{state()!.message}}</p>
+ }
+ @for(task of state()!.tasks;track task.id){
+  <div class="status-row" [class.active]="running() && task.id===state()!.activeTaskId">
+   <div>
+    <strong>{{task.title}}</strong>
+    @if(!task.completion && task.status!=='pending' && task.id!==state()!.activeTaskId && task.message!==state()!.message){<div class="muted task-message">{{task.message}}</div>}
+    @if(task.completion;as completion){
+     <details class="task-completion">
+      <summary [attr.aria-label]="(completion.reworked?'Rework summary for ':'Implementation summary for ')+task.title">{{completion.reworked?'Rework summary':'Implementation summary'}}</summary>
+      <p>{{completion.summary}}</p>
+     </details>
+    }
+   </div>
+   <div class="task-run-controls">
+    <small>{{running() && task.id===state()!.activeTaskId && task.status==='pending'?'Preparing':task.status==='pending' && recoveryNeeded()?'Waiting':taskLabels[task.status]}}</small>
+    @if(canShowTaskActivity()){
+     <button type="button" class="task-activity-button" [attr.aria-label]="'Activity for '+task.title" title="Task activity"
+      [attr.aria-expanded]="expandedTaskActivity()===task.id" [attr.aria-controls]="expandedTaskActivity()===task.id?'factory-activity-'+task.id:null" (click)="toggleTaskActivity(task.id)">
+      <svg aria-hidden="true" viewBox="0 0 16 16"><path d="m3 4 4 4-4 4m6 0h4"/></svg>
+     </button>
+    }
+   </div>
+   @if(expandedTaskActivity()===task.id){
+    <div class="task-activity" role="region" [id]="'factory-activity-'+task.id" [attr.aria-label]="'Activity for '+task.title">
+     @if(taskActivityError()){<p role="status">Activity is temporarily unavailable.</p>}
+     @if(taskActivity().length){
+      <ol aria-label="Recent activity, newest first">
+       @for(entry of taskActivity();track entry.id){
+        <li>
+         <div>
+          {{entry.label}}@if(entry.detail){<code>{{entry.detail}}</code>}
+          @if(entry.result){<div class="activity-result" [class.activity-failed]="entry.status==='failed'">{{entry.result}}</div>}
+         </div>
+         @if(entry.status){<small [class.activity-failed]="entry.status==='failed'">{{taskActivityLabels[entry.status]}}</small>}
+        </li>
+       }
+      </ol>
+     }@else if(!taskActivityError()){
+      <p>{{task.status==='pending' && task.id!==state()!.activeTaskId?'Waiting for the task to start.':running() && task.id===state()!.activeTaskId?'Waiting for agent activity…':'No recent activity for this task.'}}</p>
+     }
+    </div>
+   }
+  </div>
+ }@empty{<p class="muted">Approve an implementation plan to start a run.</p>}
+ <button class="run-review" (click)="selectStep('review')">Open review queue</button>
+ @if(advanced() && state()!.approval){<details><summary>Saved execution approval</summary><pre>{{state()!.approval!.provider}} · draft r{{state()!.approval!.draftRevision}}
+{{state()!.approval!.maxTaskAttempts}} attempts · {{state()!.approval!.maxRunMs}} ms
+{{state()!.approval!.consents.join('\n')}}</pre></details>}
+</section>
+}
+@case('review'){
+@if(reviewInWorkspace){
+ <section class="queue-preview">
+  <h1>Review queue</h1>
+  @if(state()!.reviews.length){
+   @for(group of reviewGroups;track group){
+    @if(reviews(group).length){
+     <h2>{{groupLabel(group)}} ({{reviews(group).length}})</h2>
+     @for(review of reviews(group);track review.id){
+      <button class="queue-revision" [disabled]="reviewLoading() && selectedId()===review.id" [attr.aria-busy]="reviewLoading() && selectedId()===review.id ? 'true' : null" (click)="openRevision(review.id)">
+       <span class="grow"><strong>{{review.title}}</strong><small>{{review.files}} {{review.files===1?'file':'files'}} · {{review.checksPassed?'Checks passed':'Checks incomplete'}}</small></span>
+       @if(reviewLoading() && selectedId()===review.id){<span class="run-spinner" aria-hidden="true"></span>}
+       @else{<span class="queue-arrow" aria-hidden="true">→</span>}
+      </button>
+     }
+    }
+   }
+   @if(reviewLoading()){<p role="status" class="muted">Opening saved revision…</p>}
+  }@else{<p class="muted">Tasks appear here after their checks pass.</p>}
+ </section>
+}@else{
+<h1>Review queue</h1><p class="muted">Immutable code, check and document snapshots. Acceptance records a review decision only; it does not commit or merge.</p>
+<div class="queue"><section class="queue-list" aria-label="Saved revisions">
+@for(group of reviewGroups;track group){<h3>{{groupLabel(group)}} ({{reviews(group).length}})</h3>@for(review of reviews(group);track review.id){<button class="artifact" [class.selected]="selectedId()===review.id" (click)="openRevision(review.id)">{{review.title}}<small>{{review.id}} · {{review.files}} files</small><small>{{review.checksPassed?'Checks passed':'Checks not passed'}} · {{review.createdAt}}</small></button>}}
+@if(!state()!.reviews.length){<p class="muted">No saved revisions yet.</p>}
+</section><section aria-label="Revision detail">
+@if(reviewLoading()){<p role="status">Loading immutable revision…</p>}
+@if(selectedReview();as view){
+<div class="review-head"><h2>{{view.summary.title}}</h2><span class="pill">{{currentDecision()}}</span><p class="mono">{{view.revision.id}}<br>{{view.revision.beforeSnapshotId}} → {{view.revision.afterSnapshotId}}<br>Source fingerprint: {{view.revision.sourceFingerprint}}</p>@if(view.revision.previousRevisionId){<small>Rework of {{view.revision.previousRevisionId}}</small>}</div>
+<div class="tabs" aria-label="Revision evidence tabs">@for(t of ['code','checks','documents','diagrams','all artifacts'];track t){<button [class.selected]="tab()===t" (click)="chooseTab(t)">{{t.charAt(0).toUpperCase()+t.slice(1)}}</button>}</div>
+<ng-container *ngTemplateOutlet="revisionEvidence;context:{$implicit:view}" />
+@if(artifactLoading()){<p role="status">Loading saved artifact…</p>}
+<label>Review comment<textarea class="feedback" [value]="comment()" (input)="comment.set(text($event))" [disabled]="!!pending()"></textarea></label>
+}@else{<p class="muted">Select a queued revision. Execution does not pause while you review.</p>}
+</section></div>
+}
+}
+}
+}
+}@else if(loadError()){
+ <section class="guided">
+  <h1>Couldn’t open Creation</h1>
+  <p role="alert">{{loadError()}}</p>
+  <button [disabled]="loading()" (click)="refresh()">{{loading()?'Retrying…':'Try again'}}</button>
+ </section>
+}@else{<p class="guided muted" role="status">Opening workspace…</p>}</main>
+@if(advanced()){
+<aside>
+@if(state() && ['requirements','architecture','plan'].includes(step())){
+<h2>Provider &amp; permissions</h2><label>Planning / execution provider<select [value]="provider()" (change)="chooseProvider($event)" [disabled]="!!pending() || running()"><option value="claude">Claude Code</option><option value="codex">Codex</option><option value="opencode">OpenCode</option></select></label>
+@for(p of state()!.providers;track p.provider){@if(p.provider===provider()){<p class="muted">{{p.reason}}<small> {{p.version || 'Version unavailable'}}</small></p>}}
+@if(!providerReady()){<p>Provider blocked or unavailable, or not yet probed. Manual planning remains available. Consented Generate / Approve asks the native service to check or retry; missing or unsupported providers remain explicitly blocked.</p>}
+<p class="muted">Provider execution may incur model usage charges, run installed provider configuration, and use native tools, the OS and network. No blanket tool approval. Native trust and permission prompts remain yours to answer.</p>
+@for(consent of requiredConsents();track consent){<label class="check"><input type="checkbox" [checked]="consents().includes(consent)" (change)="toggleConsent(consent,$event)" [disabled]="!!pending() || running()">{{consentLabels[consent]}}</label>}
+<label class="check"><input type="checkbox" [checked]="contextConsent()" (change)="contextConsent.set(check($event))" [disabled]="!!pending() || running()">Execution context and exact commands</label><small>I authorize this repository, scope and exact saved command definitions. Commands are native OS execution, not a sandbox; network and dependency changes are not silently approved by Rift.</small>
+<label>Generation instruction<textarea [value]="instruction()" (input)="instruction.set(text($event))" [disabled]="!!pending() || running()"></textarea></label><button class="plan-button" [attr.aria-busy]="planningOnCurrentStep()?true:null" [disabled]="!consentReady() || dirty() || !!pending() || running()" (click)="generate()">Generate {{step()}}</button>
+<div class="planning-note">
+ @if(showPlanningFeedback()){<ng-container *ngTemplateOutlet="planningFeedback"></ng-container>}
+ @else{<small>Save manual edits before generating.</small>}
+</div>
+}@else{<h2>Factory workspace</h2><p class="muted">Plan, implement and test sequentially. Review each saved revision when you choose.</p>}
+<hr><span class="pill">Local documents · not in PR</span><p class="muted">Supporting artifacts are stored by the native service outside the checkout.</p>
+@if(step()!=='review'){@for(a of state()?.artifacts || [];track a.id){<button class="artifact" (click)="openWorkspaceArtifact(a.id)">{{a.fileName}}<small>{{a.id}} · {{a.kind}}</small></button>}@if(!selectedId() && artifact();as a){<rift-factory-documents [content]="a.content" [kind]="a.record.kind" />}}
+
+</aside>
+}
+</div>
+<footer><small>{{(planningSince()===null && pending()) || (dirty()?'Unsaved draft':state()?'Draft r'+state()!.draftRevision:'Waiting for workspace')}}</small><span class="grow"></span>
+@if(['requirements','architecture','plan'].includes(step())){<button [disabled]="!state() || !!pending() || running() || !dirty() || !!invalidArguments().length" (click)="save()">Save draft</button>}
+@if(step()==='plan'){
+ @if(advanced()){<button class="primary" [disabled]="!approvalReady()" (click)="approve()">Approve plan</button>}
+ @else if(state()?.approval && !dirty()){
+  <button [disabled]="!!pending() || running()" (click)="editPlan()">Edit plan</button>
+  <button class="primary" (click)="step.set('run')">Open run</button>
+ }@else{
+  @if(draft().tasks.length){<small>@if(projectKind==='feature'){Approval creates a local feature branch. }{{providerName()}} may edit the listed files. Rift runs the proposed checks.</small>}
+  <button class="primary plan-button" [attr.aria-busy]="startingImplementation()?true:null" [disabled]="!guidedStartReady()" (click)="approveAndStart()">{{startingImplementation()?'Starting…':'Approve and start'}}</button>
+ }
+}
+@if(step()==='run'){
+ @if(running()){
+  <button [disabled]="!!pending() || state()?.runState==='stopping'" (click)="stop()">Stop run</button>
+ }@else{
+  @if(!recoveryNeeded()){<button [disabled]="!state() || !!pending()" (click)="editPlan()">Edit plan</button>}
+  @if(startReady() || pending()==='Starting run'){
+   <button class="primary plan-button" [attr.aria-busy]="pending()==='Starting run'?true:null" [disabled]="!startReady()" (click)="start()">Start run</button>
+  }
+ }
+}
+@if(!reviewInWorkspace && step()==='review' && selectedReview()){<small>Review only · no commit or merge</small><button [disabled]="!!pending() || running()" (click)="rework()">Queue rework</button><button [disabled]="!!pending()" (click)="decide('changesrequested')">Request changes</button><button class="primary" [disabled]="!!pending()" (click)="decide('accepted')">Accept revision</button>}
+</footer>
+}
+
+
+<ng-template #revisionEvidence let-view>
+@switch(tab()){
+@case('code'){
+ <ng-container *ngTemplateOutlet="legacyRevisionFiles;context:{$implicit:view}" />
+<ng-container *ngTemplateOutlet="revisionPatch" />
+}
+@case('checks'){
+@if(!view.receipts.length){<p>No independent test receipts were recorded for this revision. Provider prose is not evidence.</p>}
+@for(receipt of view.receipts;track receipt.receiptId){<details open><summary>{{receipt.process.commandId}} · {{receipt.checksPassed?'Passed':'Not passed'}}{{receipt.stale?' · STALE':''}}</summary>
+<p class="mono">Receipt {{receipt.receiptId}} · {{receipt.evidenceType}}<br>Task revision {{receipt.taskRevision}}<br>Source before: {{receipt.before.fingerprint}}<br>Source after: {{receipt.after.fingerprint}}</p>
+<pre>{{receipt.process.executable}}
+argv: {{formatArgs(receipt.process.args)}}
+cwd: {{receipt.process.cwd}}
+Policy: {{receipt.process.policyId}} · approval r{{receipt.process.approvalRevision}}
+Started: {{receipt.process.startedAt}}
+Completed: {{receipt.process.completedAt}}
+Reason: {{receipt.process.reason}} · exit: {{receipt.process.exitCode}} · signal: {{receipt.process.signal}}
+Cleanup: {{receipt.process.cleanup}}
+stdout bytes: {{receipt.process.stdoutBytes}} · stderr bytes: {{receipt.process.stderrBytes}}</pre>
+<h3>stdout</h3><pre>{{receipt.process.stdout || '(empty)'}}</pre><h3>stderr</h3><pre>{{receipt.process.stderr || '(empty)'}}</pre>@if(receipt.process.error){<pre>{{receipt.process.error}}</pre>}</details>}
+}
+@default{
+<span class="pill">Local supporting artifacts · not in PR</span>
+@for(a of documentArtifacts();track a.id){<button class="artifact" [class.selected]="artifact()?.record?.id===a.id" (click)="readArtifact(a.id)">{{a.fileName}}<small>{{a.id}} · {{a.kind}} · {{a.bytes}} bytes</small></button>}
+@if(tab()==='all artifacts'){<details><summary>All immutable artifact IDs</summary>@for(id of view.revision.artifactIds;track id){<button class="artifact" (click)="readArtifact(id)">{{id}}</button>}</details>}
+@if(artifact();as a){<p class="mono">{{a.record.id}} · {{a.record.sha256}}</p><rift-factory-documents [content]="a.content" [kind]="a.record.kind" />}
+}
+}
+</ng-template>
+
+<ng-template #legacyRevisionFiles let-view>
+<h3>Saved changed paths</h3>
+@for(change of view.changes;track change.path){<button class="artifact" [attr.aria-label]="change.path" [class.selected]="file()?.path===change.path" (click)="selectFile(change)">{{change.path}}<small>{{change.status}} {{change.binary?'· binary content':''}} · mode {{change.beforeMode}} → {{change.afterMode}}</small></button>}
+@if(!view.changes.length){<p class="muted">This revision contains no code changes.</p>}
+</ng-template>
+
+<ng-template #revisionPatch>
+@if(file();as change){<div class="row">@if(change.beforeSourceId){<button (click)="readArtifact(change.beforeSourceId)">Before source</button>}@if(change.afterSourceId){<button (click)="readArtifact(change.afterSourceId)">After source</button>}<button (click)="readArtifact(change.patchArtifactId)">Saved patch</button></div>@if(change.binary){<p>Binary change · no text comparison. Inspect recorded paths, modes and snapshot identity.</p>}}
+@if(artifact();as a){<p class="source-label">{{a.record.id}} · {{a.record.sha256}}</p>@if(a.record.kind==='patch'){<pre class="patch" aria-label="Saved immutable patch">@for(line of patchLines();track $index){<span [class]="line.kind">{{line.text || ' '}}</span>}</pre>}@else{<rift-factory-documents [content]="a.content" [kind]="a.record.kind" />}}
+</ng-template>

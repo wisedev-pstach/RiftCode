@@ -10,6 +10,49 @@ async function service(root:string,extra:object={}){const mod=await import('../s
 async function load(api:any){const r=await api.load({requestId:'load'});assert.equal(r.ok,true,JSON.stringify(r));return r.value;}
 async function act(api:any,state:any,action:any){return api.execute({requestId:'operation',scope:state.scope,stateToken:state.stateToken,action});}
 test('checkout requires clean current state and switches existing local branch',async()=>{const root=await fixture();try{git(root,'branch','other');const api=await service(root);let s=await load(api);let r=await act(api,s,{kind:'checkout',branchId:s.branches.find((b:any)=>b.name==='other').id});assert.equal(r.ok,true,JSON.stringify(r));assert.equal(git(root,'branch','--show-current'),'other');await writeFile(join(root,'a'),'dirty');s=await load(api);r=await act(api,s,{kind:'checkout',branchId:s.branches.find((b:any)=>b.name==='main').id});assert.equal(r.code,'dirty');assert.equal(git(root,'branch','--show-current'),'other');}finally{await rm(root,{recursive:true,force:true});}});
+test('Creation switches only with fresh discard confirmation and preserves ignored files and commits',async()=>{
+ const root=await fixture();
+ try{
+  git(root,'branch','master');git(root,'switch','-c','topic');
+  await writeFile(join(root,'committed'),'topic commit');git(root,'add','committed');git(root,'commit','-m','topic');
+  const topic=git(root,'rev-parse','HEAD');
+  await writeFile(join(root,'.git/info/exclude'),'ignored.log\n');
+  await writeFile(join(root,'ignored.log'),'keep ignored');
+  await writeFile(join(root,'a'),'staged');git(root,'add','a');
+  await writeFile(join(root,'a'),'unstaged');await writeFile(join(root,'new'),'untracked');
+  let factoryBusy=true;
+  const api=await service(root,{creationBusyReason:()=>factoryBusy?'Factory is running.':null}),reviewed=await load(api);
+  const action={kind:'creation-checkout-master',discardChanges:true};
+  assert.equal((await act(api,reviewed,action)).code,'busy');
+  factoryBusy=false;
+  assert.equal((await act(api,reviewed,{...action,discardChanges:false})).code,'dirty');
+  await writeFile(join(root,'new'),'edited after the prompt');
+  assert.equal((await act(api,reviewed,action)).code,'stale');
+  assert.equal(git(root,'branch','--show-current'),'topic');
+  assert.equal(await readFile(join(root,'a'),'utf8'),'unstaged');
+  const done=await act(api,await load(api),action);
+  assert.ok(done.ok,JSON.stringify(done));
+  assert.equal(done.value.state.branch,'master');
+  assert.equal(git(root,'status','--porcelain'),'');
+  assert.equal(git(root,'rev-parse','topic'),topic);
+  assert.equal(await readFile(join(root,'ignored.log'),'utf8'),'keep ignored');
+  await assert.rejects(readFile(join(root,'new')),{code:'ENOENT'});
+ }finally{await rm(root,{recursive:true,force:true});}
+});
+test('Creation refuses a checkout that would overwrite an ignored file',async()=>{
+ const root=await fixture();
+ try{
+  git(root,'branch','master');git(root,'switch','-c','topic');git(root,'rm','a');git(root,'commit','-m','remove on topic');
+  await writeFile(join(root,'.git/info/exclude'),'a\n');
+  await writeFile(join(root,'a'),'ignored');await writeFile(join(root,'b'),'dirty');
+  const api=await service(root);
+  const refused=await act(api,await load(api),{kind:'creation-checkout-master',discardChanges:true});
+  assert.equal(refused.ok,false);assert.match(refused.message,/would be overwritten/);
+  assert.equal(git(root,'branch','--show-current'),'topic');
+  assert.equal(await readFile(join(root,'a'),'utf8'),'ignored');
+  assert.equal(await readFile(join(root,'b'),'utf8'),'dirty');
+ }finally{await rm(root,{recursive:true,force:true});}
+});
 test('linked-worktree checkout explains rejection without exposing paths or bypassing ownership',async()=>{
  const root=await fixture(),container=await mkdtemp(join(scratch,'rift-linked-')),linked=join(container,'private-linked-path');
  try{
@@ -44,3 +87,41 @@ test('successful mutation refreshes once; remote credentials never reach state',
 test('status fingerprint never follows replaced parent symlink outside root',async()=>{const root=await fixture(),outside=await mkdtemp(join(scratch,'rift-outside-'));try{const {mkdir}=await import('node:fs/promises');await mkdir(join(root,'dir'));await writeFile(join(root,'dir/a'),'tracked');git(root,'add','dir/a');git(root,'commit','-m','nested fixture');await rm(join(root,'dir'),{recursive:true});await writeFile(join(outside,'a'),Buffer.alloc(17*1024*1024));await symlink(outside,join(root,'dir'));const api=await service(root);const s=await load(api);assert.ok(s.changes.length);}finally{await rm(root,{recursive:true,force:true});await rm(outside,{recursive:true,force:true});}});
 test('submodule inventory is explicitly partial and writes are refused',async()=>{const root=await fixture();try{git(root,'update-index','--add','--cacheinfo',`160000,${git(root,'rev-parse','HEAD')},submodule`);git(root,'commit','-m','gitlink fixture');git(root,'branch','other');const api=await service(root),s=await load(api);assert.equal(s.partial,true);assert.equal((await act(api,s,{kind:'checkout',branchId:s.branches.find((b:any)=>b.name==='other').id})).code,'unsupported');}finally{await rm(root,{recursive:true,force:true});}});
 test('native filesystem errors stay inside the closed result enum',async()=>{const root=await mkdtemp(join(scratch,'rift-missing-'));await rm(root,{recursive:true});const api=await service(root);const r=await api.load({requestId:'missing'});assert.equal(r.ok,false);assert.equal((r as any).code,'failed');});
+
+test('Pull follows only the configured upstream and refuses dirty or divergent history',async()=>{
+ const root=await fixture(),remote=await mkdtemp(join(scratch,'rift upstream '));
+ try{
+  const api=await service(root);
+  const pull=async()=>act(api,await load(api),{kind:'pull'});
+  assert.equal((await pull()).code,'unsupported');
+  git(remote,'init','--bare');
+  git(root,'remote','add','origin',remote);
+  git(root,'push','-u','origin','main:trunk');
+  git(root,'config','pull.rebase','true');
+  git(root,'config','rebase.autoStash','true');
+  git(root,'config','pull.ff','false');
+  const advance=()=>{
+   const commit=git(root,'commit-tree','HEAD^{tree}','-p','origin/trunk','-m','upstream');
+   git(root,'push','origin',commit+':refs/heads/trunk');
+   return commit;
+  };
+  const expected=advance();
+  assert.match((await load(api)).pullFrom,/origin\/trunk/);
+  await writeFile(join(root,'a'),'dirty');
+  assert.equal((await pull()).code,'dirty');
+  assert.equal(await readFile(join(root,'a'),'utf8'),'dirty');
+  git(root,'restore','a');
+  const result=await pull();
+  assert.ok(result.ok,JSON.stringify(result));
+  assert.equal(result.value.oid,expected);
+  assert.match((await pull()).value.detail,/Already up to date/);
+  git(root,'commit','--allow-empty','-m','local');
+  const local=git(root,'rev-parse','HEAD');
+  const other=git(root,'commit-tree','HEAD^{tree}','-p','origin/trunk','-m','diverged');
+  git(root,'push','origin',other+':refs/heads/trunk');
+  const refused=await pull();
+  assert.equal(refused.ok,false);
+  assert.match(refused.message,/diverged/);
+  assert.equal(git(root,'rev-parse','HEAD'),local);
+ }finally{await rm(root,{recursive:true,force:true});await rm(remote,{recursive:true,force:true});}
+});

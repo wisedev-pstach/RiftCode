@@ -72,6 +72,15 @@ rift-ai-terminal .tracked-composer .primary-button { min-width:110px; height:32p
 .prompt-summary button,.prompt-history header button { flex-shrink:0; }
 .prompt-comparison { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:10px 16px; background:var(--ws-surface); border-bottom:1px solid var(--ws-line); color:var(--ws-text); font-size:12px; }
 .prompt-comparison button { flex-shrink:0; background:var(--ws-canvas); color:var(--ws-text); border:1px solid var(--ws-line); border-radius:5px; padding:7px 10px; cursor:pointer; }
+.creation-comparison { flex-wrap:wrap; flex-shrink:0; }
+.creation-comparison-title { display:flex; flex:1; min-width:140px; align-items:baseline; gap:9px; flex-wrap:wrap; overflow-wrap:anywhere; }
+.creation-comparison-title small { color:var(--ws-muted); white-space:nowrap; }
+.creation-comparison-actions { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+.creation-comparison button:disabled { opacity:.55; cursor:default; }
+.creation-comparison-error { margin:0; padding:8px 16px; }
+.creation-review-summary { flex:none; padding:6px 16px; border-bottom:1px solid var(--ws-line); color:var(--ws-muted); font-size:12px; }
+.creation-review-summary summary { width:fit-content; cursor:pointer; }
+.creation-review-summary p { margin:6px 0 2px; max-height:140px; overflow:auto; overflow-wrap:anywhere; white-space:pre-wrap; color:var(--ws-text); }
 @container(max-width:600px) { .tracked-composer small { max-width:160px; } }
 .terminal-context-strip { display:flex; flex:none; flex-wrap:wrap; align-items:center; gap:6px; padding:10px 16px; border-bottom:1px solid var(--ws-line); }
 .terminal-context-strip small { margin-left:auto; color:var(--ws-muted); font-size:11px; }
@@ -149,7 +158,7 @@ rift-ai-terminal .session-row[aria-selected="true"] { background:var(--ws-hover)
 .terminal-surface .xterm { height:100%; }
 .terminal-surface .xterm-viewport { background-color:transparent !important; }
 .terminal-surface .xterm .xterm-scrollable-element > .scrollbar > .slider { background:rgba(130,145,160,.25); }
-@container(max-width:600px) { .terminal-cwd { display:none; }.terminal-identity { flex:1; }.terminal-footer span { display:none; } }
+@container(max-width:600px) { .terminal-cwd { display:none; }.terminal-identity { flex:1; }.terminal-footer span:not([role="status"]) { display:none; } }
 .terminal-footer { display:flex; justify-content:space-between; gap:16px; padding:12px 20px; border-top:1px solid var(--ws-line); color:var(--ws-muted); font-size:11px; }
 .terminal-error { color:var(--ws-danger); margin:12px 20px; font-size:13px; line-height:1.5; }
 .terminal-error p { margin:0 0 10px; }
@@ -162,3 +171,24 @@ rift-ai-terminal .session-row[aria-selected="true"] { background:var(--ws-hover)
 :root[data-theme="light"] .terminal-pending textarea { background:#fff; }
 @media(max-width:1100px) { .terminal-toolbar { gap:12px; padding-inline:16px; } .terminal-identity > div { gap:5px; flex-direction:column; align-items:flex-start; } .terminal-cwd { max-width:170px; } .launcher-space { padding:40px 24px 24px; } }
 @media(prefers-reduced-motion:reduce) { .session-launcher *, .terminal-toolbar * { animation:none !important; transition:none !important; } }
+.oc-thinking { position:absolute; left:20px; right:32px; z-index:2; pointer-events:none; font-size:12px; color:var(--ws-muted); }
+.oc-thinking summary { width:fit-content; cursor:pointer; pointer-events:auto; user-select:none; }
+.oc-thinking summary:hover, .oc-thinking[open] summary { color:var(--ws-text); }
+.oc-thinking[open] { z-index:3; }
+.oc-thinking div { position:absolute; top:100%; overflow:auto; overscroll-behavior:contain; pointer-events:auto; box-sizing:border-box; width:min(100%,720px); padding:10px 12px; border:1px solid var(--ws-line); border-radius:5px; background:var(--ws-surface); white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.55; user-select:text; }
+.oc-thinking.oc-up div { top:auto; bottom:100%; }
+.oc-reply { position:absolute; z-index:1; left:20px; right:20px; box-sizing:border-box; overflow:auto; user-select:text; background:var(--ws-canvas); color:var(--ws-text); font-size:13px; line-height:1.55; overflow-wrap:anywhere; }
+.oc-reply :is(h1,h2,h3,h4,h5,h6) { margin:1em 0 .45em; font-weight:650; font-size:1.09em; line-height:1.35; }
+.oc-reply :is(p,ol,ul,pre,blockquote,table) { margin:0 0 .7em; }
+.oc-reply :is(ol,ul) { padding-left:1.6em; }
+.oc-reply li + li { margin-top:.3em; }
+.oc-reply li :is(ul,ol,p) { margin:.25em 0; }
+.oc-reply code { font: .94em/1.5 ui-monospace,Menlo,Consolas,monospace; color:var(--ws-text); background:var(--ws-hover); padding:1px 4px; border-radius:3px; }
+.oc-reply pre { background:var(--ws-surface); border:1px solid var(--ws-line); border-radius:5px; padding:8px 12px; overflow:auto; }
+.oc-reply pre code { background:none; padding:0; }
+.oc-reply table { border-collapse:collapse; }
+.oc-reply :is(td,th) { text-align:left; border:1px solid var(--ws-line); padding:.3em .65em; }
+.oc-reply > :first-child { margin-top:0; }
+.oc-reply > :last-child { margin-bottom:0; }
+.oc-reply .md-ref { cursor:pointer; }
+.terminal-footer .oc-view { color:inherit; font:inherit; padding:0; background:none; border:none; }

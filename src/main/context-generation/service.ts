@@ -1,3 +1,4 @@
+import {hash} from '../context/io';
 import {randomUUID} from 'node:crypto';
 import {FILE_REQUEST_SEPARATOR} from './warm-session';
 import {relatedDocs,fileKind} from './participation';
@@ -127,6 +128,36 @@ export function validateSemanticContext(raw:string,bundle:GenerationBundle,allow
  const seen=new Set<string>();for(const file of value.files){keys(file,['path','role','what','purpose','placement','watchFor','flows','risks','requirements'],'$.files[]');if(file.requirements!==undefined){if(!Array.isArray(file.requirements)||file.requirements.length>6)throw Error('Invalid generated requirements. Retry this file; last saved context is unchanged.');file.requirements.forEach((r:any,i:number)=>claim(r,`$.files[].requirements[${i}]`));}if(file.risks!==undefined){if(!Array.isArray(file.risks)||file.risks.length>6)throw Error('Invalid generated context at $.files[].risks; expected at most six risks. Retry this file; last saved context is unchanged.');file.risks.forEach((r:any,i:number)=>{if(!r||!riskSeverities.includes(r.severity))throw Error('Invalid generated risk severity. Retry this file; last saved context is unchanged.');const {severity:_s,...rest}=r;claim(rest,`$.files[].risks[${i}]`);});}if(file.flows!==undefined){if(!Array.isArray(file.flows)||file.flows.length>8)throw Error('Invalid generated context at $.files[].flows; expected an array of at most eight cited claims. Retry this file; last saved context is unchanged.');file.flows.forEach((c,i)=>claim(c,`$.files[].flows[${i}]`));}if(!bundle.files.some(f=>f.path===file.path)||seen.has(file.path)||!contextRoles.includes(file.role))throw Error('Invalid generated context at $.files[].path / role; expected a unique supplied path and a supported role. Retry this file; last saved context is unchanged.');seen.add(file.path);for(const key of ['what','purpose','placement','watchFor'])claim(file[key],`$.files[].${key}`);}
  return value as unknown as SemanticContext;
 }
+function fileInventory(bundle:GenerationBundle):GenerationInventory['files'] {
+ return bundle.files.map(({path,body,provenance})=>({
+  path,bytes:Buffer.byteLength(body),lines:body.split('\n').length,digest:hash(body),
+  ...(provenance?{provenance}:{})
+ }));
+}
+
+// A branch can retain its storage key across pulls. Only the native capture
+// knows which paths are still eligible, including size and binary exclusions.
+function reconcileFiles(saved:GeneratedContext,bundle:GenerationBundle):GeneratedContext {
+ if(!saved.coverage||!saved.markdown)return saved;
+ const files=fileInventory(bundle);
+ const previous=new Map(saved.coverage.files.map(f=>[f.path,f]));
+ const reusable=new Set<string>();
+ for(const file of files){
+  const old=previous.get(file.path);
+  if(!old||old.provenance?.side!==file.provenance?.side)continue;
+  // Older previews recorded only size and line count. Upgrade on first load.
+  if(old.digest ? old.digest===file.digest : old.bytes===file.bytes&&old.lines===file.lines)reusable.add(file.path);
+ }
+ const changed=reusable.size!==files.length||previous.size!==files.length;
+ if(!changed&&saved.coverage.files.every(f=>f.digest))return saved;
+ return {
+  ...saved,
+  coverage:{...saved.coverage,files,skippedFiles:bundle.skippedFiles??[]},
+  content:{...saved.content,files:saved.content.files.filter(f=>reusable.has(f.path))},
+  ...(changed?{briefingStale:true as const,included:false}:{})
+ };
+}
+
 export function createGenerationService(authority:GenerationAuthority):ContextGenerationApi&{dispose():void;busy():boolean} {
  const plans=new Map<string,{plan:GenerationPlan;selection:GenerationSelection}>(),previews=new Map<string,GeneratedContext>(),pending=new Map<string,AbortController>();
  const settling=new Map<string,{done:Promise<void>;resolve:()=>void}>();
@@ -164,6 +195,7 @@ export function createGenerationService(authority:GenerationAuthority):ContextGe
  const usage=new Map<string,Record<string,FileParticipation>>();
  // Files whose background explanation failed: not retried automatically (a click still explains them).
  const failed=new Map<string,Set<string>>();
+ const stopped=new Set<string>();
  const rateLimited=new Set<string>();
  const paused=(scope:ContextScope,value:GeneratedContext)=>value.provider==='codex'&&
   (value.backgroundPaused===true||rateLimited.has(scopeKey(scope)));
@@ -171,6 +203,7 @@ export function createGenerationService(authority:GenerationAuthority):ContextGe
  const backfill=(scope:ContextScope,saved:GeneratedContext)=>{
   if(!authority.backgroundFiles||background.running||closed||!saved.markdown)return;
   const key=scopeKey(scope);
+  if(stopped.has(key))return;
   const skipped=failed.get(key);
   const remaining=saved.coverage?.files.some(({path})=>!skipped?.has(path)&&!saved.content.files.some(f=>f.path===path));
   if(quick.has(key)&&(paused(scope,saved)||!remaining))return;
@@ -179,11 +212,22 @@ export function createGenerationService(authority:GenerationAuthority):ContextGe
   try{
    check(scope);
    const base:GenerationSelection={...saved.selection,purpose:'briefing'};delete base.targetFile;
-   if(!quick.has(scopeKey(scope))){const all=await authority.capture(base,signal);check(scope);if(signal.aborted)return;quick.set(scopeKey(scope),quickFacts(all.files,saved.markdown));
+   if(!quick.has(key)){
+    const all=await authority.capture(base,signal);check(scope);if(signal.aborted)return;
+    const updated=await serial(async()=>{
+     const current=await accepted(scope);
+     if(signal.aborted||current?.id!==saved.id)return;
+     const next=reconcileFiles(current,all);
+     if(next!==current)await authority.persist(next,()=>check(scope));
+     return next;
+    });
+    if(!updated?.markdown||signal.aborted)return;
+    saved=updated;
+    quick.set(key,quickFacts(all.files,updated.briefingStale?'':updated.markdown));
     // Local "used by / uses" for every file (git grep, no model): best effort, never blocks the explanations.
     const docs=relatedDocs(all.files,all.sources.map(s=>({id:s.id,label:s.label,body:s.body})));
     if(authority.participation)void authority.participation(all.files,signal).then(value=>{for(const [path,list] of Object.entries(docs))(value[path]??={usedBy:[],uses:[]}).docs=list;if(!closed&&!signal.aborted)usage.set(scopeKey(scope),value);}).catch(error=>{if(closed||signal.aborted)return;console.warn('Rift context: reference lookup failed',error instanceof Error?error.message:error);if(!closed)usage.set(scopeKey(scope),Object.fromEntries(Object.entries(docs).map(([path,list])=>[path,{usedBy:[],uses:[],docs:list}])));});}
-   if(paused(scope,saved)||!remaining)return;
+   if(paused(scope,saved))return;
    const skip=failed.get(key)??new Set<string>();failed.set(key,skip);
    const claimed=new Set<string>(skip);
    const worker=async()=>{for(let round=0;round<1024&&!closed&&!signal.aborted;round++){
@@ -214,7 +258,13 @@ export function createGenerationService(authority:GenerationAuthority):ContextGe
     }
    }};
    await Promise.all(Array.from({length:saved.provider==='codex'?1:6},worker));
-  }catch(error){/* Best effort: a clicked file still explains on demand. */if(!closed&&!signal.aborted)console.warn('Rift context: background queue stopped',error instanceof Error?error.message:error);}
+  }catch(error){
+   if(!closed&&!signal.aborted){
+    // Polling the UI must not restart a failed checkout scan every second.
+    stopped.add(key);
+    console.warn('Rift context: background queue stopped',error instanceof Error?error.message:error);
+   }
+  }
   finally{
    background.running=false;
    const next=background.restart;
@@ -242,13 +292,20 @@ export function createGenerationService(authority:GenerationAuthority):ContextGe
   if(consent!==true)throw Error('Explicit generation consent required');
   await serial(async()=>{
    const value=await accepted(scope);
-   if(!value?.markdown||!authority.backgroundFiles||background.running||!paused(scope,value))return;
+   if(!value?.markdown||!authority.backgroundFiles||background.running)return;
+   if(!paused(scope,value)){
+    // Retry only outstanding files. Completed explanations stay in the store.
+    if(!value.coverage?.files.some(f=>!value.content.files.some(done=>done.path===f.path)))return;
+    failed.delete(scopeKey(scope));stopped.delete(scopeKey(scope));
+    backfill(scope,value);
+    return;
+   }
    const {backgroundPaused:_paused,...resumed}=value;
    await authority.persist(resumed,()=>check(scope));
    check(scope);
    const key=scopeKey(scope);
    rateLimited.delete(key);
-   failed.delete(key);
+   failed.delete(key);stopped.delete(key);
    backfill(scope,resumed);
   });
  },
@@ -316,7 +373,7 @@ export function createGenerationService(authority:GenerationAuthority):ContextGe
    const {refresh:_refresh,...requested}=entry.selection;
    // A focused result keeps the branch briefing's coverage and selection so the background queue still knows every file.
    const branch=focused&&keep&&previous!.markdown&&previous!.coverage?previous!:null;
-   const preview:GeneratedContext={coverage:branch?structuredClone(branch.coverage!):{files:structuredClone(entry.plan.files),sources:structuredClone(entry.plan.sources),backgroundBytes:entry.plan.backgroundBytes,skippedFiles:structuredClone(entry.plan.skippedFiles??[])},selection:structuredClone(branch?branch.selection:requested),id:randomUUID(),scope:structuredClone(input.scope),fingerprint:bundle.fingerprint,label:entry.plan.label,provider:entry.plan.provider,createdAt:Date.now(),content,...(markdown?{markdown,...(briefingStale?{briefingStale:true as const}:{}),...(authority.markdownLocation?{markdownLocation:authority.markdownLocation(markdown)}:{})}:{}),included:cached&&!briefingStale?previous!.included:false};
+   const preview:GeneratedContext={coverage:branch?structuredClone(branch.coverage!):{files:fileInventory(bundle),sources:structuredClone(entry.plan.sources),backgroundBytes:entry.plan.backgroundBytes,skippedFiles:structuredClone(entry.plan.skippedFiles??[])},selection:structuredClone(branch?branch.selection:requested),id:randomUUID(),scope:structuredClone(input.scope),fingerprint:bundle.fingerprint,label:entry.plan.label,provider:entry.plan.provider,createdAt:Date.now(),content,...(markdown?{markdown,...(briefingStale?{briefingStale:true as const}:{}),...(authority.markdownLocation?{markdownLocation:authority.markdownLocation(markdown)}:{})}:{}),included:cached&&!briefingStale?previous!.included:false};
    if(previews.size>=8)previews.delete(previews.keys().next().value!);previews.set(preview.id,preview);job.previewId=preview.id;return structuredClone(preview);
   }catch(error){jobs.delete(input.requestId);throw error;}finally{pending.delete(input.requestId);settling.get(input.requestId)?.resolve();settling.delete(input.requestId);}},
  async accept({scope,previewId}){check(scope);const value=previews.get(previewId);if(!value||!same(value.scope,scope))throw Error('Preview unavailable');const job=[...jobs.values()].find(j=>j.previewId===previewId);if(!job)throw Error('Preview unavailable');job.value.phase='saving';job.value.status='Checking and saving locally';job.value.activity?.push({elapsedMs:Date.now()-job.started,message:'Checking and saving locally'});if((job.value.activity?.length??0)>24)job.value.activity?.shift();const valid=()=>{check(scope);if(![...jobs.values()].includes(job))throw Error('Generation cancelled');};await authority.describe(value.selection).catch(()=>null);valid();const saved=await serial(async()=>{const latest=await authority.load(scope);valid();
@@ -327,7 +384,7 @@ export function createGenerationService(authority:GenerationAuthority):ContextGe
    await authority.persist(structuredClone(merged),valid);
    if(!job.focused){
     const key=scopeKey(scope);
-    failed.delete(key);quick.delete(key);usage.delete(key);priority.length=0;
+    failed.delete(key);stopped.delete(key);quick.delete(key);usage.delete(key);priority.length=0;
     background.controller.abort();
     if(background.running)background.restart=merged;
     else background.controller=new AbortController();

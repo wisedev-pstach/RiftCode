@@ -3,9 +3,12 @@ export type TerminalMode = 'review' | 'edit';
 export interface TerminalActivitySnapshot {
   revision:number; runId:string;
   status:'unknown'|'working'|'waiting'|'response-observed'|'cancelled'|'error';
-  reason:'observer-unavailable'|'no-observer-runtime'|'settings-unsupported'|'waiting-hook'|'callback-received'|'correlation-lost'|'observer-setup-failed'|'request-submitted'|'approval-request-observed'|'provider-idle-observed'|'response-stream-observed'|'response-stop-observed'|'response-failure-observed'|'interrupted';
+  reason:'execution-started'|'provider-idle'|'observer-unavailable'|'no-observer-runtime'|'settings-unsupported'|'waiting-hook'|'callback-received'|'correlation-lost'|'observer-setup-failed'|'request-submitted'|'approval-request-observed'|'provider-idle-observed'|'response-stream-observed'|'response-stop-observed'|'response-failure-observed'|'interrupted';
 }
 export interface TerminalState {
+  openCodeNotice?:string;
+  openCodeReply?:{turn:number;text:string};
+  openCodeThinking?:{turn:number;text:string;streaming:boolean};
   /** Informational native observations only; never permission or job-verification authority. */
   activity?:TerminalActivitySnapshot;
   id: string; provider: TerminalProvider; mode: TerminalMode; cwd: string;
@@ -39,7 +42,7 @@ export function providerArgs(provider: TerminalProvider, mode: TerminalMode, res
 export function openCodeInteractiveArgs(mode:TerminalMode,resumeSessionId:string|undefined,help:string):string[] {
   const args=providerArgs('opencode',mode,resumeSessionId);
   if(/--agent\b/.test(help))return args;
-  if(/\bmini\b/.test(help))return ['mini',...args];
+  if(/\bmini\b/.test(help))return ['mini',...(/--standalone\b/.test(help)?['--standalone']:[]),...args];
   throw new Error('Unsupported OpenCode interactive CLI: no agent/mini capability advertised by --help.');
 }
 

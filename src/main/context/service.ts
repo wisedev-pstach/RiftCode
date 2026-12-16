@@ -22,6 +22,7 @@ export interface ContextServiceOptions {
     chooseReference: (kind: 'file' | 'directory') => Promise<string | null>;
     isCurrent?: () => boolean;
 }
+const attachmentBlockers = new Set(['limit', 'unsafe-source', 'document-read', 'reference-unavailable']);
 const id = () => randomUUID();
 function object(value: unknown, keys: string[]) {
     if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(k => !keys.includes(k)) || keys.some(k => !Object.hasOwn(value, k)))
@@ -191,7 +192,7 @@ export async function createContextService(options: ContextServiceOptions): Prom
             throw new ContextFault('stale', 'Native reference changed during discovery.');
         for (const grant of store.list())
             if (!currentRoots.some(r => r.id === grant.id)) {
-                issues.push({ code: 'reference-unavailable', message: 'A native-selected reference is missing or changed.', sourceId: grant.id });
+                issues.push({ code: 'reference-unavailable', message: 'Rift could not verify the saved file or folder. Select it again in Sources.', sourceId: grant.id });
                 value.catalog.sources.push({ id: grant.id, label: grant.label, kind: grant.kind, origin: 'picked-reference', state: 'unavailable', detail: 'Reference is missing, unsafe or replaced. Pick it again to authorize the current object.', resource: { path: grant.path, kind: grant.kind, label: grant.label } });
             }
         for (const d of value.docs)
@@ -203,16 +204,29 @@ export async function createContextService(options: ContextServiceOptions): Prom
         return value;
     }
     const service: ContextService = {
-        generationEvidence(input) { return run(input,['scope','requestId'],async({snapshot,scope,check,issues})=>{
-            const loaded=await data(snapshot,scope,check,issues);
-            const attached=loaded.catalog.sources.filter(s=>s.origin==='picked-reference'&&s.resource);
-            const ids=new Set(attached.map(s=>s.id));
-            if(attached.some(s=>s.state!=='readable')||attached.length>0&&issues.some(i=>['limit','unsafe-source','document-read','reference-unavailable'].includes(i.code)&&(!i.sourceId||ids.has(i.sourceId))))throw new ContextFault('unavailable','Attached local evidence is unavailable, unsupported or partial. Refresh, re-pick or remove it in Sources before analysis.');
-            const docs=loaded.docs.filter(d=>ids.has(d.sourceId));
-            if(docs.some(d=>/(^|[/.])(?:secrets?|credentials?|tokens?|private[-_]?keys?|id_rsa|id_ed25519)([/.]|$)/i.test(d.rel)))throw new ContextFault('unavailable','Sensitive/credential-named local evidence cannot be sent to analysis. Remove it from Sources.');
-            if(attached.some(s=>!docs.some(d=>d.sourceId===s.id)))throw new ContextFault('unavailable','An attached resource has no readable documents. Pick supported text files or remove it before analysis.');
-            return {sources:docs.map(d=>({id:d.id,label:'Local attached content · '+d.label,body:d.text})),resources:attached.flatMap(s=>s.resource?[s.resource]:[])};
-        }); },
+        generationEvidence(input) {
+            return run(input, ['scope', 'requestId'], async ({ snapshot, scope, check, issues }) => {
+                const loaded = await data(snapshot, scope, check, issues);
+                const attached = loaded.catalog.sources.filter(source => source.origin === 'picked-reference' && source.resource);
+                const ids = new Set(attached.map(source => source.id));
+                const docs = loaded.docs.filter(doc => ids.has(doc.sourceId));
+                for (const source of attached) {
+                    const issue = issues.find(issue => issue.sourceId === source.id && attachmentBlockers.has(issue.code));
+                    if (issue?.code === 'reference-unavailable')
+                        throw new ContextFault('unavailable', `Rift could not verify “${source.label}”. Select it again in Sources or remove it before analysis.`);
+                    if (source.state !== 'readable' || issue)
+                        throw new ContextFault('unavailable', `Attached local evidence is unavailable, unsupported or partial. ${source.label}: ${issue?.message ?? source.detail} Refresh, re-pick or remove it in Sources before analysis.`);
+                    if (!docs.some(doc => doc.sourceId === source.id))
+                        throw new ContextFault('unavailable', `The attachment "${source.label}" has no readable documents. Pick supported text files or remove it before analysis.`);
+                }
+                if (docs.some(doc => /(^|[/.])(?:secrets?|credentials?|tokens?|private[-_]?keys?|id_rsa|id_ed25519)([/.]|$)/i.test(doc.rel)))
+                    throw new ContextFault('unavailable', 'Sensitive/credential-named local evidence cannot be sent to analysis. Remove it from Sources.');
+                return {
+                    sources: docs.map(doc => ({ id: doc.id, label: 'Local attached content · ' + doc.label, body: doc.text })),
+                    resources: attached.flatMap(source => source.resource ? [source.resource] : [])
+                };
+            });
+        },
         discover(input) { return run(input, ['requestId'], async ({ snapshot, scope, check, issues }) => (await data(snapshot, scope, check, issues)).catalog, true); },
         refresh(input) { return run(input, ['scope', 'requestId'], async ({ snapshot, scope, check, issues }) => (await data(snapshot, scope, check, issues, true)).catalog); },
         briefing(input) {
@@ -257,41 +271,38 @@ export async function createContextService(options: ContextServiceOptions): Prom
                 return { id: d.id, label: d.label, content: current.text, format: /\.md$/i.test(d.rel) ? 'markdown' as const : 'text' as const, truncated: false, focusLine: null };
             });
         },
-        chooseReference(input) {
-            return run(input, ['scope', 'requestId', 'kind'], async ({ check, onFailure }) => {
+        async chooseReference(input) {
+            let ownsPicker = false;
+            const result = await run(input, ['scope', 'requestId', 'kind'], async ({ check, onFailure }) => {
                 if (!['file', 'directory'].includes(input.kind))
                     throw new ContextFault('invalid', 'Invalid reference kind.');
                 if (pickerActive)
                     throw new ContextFault('unavailable', 'A native Context picker is already active.');
-                pickerActive = true;
-                let selected: string | null;
-                try {
-                    selected = await options.chooseReference(input.kind);
-                }
-                finally {
-                    pickerActive = false;
-                }
+                pickerActive = ownsPicker = true;
+                const selected = await options.chooseReference(input.kind);
                 check();
                 await checkRoot();
                 check();
                 if (selected === null)
                     return null;
-                const grant = await store.add(selected, input.kind, check);
-                onFailure(async () => {
-                    if (store.list().some(reference => reference.id === grant.id))
-                        await store.remove(grant.id, () => {});
+                const grant = await store.add(selected, input.kind, check, added => {
+                    onFailure(async () => {
+                        if (store.list().some(reference => reference.id === added.id))
+                            await store.remove(added.id, () => {});
+                    });
                 });
                 check();
-                if (!(await store.roots(check)).some(reference => reference.id === grant.id)) {
-                    await store.remove(grant.id, check);
+                if (!(await store.roots(check, new Set([grant.id]))).some(reference => reference.id === grant.id))
                     throw new ContextFault('stale', 'Native selection changed before publication; select it again.');
-                }
                 check();
                 for (const [requestId, pending] of requests)
                     if (requestId !== input.requestId)
                         pending.cancelled = true;
                 return { referenceId: grant.id, label: grant.label, resource: { path: grant.path, kind: grant.kind, label: grant.label } };
             });
+            if (ownsPicker)
+                pickerActive = false;
+            return result;
         },
         forgetReference(input) {
             return run(input, ['scope', 'requestId', 'referenceId'], async ({ check }) => {

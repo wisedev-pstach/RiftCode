@@ -1,7 +1,7 @@
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { ContextFault, hash, inside, LIMITS, noLinks, readText } from './io';
+import { ContextFault, withFileLockRetry, hash, inside, LIMITS, noLinks, readText } from './io';
 import type { AuthorizedRoot } from './sources';
 export interface Grant {
     id: string;
@@ -10,6 +10,10 @@ export interface Grant {
     dev: number;
     ino: number;
     label: string;
+}
+
+function sameGrant(a: Grant, b: Pick<Grant, 'path' | 'kind' | 'dev' | 'ino'>): boolean {
+    return a.path === b.path && a.kind === b.kind && a.dev === b.dev && a.ino === b.ino;
 }
 
 const DEVOPS_CACHE_FILE = /^pull-request-\d+-[a-f0-9]{16}\.md$/;
@@ -92,7 +96,8 @@ export class GrantStore {
             for (const row of data) {
                 if (!row || typeof row !== 'object' || Object.keys(row).sort().join(',') !== 'dev,id,ino,kind,label,path' || typeof row.id !== 'string' || !/^[\w-]{1,128}$/.test(row.id) || typeof row.path !== 'string' || !path.isAbsolute(row.path) || row.path.length > 4096 || /[\x00-\x1f]/.test(row.path) || !['file', 'directory'].includes(row.kind) || !Number.isInteger(row.dev) || !Number.isInteger(row.ino) || typeof row.label !== 'string' || row.label !== path.basename(row.path))
                     throw new Error('shape');
-                store.grants.push(row as Grant);
+                if (!store.grants.some(grant => sameGrant(grant, row)))
+                    store.grants.push(row as Grant);
             }
         }
         catch (error) {
@@ -101,13 +106,30 @@ export class GrantStore {
         }
         check();
         const uid = process.getuid?.();
+        let repaired = store.grants;
         if (uid !== undefined) {
             const cacheDirectory = path.join(target, 'devops-context');
-            const repaired = await Promise.all(store.grants.map(grant => repairDevOpsGrant(grant, cacheDirectory, stat.dev, uid)));
+            repaired = await Promise.all(store.grants.map(grant => repairDevOpsGrant(grant, cacheDirectory, stat.dev, uid)));
             check();
-            if (repaired.some((grant, index) => grant !== store.grants[index]))
-                await store.write(repaired, check);
         }
+        // Older versions appended a new authorization when an existing path was
+        // picked again. Only retire duplicates if one saved identity still matches.
+        const duplicates = repaired.filter((grant, i) => repaired.some((other, j) =>
+            i !== j && grant.path === other.path && grant.kind === other.kind));
+        for (const grant of duplicates) {
+            if (!repaired.includes(grant)) continue;
+            try {
+                const stat = await fs.lstat(await noLinks(grant.path));
+                if (stat.dev !== grant.dev || stat.ino !== grant.ino ||
+                    (grant.kind === 'file' ? !stat.isFile() : !stat.isDirectory())) continue;
+                repaired = repaired.filter(other => other === grant || other.path !== grant.path || other.kind !== grant.kind);
+            } catch {
+                // Missing or unsafe paths still require an explicit picker selection.
+            }
+            check();
+        }
+        if (repaired.length !== store.grants.length || repaired.some((grant, index) => grant !== store.grants[index]))
+            await store.write(repaired, check);
         return store;
     }
     async assert(check: () => void) {
@@ -118,9 +140,11 @@ export class GrantStore {
         if (stat.dev !== this.identity?.dev || stat.ino !== this.identity.ino)
             throw new ContextFault('stale', 'Context storage changed.');
     }
-    async roots(check: () => void) {
+    async roots(check: () => void, selectedIds?: ReadonlySet<string>) {
         const roots: AuthorizedRoot[] = [];
         for (const g of this.grants) {
+            if (selectedIds && !selectedIds.has(g.id))
+                continue;
             check();
             try {
                 const target = await noLinks(g.path);
@@ -152,18 +176,20 @@ export class GrantStore {
             await handle.sync();
             await handle.close();
             handle = undefined;
-            await this.assert(check);
-            try {
-                const named = await fs.lstat(path.join(this.directory, this.file));
-                if (named.isSymbolicLink() || !named.isFile() || named.nlink !== 1)
-                    throw new ContextFault('unavailable', 'Context grant store is unsafe.');
-            }
-            catch (error) {
-                if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
-                    throw error;
-            }
-            check();
-            await fs.rename(location, path.join(this.directory, this.file));
+            await withFileLockRetry(async () => {
+                await this.assert(check);
+                try {
+                    const named = await fs.lstat(path.join(this.directory, this.file));
+                    if (named.isSymbolicLink() || !named.isFile() || named.nlink !== 1)
+                        throw new ContextFault('unavailable', 'Context grant store is unsafe.');
+                }
+                catch (error) {
+                    if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
+                        throw error;
+                }
+                check();
+                await fs.rename(location, path.join(this.directory, this.file));
+            }, check);
             published = true;
             this.grants = next;
             check();
@@ -184,7 +210,7 @@ export class GrantStore {
         this.serial = operation.then(() => { }, () => { });
         return operation;
     }
-    add(selected: string, kind: 'file' | 'directory', check: () => void) {
+    add(selected: string, kind: 'file' | 'directory', check: () => void, onAdded?: (grant: Grant) => void) {
         return this.queue(async () => {
             check();
             if (!path.isAbsolute(selected) || selected.length > 4096 || /[\x00-\x1f]/.test(selected))
@@ -196,16 +222,21 @@ export class GrantStore {
             check();
             if (kind === 'file' ? !stat.isFile() : !stat.isDirectory())
                 throw new ContextFault('invalid', 'Native selection kind changed.');
-            if (this.grants.length >= LIMITS.grants)
-                throw new ContextFault('unavailable', 'Local reference limit reached.');
             const grant: Grant = { id: randomUUID(), path: canonical, kind, dev: stat.dev, ino: stat.ino, label: path.basename(canonical) };
             await this.assert(check);
+            const existing = this.grants.find(reference => sameGrant(reference, grant));
+            if (existing)
+                return existing;
+            const retained = this.grants.filter(reference => reference.path !== canonical || reference.kind !== kind);
+            if (retained.length >= LIMITS.grants)
+                throw new ContextFault('unavailable', 'Local reference limit reached.');
             await noLinks(canonical);
             const final = await fs.lstat(canonical);
             check();
             if (final.dev !== stat.dev || final.ino !== stat.ino)
                 throw new ContextFault('stale', 'Native selection changed.');
-            await this.write([...this.grants, grant], check);
+            await this.write([...retained, grant], check);
+            onAdded?.(grant);
             return grant;
         });
     }

@@ -21,6 +21,12 @@ export interface ReviewChatState {
 }
 
 export interface ReviewChatSend {provider:TerminalProvider;text:string;title?:string;resume?:string}
+export interface ReviewChatApi {
+ send(input:ReviewChatSend):Promise<void>;
+ read(revision:number):Promise<ReviewChatState|null>;
+ stop():Promise<void>;
+ reset():Promise<void>;
+}
 
 /** Git commands a reviewer may run without asking: read-only inspection only. */
 export const REVIEW_GIT_TOOLS=['git diff','git log','git show','git status','git blame','git merge-base','git rev-parse','git ls-files','git cat-file'];

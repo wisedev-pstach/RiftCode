@@ -14,8 +14,8 @@ export class WarmClaudeSession {
  constructor(readonly key:string,executable:string,args:string[],options:{cwd:string;env:NodeJS.ProcessEnv}){
   this.owned=spawnOwned(executable,args,{cwd:options.cwd,env:options.env,stdio:['pipe','pipe','pipe']});
   const child=this.owned.child;
-  child.stdout!.on('data',(data:Buffer)=>{this.buffer+=data.toString('utf8');if(this.buffer.length>400000){this.fail(Error('Generation output exceeds limit'));return;}let index;while((index=this.buffer.indexOf('\n'))>=0){const line=this.buffer.slice(0,index).trim();this.buffer=this.buffer.slice(index+1);if(line)this.event(line);}});
-  child.stderr!.on('data',(data:Buffer)=>{if(this.diagnostic.length<32000)this.diagnostic+=data.toString('utf8');});
+  child.stdout!.setEncoding('utf8').on('data',(data:string)=>{this.buffer+=data;if(this.buffer.length>400000){this.fail(Error('Generation output exceeds limit'));return;}let index;while((index=this.buffer.indexOf('\n'))>=0){const line=this.buffer.slice(0,index).trim();this.buffer=this.buffer.slice(index+1);if(line)this.event(line);}});
+  child.stderr!.setEncoding('utf8').on('data',(data:string)=>{if(this.diagnostic.length<32000)this.diagnostic+=data;});
   child.stdin!.on('error',()=>{});
   child.once('error',()=>this.fail(Error('Could not start context generator; check the native CLI executable')));
   child.once('exit',()=>this.fail(Error(/not logged in|authentication|login required|please log in|invalid api key|unauthorized/i.test(this.diagnostic)?'CLI sign-in is required. Open this provider in a terminal, sign in, then retry. Rift does not read your credentials.':'Context generator session ended unexpectedly; retry this file.')));

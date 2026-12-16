@@ -12,7 +12,7 @@ test('closed main channels validate before acquisition and fence actual pending 
  assert.equal(handlers.size,3);const load=handlers.get('git-workspace:load')!;
  for(const [sender,args]of [['foreign',[{requestId:'x'}]],['trusted',[{requestId:'x',root:'/tmp'}]],['trusted',[{requestId:'x'},'extra']]]as const)await assert.rejects(()=>load(sender,...args));
  const execute=handlers.get('git-workspace:execute')!;
- for(const action of [{kind:'push',force:true},{kind:'commit',paths:['../a'],message:'x'},{kind:'reset'},{kind:'fetch',remoteId:'x',url:'https://example.invalid'}])await assert.rejects(()=>execute('trusted',{requestId:'x',scope:{repositoryToken:'x',comparisonToken:'x'},stateToken:'x',action}));
+ for(const action of [{kind:'pull',remoteId:'other'},{kind:'push',force:true},{kind:'commit',paths:['../a'],message:'x'},{kind:'reset'},{kind:'fetch',remoteId:'x',url:'https://example.invalid'}])await assert.rejects(()=>execute('trusted',{requestId:'x',scope:{repositoryToken:'x',comparisonToken:'x'},stateToken:'x',action}));
  assert.equal(acquired,0);const promise=load('trusted',{requestId:'pending'});await start;epoch++;release({ok:true,value:{}});await assert.rejects(promise,/may have completed|stale/);
 });
 test('unchanged preload exposes exactly three Git channels with unchanged inputs',async()=>{
@@ -29,7 +29,8 @@ test('actual main registration uses native binding, busy PTYs and trusted sender
  const declarations=names.map(name=>tree.statements.find(n=>ts.isFunctionDeclaration(n)&&n.name?.text===name));
  assert.ok(declarations.every(Boolean),'Missing actual main Git registration functions');
  const handlers=new Map<string,Function>();const window={isDestroyed:()=>false,webContents:{isDestroyed:()=>false,mainFrame:{}}};
- let b:any={key:'native',epoch:'context',snapshot:{root:'/owned'}};const state:any={logInfo:()=>{},createDevOpsService:()=>({}),join:(...parts:string[])=>parts.join('/'),app:{getPath:()=>'/fixture-data'},runGit:async()=>'',mainWindow:window,activeAgentProcess:null,gitTerminalStarts:0,gitAgentStarts:0,gitWorkspaceService:null,repositoryGeneration:1,contextComparisonGeneration:1,contextRendererGeneration:1,contextFrameGeneration:1,contextQuitting:false,currentRepositoryPath:'/owned',activeComparisonId:'working',activeTargetBranch:'main',contextBinding:()=>b,
+ let creationBusy=false;
+ const state:any={logInfo:()=>{},createDevOpsService:()=>({}),join:(...parts:string[])=>parts.join('/'),app:{getPath:()=>'/fixture-data'},runGit:async()=>'',mainWindow:window,activeAgentProcess:null,gitTerminalStarts:0,gitAgentStarts:0,gitWorkspaceService:null,repositoryGeneration:1,contextComparisonGeneration:1,contextRendererGeneration:1,contextFrameGeneration:1,contextQuitting:false,currentRepositoryPath:'/owned',contextRootPending:null,snapshot:{root:'/owned'},factoryManager:{isBusy:()=>creationBusy},contextBinding:()=>null,
  contextEpoch:()=>{return 'context';},
  terminals:{terminal:{read:()=>({state:null})},review:{read:()=>({state:null})}},
  assertTrustedSender:(event:any)=>{if(event.sender!==window.webContents||event.senderFrame!==window.webContents.mainFrame)throw Error('Unauthorized');},
@@ -40,5 +41,6 @@ test('actual main registration uses native binding, busy PTYs and trusted sender
  assert.equal((await handlers.get('git-workspace:load')!(event,{requestId:'x'})).ok,true);
  await assert.rejects(()=>handlers.get('git-workspace:load')!({sender:{},senderFrame:{}},{requestId:'x'}));
  const original=state.gitWorkspaceBinding();state.repositoryGeneration++;assert.notEqual(state.gitWorkspaceBinding().epoch,original.epoch);
+ creationBusy=true;assert.match(state.gitWorkspaceBusyReason(),/Creation is working/);creationBusy=false;
  state.terminals.review.read=()=>({state:{status:'running'}});state.terminals.terminal.read=()=>({state:{status:'running'}});state.activeAgentProcess={};assert.equal(state.gitWorkspaceBusyReason(),null);state.gitTerminalStarts=1;assert.match(state.gitWorkspaceBusyReason(),/starting/);assert.doesNotMatch(state.gitWorkspaceBusyReason(),/stop/i);state.gitTerminalStarts=0;state.gitAgentStarts=1;assert.match(state.gitWorkspaceBusyReason(),/starting/);state.gitWorkspaceService={isMutating:()=>true};assert.throws(()=>state.assertGitWorkspaceIdle(),/Git operation/);
 });

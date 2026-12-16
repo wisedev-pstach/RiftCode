@@ -1,11 +1,12 @@
 import {createHash,randomUUID} from 'node:crypto';
-import {lstat,open,realpath} from 'node:fs/promises';
+import {lstat,open,readlink,realpath,unlink} from 'node:fs/promises';
 import {constants,lstatSync,realpathSync} from 'node:fs';
 import {join,resolve} from 'node:path';
 import type {GitWorkspaceApi,GitWorkspaceState,GitWorkspaceResult} from '../../shared/git-workspace';
 import {runGit,GitFailure} from './process';
+import {literalGitPath} from './ipc';
 export interface GitBinding {key:string;epoch:string;root:string}
-export interface GitOptions {getBinding():GitBinding|null;busyReason():string|null;onChanged(binding:GitBinding):Promise<void>}
+export interface GitOptions {getBinding():GitBinding|null;busyReason():string|null;creationBusyReason?():string|null;onChanged(binding:GitBinding):Promise<void>}
 const hash=(value:string|Buffer)=>createHash('sha256').update(value).digest('hex');
 async function boundedFile(path:string,limit=16*1024*1024):Promise<Buffer>{
  const file=await open(path,constants.O_RDONLY|(constants.O_NOFOLLOW||0));
@@ -14,33 +15,56 @@ async function boundedFile(path:string,limit=16*1024*1024):Promise<Buffer>{
 export function displayDestination(value:string):string {
  try {if(/[\r\n]/.test(value))return 'Multiple destinations (unsupported)';const u=new URL(value);u.username='';u.password='';u.search='';u.hash='';return u.toString();}catch{if(value.includes('://'))return 'Unsupported configured destination';return value.replace(/^[^/@\s]+@/,'').split(/[?#]/)[0].slice(0,512);}
 }
-export function createGitWorkspaceService(options:GitOptions):GitWorkspaceApi & {isMutating():boolean} {
+async function pathFingerprint(root:string,path:string,charge:(size:number)=>void=()=>{}):Promise<string>{
+ let cursor=root;
+ try{
+  for(const part of path.split('/')){
+   cursor=join(cursor,part);const info=await lstat(cursor);
+   if(info.isSymbolicLink())return cursor===join(root,path)?'link:'+hash(await readlink(cursor)):'linked-parent';
+   if(!info.isDirectory()){
+    if(cursor!==join(root,path)||!info.isFile())return 'nonregular';
+    charge(info.size);
+    return 'file:'+hash(await boundedFile(cursor));
+   }
+  }
+ }catch(e){if(!['ENOENT','ENOTDIR'].includes((e as NodeJS.ErrnoException).code??''))throw e;return 'deleted';}
+ return 'nonregular';
+}
+export function createGitWorkspaceService(options:GitOptions):GitWorkspaceApi & {isMutating():boolean;isSwitchingForCreation():boolean} {
  const salt=randomUUID();let running=false,mutating=false;
+ let switchingForCreation=false;
  const operations=new Map<string,AbortController>();
  const id=(value:string)=>hash(salt+value);
  const binding=()=>{const b=options.getBinding();if(!b)throw Error('Repository unavailable.');return b;};
  const guard=(b:GitBinding)=>{const now=binding();if(now.key!==b.key||now.epoch!==b.epoch||now.root!==b.root)throw Object.assign(Error('Repository scope changed. Refresh; a dispatched Git operation may have completed.'),{code:'stale'});};
  const resultError=(error:unknown):GitWorkspaceResult<never>=>{const code=(error as any)?.code;const known=['invalid','stale','busy','dirty','unsupported','conflict','cancelled','timeout','failed'].includes(code);return {ok:false,code:known?code:'failed',message:known&&error instanceof Error?error.message:'Native Git action or inspection failed. A dispatched operation may have completed. Refresh and inspect the repository in CLI; no rollback or automatic retry was attempted.'};};
  async function inspect(b:GitBinding,signal?:AbortSignal){
-  guard(b);const root=await realpath(b.root),rs=await lstat(root);if(root!==resolve(b.root)||!rs.isDirectory())throw Error('Repository root identity changed.');
+  guard(b);const root=await realpath(b.root),rs=await lstat(root);
+  if(!rs.isDirectory())throw new GitFailure('failed','Repository folder is unavailable. Reopen the repository.');
   const git=(...args:string[])=>runGit(root,args,signal);
   // Git prints forward slashes on Windows while realpath returns native separators; resolve() is a no-op for POSIX absolute paths.
-  if(resolve((await git('rev-parse','--show-toplevel')).trim())!==root)throw Error('Repository root mismatch.');
+  const top=resolve((await git('rev-parse','--show-toplevel')).trimEnd());
+  const requested=resolve(b.root);
+  const sameRoot=process.platform==='win32'?root.toLowerCase()===requested.toLowerCase():root===requested;
+  if(!sameRoot||(top!==root&&await realpath(top)!==root))
+   throw new GitFailure('failed','Repository root mismatch. Reopen the repository from its actual location.');
   const gd=(await git('rev-parse','--absolute-git-dir')).trim(),gs=await lstat(gd);
   const head=(await git('rev-parse','--verify','HEAD').catch(()=>'' )).trim()||null;
   const branchRef=(await git('symbolic-ref','--quiet','HEAD').catch(()=>'' )).trim()||null;
   const branch=branchRef?.startsWith('refs/heads/')?branchRef.slice('refs/heads/'.length):null;
   const refs=await git('for-each-ref','--format=%(refname)%00%(objectname)%00%(upstream)%00%(upstream:remotename)%00%(upstream:remoteref)','refs/heads/');
-  const rows=refs.trimEnd().split('\n').filter(Boolean).map(line=>line.split('\0'));
+  const rows=refs.trimEnd().split(/\r?\n/).filter(Boolean).map(line=>line.split('\0'));
   const branches=rows.map(row=>({id:id('branch:'+row[0]),name:row[0].slice('refs/heads/'.length),current:row[0]===branchRef}));
   const current=rows.find(row=>row[0]===branchRef);
   if(rows.length>200)throw new GitFailure('unsupported','Too many local branches.');
   const operationFiles=['MERGE_HEAD','CHERRY_PICK_HEAD','REVERT_HEAD','rebase-merge','rebase-apply','sequencer'];
   const unfinished:string[]=[];for(const name of operationFiles){try{await lstat(join(gd,name));unfinished.push(name);}catch(e){if((e as any).code!=='ENOENT')throw e;}}
-  const remoteNames=(await git('remote')).trim().split('\n').filter(Boolean);
+  const remoteNames=(await git('remote')).trim().split(/\r?\n/).filter(Boolean);
   if(remoteNames.length>20)throw new GitFailure('unsupported','Too many configured remotes.');
   const remotes=[];const destinations=new Map<string,string>();
-  for(const name of remoteNames){const url=(await git('remote','get-url','--push','--all',name)).trim();destinations.set(name,url);remotes.push({id:id('remote:'+name),name,displayDestination:displayDestination(url)});}
+  for(const name of remoteNames){const url=(await git('remote','get-url','--push','--all','--',name)).trim();destinations.set(name,url);
+   const source=(await git('remote','get-url','--',name)).trim();
+   remotes.push({id:id('remote:'+name),name,displayDestination:displayDestination(source)});}
   // Read configuration without invoking helpers, then suppress all clean/process
   // drivers for status. Explicit writes still run ordinary hooks and filters.
   const config=await git('config','--null','--list');
@@ -50,40 +74,61 @@ export function createGitWorkspaceService(options:GitOptions):GitWorkspaceApi & 
   const raw=await git(...readFlags,'-c','submodule.recurse=false','status','--porcelain=v1','-z','--untracked-files=all','--no-renames','--ignore-submodules=all');
   const entries=raw.split('\0').filter(Boolean);if(entries.length>500)throw new GitFailure('unsupported','Too many changed files (limit 500). Use CLI.');
   const changes=entries.map(entry=>({path:entry.slice(3),status:entry.slice(0,2),staged:entry[0]!==' '&&entry[0]!=='?',unstaged:entry[1]!==' ',untracked:entry.startsWith('??')}));
-  const fingerprints=[];let totalBytes=0;
+  const fingerprints=new Map<string,string>();let totalBytes=0;
   for(const c of changes){
-   const path=join(root,c.path);let item='deleted';
-   try{
-    let cursor=root,linked=false;for(const part of c.path.split('/')){cursor=join(cursor,part);const info=await lstat(cursor);if(info.isSymbolicLink()){linked=true;break;}}
-    if(linked)item='symlink';else{const st=await lstat(path);if(st.isFile()){totalBytes+=st.size;if(totalBytes>32*1024*1024)throw new GitFailure('unsupported','Changed files exceed 32 MB fingerprint budget.');item=hash(await boundedFile(path));}else item='nonregular';}
-   }catch(e){if((e as any).code!=='ENOENT'&&(e as any).code!=='ENOTDIR')throw e;}
-   fingerprints.push([c.path,item]);
+   fingerprints.set(c.path,await pathFingerprint(root,c.path,size=>{
+    totalBytes+=size;if(totalBytes>32*1024*1024)throw new GitFailure('unsupported','Changed files exceed 32 MB fingerprint budget.');
+   }));
   }
-  const tracked=await git('ls-files','--stage','-z');const unsupportedIndex=tracked.split('\0').some(entry=>entry.startsWith('160000 '))||/core\.sparsecheckout\ntrue\0/i.test(config);
+  // Emit just modes on large checkouts. Older Git versions only support --stage.
+  let hasSubmodule:boolean;
+  try{hasSubmodule=(await git('ls-files','--format=%(objectmode)','-z')).split('\0').includes('160000');}
+  catch(error){
+   if(!(error instanceof GitFailure)||error.code!=='failed')throw error;
+   hasSubmodule=(await git('ls-files','--stage','-z')).split('\0').some(entry=>entry.startsWith('160000 '));
+  }
+  const unsupportedIndex=hasSubmodule||/core\.sparsecheckout\ntrue\0/i.test(config);
   const indexPath=(await git('rev-parse','--git-path','index')).trim();let index:Buffer=Buffer.alloc(0);try{index=await boundedFile(resolve(root,indexPath));}catch(e){if((e as any).code!=='ENOENT')throw e;}
   const commits=head?(await git('log','-20','--format=%H%x00%s%x00%an%x00%aI')).trimEnd().split('\n').filter(Boolean).map(line=>{const [oid,subject,author,date]=line.split('\0');return {oid,subject,author,date};}):[];
   const identity=JSON.stringify([root,rs.dev,rs.ino,gd,gs.dev,gs.ino]);
-  const state:GitWorkspaceState={scope:{repositoryToken:id(b.key+identity),comparisonToken:id(b.epoch)},stateToken:id(JSON.stringify([identity,head,branch,refs,raw,fingerprints,hash(index),hash(config),unfinished,[...destinations]])),branch,head,upstream:current?.[2]?`${current[3]} → ${current[4]} (${displayDestination(destinations.get(current[3])||'local repository')})`:null,branches,remotes,changes,commits,busyReason:options.busyReason(),partial:unsupportedIndex};
+  const source=remotes.find(r=>r.name===current?.[3]);
+  const pullFrom=source&&current?.[4]?.startsWith('refs/heads/')&&!source.name.startsWith('-')
+   ?source.name+'/'+current[4].slice('refs/heads/'.length)+' ('+source.displayDestination+')':null;
+  const state:GitWorkspaceState={pullFrom,scope:{repositoryToken:id(b.key+identity),comparisonToken:id(b.epoch)},stateToken:id(JSON.stringify([identity,head,branch,refs,raw,[...fingerprints],hash(index),hash(config),unfinished,[...destinations]])),branch,head,upstream:current?.[2]?`${current[3]} → ${current[4]} (${displayDestination(destinations.get(current[3])||'local repository')})`:null,branches,remotes,changes,commits,busyReason:options.busyReason(),partial:unsupportedIndex};
   const branchRefs=new Map(rows.map(row=>[id('branch:'+row[0]),row[0]]));
-  guard(b);return {state,current,branchRef,branchRefs,destinations,identity,unfinished,gd,rootDev:rs.dev,rootIno:rs.ino,gitDev:gs.dev,gitIno:gs.ino};
+  guard(b);return {root,state,current,branchRef,branchRefs,destinations,fingerprints,identity,unfinished,gd,rootDev:rs.dev,rootIno:rs.ino,gitDev:gs.dev,gitIno:gs.ino};
  }
  return {
   isMutating:()=>mutating,
+  isSwitchingForCreation:()=>switchingForCreation,
   async load(input){if(running)return {ok:false,code:'busy',message:'A Git operation is running.'};running=true;try{const controller=new AbortController();operations.set(input.requestId,controller);return {ok:true,value:(await inspect(binding(),controller.signal)).state};}catch(e){return resultError(e);}finally{operations.delete(input.requestId);running=false;}},
   async execute(input){
    if(running)return {ok:false,code:'busy',message:'A Git operation is running.'};running=true;mutating=true;
+   switchingForCreation=input.action.kind==='creation-checkout-master';
    let b:GitBinding|undefined,dispatched=false,refreshed=false;
    try{
     b=binding();const controller=new AbortController();operations.set(input.requestId,controller);
     const before=await inspect(b,controller.signal),s=before.state,action=input.action;
     const refuse=(code:string,message:string):never=>{throw Object.assign(Error(message),{code});};
     if(input.scope.repositoryToken!==s.scope.repositoryToken||input.scope.comparisonToken!==s.scope.comparisonToken||input.stateToken!==s.stateToken)refuse('stale','Git state changed. Refresh before confirming again.');
-    {const reason=options.busyReason();if(reason)refuse('busy',reason);}
+    const checkBusy=()=>{const reason=options.busyReason()||(switchingForCreation?options.creationBusyReason?.():null);if(reason)refuse('busy',reason);};
+    checkBusy();
     if(s.partial)refuse('unsupported','Submodules or sparse checkout are unsupported; use CLI.');
-    if(!s.branch||!s.head)refuse('unsupported','Detached or unborn HEAD is unsupported. Use CLI.');
+    if(!s.head||(!s.branch&&!switchingForCreation))refuse('unsupported','Detached or unborn HEAD is unsupported. Use CLI.');
     if(before.unfinished.length||s.changes.some(c=>/U|AA|DD/.test(c.status)))refuse('conflict','Unresolved conflicts or unfinished merge/rebase/cherry-pick. Use CLI.');
     let args:string[];
-    if(action.kind==='checkout'){
+    const untracked:string[]=[];
+    if(action.kind==='creation-checkout-master'){
+     if(s.branch==='master'||!s.branches.some(branch=>branch.name==='master'))refuse('invalid','Checkout requires a different current branch and an existing local master.');
+     if(s.changes.length&&action.discardChanges!==true)refuse('dirty','Confirm discarding the current uncommitted changes before switching.');
+     for(const change of s.changes.filter(change=>change.untracked)){
+      try{literalGitPath(change.path);}catch{refuse('unsupported','An untracked path requires manual cleanup before switching.');}
+      const state=before.fingerprints.get(change.path)??'';
+      if(!/^(file|link):/.test(state))refuse('unsupported','An untracked directory or special file requires manual cleanup before switching.');
+      untracked.push(change.path);
+     }
+     args=['switch','--no-guess','--no-overwrite-ignore','--no-recurse-submodules',...(s.changes.length?['--discard-changes']:[]),'--','master'];
+    }else if(action.kind==='checkout'){
      if(s.changes.length)refuse('dirty','Checkout requires a clean index and worktree. No stash or reset was attempted.');
      const target=before.branchRefs.get(action.branchId);if(!target)refuse('invalid','Unknown local branch.');
      args=['switch','--no-guess','--',target!.slice('refs/heads/'.length)];
@@ -99,6 +144,11 @@ export function createGitWorkspaceService(options:GitOptions):GitWorkspaceApi & 
     }else if(action.kind==='fetch'){
      const remote=s.remotes.find(remote=>remote.id===action.remoteId);if(!remote||!remote.name||remote.name.startsWith('-'))refuse('invalid','Unknown configured remote.');
      args=['fetch','--no-prune','--no-prune-tags','--no-tags','--no-recurse-submodules','--',remote!.name];
+    }else if(action.kind==='pull'){
+     if(!s.pullFrom)refuse('unsupported','Configure a remote tracking branch before pulling.');
+     if(s.changes.length)refuse('dirty','Pull requires a clean working tree. Commit or stash your changes first.');
+     // Pin both arguments to the reviewed upstream, independently of the Fetch dropdown.
+     args=['pull','--ff-only','--no-rebase','--no-autostash','--no-recurse-submodules','--no-tags','--no-prune','--',before.current![3],before.current![4]];
     }else if(action.kind==='push'){
      const remote=before.current?.[3],destination=before.current?.[4];
      if(!remote||!destination?.startsWith('refs/heads/')||!s.remotes.some(r=>r.name===remote)||remote.startsWith('-'))refuse('unsupported','No supported existing upstream. Configure it explicitly in CLI first.');
@@ -111,16 +161,32 @@ export function createGitWorkspaceService(options:GitOptions):GitWorkspaceApi & 
      args=['merge','--ff-only','--no-autostash','--no-edit','--',target!];
     }else return {ok:false,code:'invalid',message:'Unsupported Git action.'};
     const fresh=await inspect(b,controller.signal);if(fresh.state.stateToken!==s.stateToken)refuse('stale','Git state changed before dispatch.');
-    guard(b);const rootNow=lstatSync(b.root),gitNow=lstatSync(fresh.gd);if(rootNow.isSymbolicLink()||!rootNow.isDirectory()||realpathSync(b.root)!==resolve(b.root)||rootNow.dev!==fresh.rootDev||rootNow.ino!==fresh.rootIno||gitNow.dev!==fresh.gitDev||gitNow.ino!==fresh.gitIno)refuse('stale','Repository identity changed before dispatch.');
-    {const reason=options.busyReason();if(reason)refuse('busy',reason);}
-    dispatched=true;await runGit(b.root,[`--git-dir=${fresh.gd}`,`--work-tree=${b.root}`,...args],controller.signal);
+    const assertIdentity=()=>{
+     guard(b!);const rootNow=lstatSync(b!.root),gitNow=lstatSync(fresh.gd);
+     if(rootNow.isSymbolicLink()||!rootNow.isDirectory()||realpathSync(b!.root)!==fresh.root||rootNow.dev!==fresh.rootDev||rootNow.ino!==fresh.rootIno||gitNow.dev!==fresh.gitDev||gitNow.ino!==fresh.gitIno)refuse('stale','Repository identity changed before dispatch.');
+    };
+    assertIdentity();checkBusy();
+    const network=action.kind==='pull'||action.kind==='fetch'||action.kind==='push';
+    dispatched=true;await runGit(b.root,[`--git-dir=${fresh.gd}`,`--work-tree=${b.root}`,...args],controller.signal,network?120_000:30_000);
     guard(b);
-    refreshed=true;try{await options.onChanged(b);}catch{throw Error('Git completed but Context refresh failed. Refresh manually; do not repeat the operation blindly.');}
+    if(untracked.length){
+     const active=(await runGit(b.root,['symbolic-ref','HEAD'],controller.signal)).trim();
+     if(active!=='refs/heads/master')refuse('stale','HEAD changed after checkout. Untracked files were kept.');
+     const tracked=new Set((await runGit(b.root,['ls-files','--cached','-z'],controller.signal)).split('\0'));
+     for(const path of untracked){
+      assertIdentity();
+      const current=await pathFingerprint(b.root,path);
+      if(current==='deleted')continue;
+      if(tracked.has(path)||controller.signal.aborted||current!==fresh.fingerprints.get(path))refuse('stale','Switched to master, but an untracked file changed during checkout. Check remaining files before continuing.');
+      assertIdentity();await unlink(join(b.root,path));
+     }
+    }
+    refreshed=true;try{await options.onChanged(b);}catch{throw new GitFailure('failed','Git completed but Context refresh failed. Refresh manually before repeating the operation.');}
     // Read back only after native publication settles. Keep the original intent
     // fence: an external root/comparison change must never rebase this operation.
     const after=(await inspect(b)).state;
-    return {ok:true,value:{kind:action.kind,detail:'Git completed; verified repository state.',oid:after.head,state:after}};
-   }catch(e){return resultError(e);}finally{if(dispatched&&b&&!refreshed){try{await options.onChanged(b);}catch{}}operations.delete(input.requestId);running=false;mutating=false;}
+    return {ok:true,value:{kind:action.kind,detail:action.kind==='pull'?(after.head===s.head?'Already up to date.':'Branch updated by fast-forward.'):'Git completed; verified repository state.',oid:after.head,state:after}};
+   }catch(e){return resultError(e);}finally{if(dispatched&&b&&!refreshed){try{await options.onChanged(b);}catch{}}operations.delete(input.requestId);running=false;mutating=false;switchingForCreation=false;}
   },
   async cancel(input){const c=operations.get(input.requestId);c?.abort();return {ok:true,value:!!c};}
  };

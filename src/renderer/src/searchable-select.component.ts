@@ -46,6 +46,8 @@ export class SearchableSelectComponent {
   @Input('searchLabel') set searchLabelInput(value: string) { this.searchLabel.set(value); }
   readonly prefix = signal<string>('');
   @Input('prefix') set prefixInput(value: string) { this.prefix.set(value); }
+  readonly placeholder = signal('Select target');
+  @Input('placeholder') set placeholderInput(value:string) { this.placeholder.set(value); }
   readonly options = signal<readonly SelectChoice[]>([]);
   @Input('options') set optionsInput(value: readonly SelectChoice[]) { this.options.set(value); }
   readonly value = signal<string | null>(null);
@@ -91,7 +93,7 @@ export class SearchableSelectComponent {
   }
 
 
-  readonly selectedLabel = computed(() => this.options().find(option => option.value === this.value())?.label ?? 'Select target');
+  readonly selectedLabel = computed(() => this.options().find(option => option.value === this.value())?.label ?? this.placeholder());
   @ViewChild('trigger') trigger?: ElementRef<HTMLButtonElement>;
   @ViewChild('search') set search(element: ElementRef<HTMLInputElement> | undefined) { element?.nativeElement.focus(); }
   private readonly host = inject(ElementRef<HTMLElement>);
