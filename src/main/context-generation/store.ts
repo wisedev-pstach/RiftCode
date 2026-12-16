@@ -1,7 +1,7 @@
 import * as fs from 'node:fs/promises';
 import {join,resolve} from 'node:path';
 import {randomUUID} from 'node:crypto';
-import {hash,inside,noLinks,readText,relativePath,syncDirectory} from '../context/io';
+import {hash,inside,noLinks,readText,relativePath,withFileLockRetry,syncDirectory} from '../context/io';
 import {validGenerationModel,contextRoles,riskSeverities,type GeneratedContext} from '../../shared/context-generation';
 import type {ContextScope} from '../../shared/context-workspace';
 const MAX=8000000;
@@ -64,7 +64,10 @@ export class GenerationStore {
   try{previous=(await readText(this.directory,this.key+'.json',MAX,guard,{root:this.identity})).text}catch(e){if((e as NodeJS.ErrnoException).code!=='ENOENT')throw e}
   const temp=join(this.directory,'pending-'+randomUUID()+'.json');let owned=false,published=false;let identity:{dev:number;ino:number}|null=null;
   try{const h=await fs.open(temp,'wx',0o600);owned=true;try{guard();await h.writeFile(body);await h.sync();identity=await h.stat()}finally{await h.close()}
-   await this.check(guard);try{await noLinks(target)}catch(e){if((e as NodeJS.ErrnoException).code!=='ENOENT')throw e}guard();await fs.rename(temp,target);published=true;
+   await withFileLockRetry(async()=>{
+    await this.check(guard);try{await noLinks(target)}catch(e){if((e as NodeJS.ErrnoException).code!=='ENOENT')throw e}guard();await fs.rename(temp,target);
+   },guard);
+   published=true;
    await syncDirectory(this.directory);await this.check(guard);
   }catch(error){if(published){const s=await fs.lstat(target).catch(()=>null);if(s&&identity&&s.dev===identity.dev&&s.ino===identity.ino&&(await readText(this.directory,this.key+'.json',MAX,()=>{},{root:this.identity})).text===body){if(previous===null)await fs.unlink(target);else{const undo=join(this.directory,'rollback-'+randomUUID()+'.json');let undoOwned=false;try{await fs.writeFile(undo,previous,{flag:'wx',mode:0o600});undoOwned=true;await fs.rename(undo,target);undoOwned=false}finally{if(undoOwned)await fs.rm(undo,{force:true})}}}}throw error;
   }finally{if(owned&&!published)await fs.rm(temp,{force:true})}

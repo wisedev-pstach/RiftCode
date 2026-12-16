@@ -366,7 +366,12 @@ async function createPlanService(options:FactoryServiceOptions,planId:string,che
    return taskLogs.get(taskId)?.view()??[];
   },
   load:()=>serial(view),
-  saveDraft:(input:FactoryDraftInput)=>{const draft=validateDraft(input,true);return serial(async()=>{idle();await check();if(s.approval)throw new Error('Approved plan is immutable. Creating another plan requires a new owned plan root/index; current service retains all previous evidence.');s.draft=copy(draft);s.gitBaseline=null;gitFailure=null;observeGitFailure(null);s.draftRevision++;if(s.draftRevision>1000000)throw new Error('Draft revision limit exceeded.');s.message='Draft saved locally; no provider executed.';await session.save();return view();});},
+  saveDraft:(input:FactoryDraftInput)=>{const draft=validateDraft(input,true);return serial(async()=>{idle();await check();if(s.approval)throw new Error('Approved plan is immutable. Creating another plan requires a new owned plan root/index; current service retains all previous evidence.');if(s.draftRevision>=1000000)throw new Error('Draft revision limit exceeded.');
+   const previous={draft:s.draft,draftRevision:s.draftRevision,gitBaseline:s.gitBaseline,message:s.message};
+   s.draft=copy(draft);s.gitBaseline=null;s.draftRevision++;s.message='Draft saved locally.';
+   try{await session.save();}catch(error){Object.assign(s,previous);throw error;}
+   gitFailure=null;observeGitFailure(null);
+   return view();});},
   generate:(input:FactoryGenerateInput)=>{const generation=validateGenerate(input);return serial(async()=>{
    idle();await check();if(s.approval)throw new Error('Save a new editable draft before generating a new plan.');
    const savedRevision=s.draftRevision;
@@ -406,30 +411,41 @@ async function createPlanService(options:FactoryServiceOptions,planId:string,che
     if(Buffer.byteLength(output.text)>256*1024)throw new Error('Generated JSON exceeds bounded planning contract.');
     const response=output.text.trim();
     const json=generation.stage==='implementation-plan'?(/^```(?:json)?\s*\n([\s\S]*?)\n```$/i.exec(response)?.[1]??response):response;
-    const value:unknown=JSON.parse(json);
+    let value:unknown;
+    try{value=JSON.parse(json);}catch{throw Error('The provider returned an unreadable plan. Your draft is saved. Try generating again.');}
     const keys=generation.stage==='requirements'?['requirements']:generation.stage==='architecture'?['architecture','diagram']:['title','tasks'];
     const draft=generation.stage==='implementation-plan'
      ?await readImplementationPlan(value,s.draft,generation,tools,root,options.environment)
      :validateDraft({...s.draft,...exact(value,keys)});
-    if(s.draftRevision>=1000000)throw new Error('Draft revision limit exceeded.');if(!current())throw new Error('Planning generation obsolete.');await gitCheck();planning.progress={stage:'saving',lastOutputAt:null};s.draft=draft;s.draftRevision++;s.runState='idle';s.message='Implementation draft saved. Review the tasks and verification checks before approving it.';await session.save();return view();
+    if(s.draftRevision>=1000000)throw new Error('Draft revision limit exceeded.');if(!current())throw new Error('Planning generation obsolete.');await gitCheck();checkPlanning();
+    planning.progress={stage:'saving',lastOutputAt:null};
+    const previous=s.draft;
+    s.draft=draft;s.draftRevision++;s.runState='idle';s.message='Implementation draft saved. Review the tasks and verification checks before approving it.';
+    try{await session.save();}catch(error){s.draft=previous;s.draftRevision=savedRevision;throw error;}
+    return view();
    }catch(error){if(alive()){s.runState='blocked';s.message=(cleanupFailure()??gitFailure??(error instanceof Error?error.message:String(error))).slice(0,2048);await session.save();return view();}throw error;}
    finally{controller=null;}
   });},
   approve:(input:FactoryApprovalInput)=>{const approval=validateApproval(input);return serial(async()=>{idle();await check();if(s.approval)throw new Error('Approved plan cannot be overwritten; new plan storage/index integration required.');if(approval.draftRevision!==s.draftRevision)throw new Error('Draft revision changed; approval rejected.');const draft=validateDraft(s.draft);if(!draft.tasks.length||!draft.title||!hasFactoryBrief(draft)||draft.tasks.some(t=>!t.acceptanceCriteria.length))throw new Error('Approval requires title, context, tasks and acceptance criteria.');
    try{
-   if(approval.createFeatureBranch){
-    if(s.gitBaseline)await gitCheck();
-    await createFeatureBranch(store.scope.canonicalRoot,featureBranchName(draft.title,planId),async()=>{
-     await check();
-     options.assertGitIdle?.();
-    });
-   }
-   if(!s.gitBaseline||approval.createFeatureBranch){s.gitBaseline=await captureGitState(store.scope.canonicalRoot);await session.save();}await gitCheck();
+   if(!s.gitBaseline){s.gitBaseline=await captureGitState(store.scope.canonicalRoot);await session.save();}
+   await gitCheck();
    // approveCommand registers only these exact user-approved commands, never provider output.
    for(const command of draft.commands){await approveCommand(command,{repositoryRoot:store.scope.canonicalRoot,policyId:'factory-approved-plan',approvalRevision:approval.draftRevision,environment:options.environment});await check();}
    resolved=await observeProvider(()=>runtime.resolve(approval.provider,approval.consents,approval.draftRevision,undefined,alive));await check();if(!resolved.status.supported){s.runState='blocked';s.message=resolved.status.reason;await session.save();return view();}
    const sources=draft.sources?.length?await planning.readSources(draft.sources,()=>{if(!alive())throw new Error('Factory repository session disposed or obsolete.');}):undefined;
    const requirements=approvedRequirements(draft.requirements,sources);
+   // Finish fallible preflight checks before changing the user's checkout.
+   if(approval.createFeatureBranch){
+    await gitCheck();
+    await createFeatureBranch(store.scope.canonicalRoot,featureBranchName(draft.title,planId),async()=>{
+     await check();
+     options.assertGitIdle?.();
+    });
+    s.gitBaseline=await captureGitState(store.scope.canonicalRoot);
+    await session.save();
+    await gitCheck();
+   }
    const baseline=await workingTreeFingerprint(store);await check();const artifacts:FactoryArtifact[]=[];for(const [kind,content] of [['markdown',requirements.join('\n\n')],['markdown',draft.architecture],['mermaid',draft.diagram],['markdown',JSON.stringify({draft,approval,provider:{provider:resolved.provider,version:resolved.version,identity:resolved.identity,executable:resolved.executable,verification:resolved.verification??null,mode:options.providerMode??'production'}},null,2)]] as const){artifacts.push(await writeArtifact(store,{kind,content}));await check();}
    await gitCheck();const m=await createManifest(store,{title:draft.title,requirements,tasks:draft.tasks.map(({id,title,dependencies,pathScope,testCommandIds})=>({id,title,dependencies,pathScope,testCommandIds}))});s.manifestDigest=digest(m);await session.save();await persistManifest({...m,artifactIds:artifacts.map(a=>a.id)});
    s.approval=copy(approval);s.providerBinding=providerBinding(resolved);s.approvedDraft=copy(draft);s.baseline=baseline;s.tasks=draft.tasks.map(t=>({id:t.id,title:t.title,status:'pending',attempts:0,message:'Approved, waiting to start.'}));s.runState='idle';s.message='Plan approved. Start implementation when you’re ready.';await session.save();return view();}catch(error){if(alive()&&(cleanupFailure()||gitFailure||/Git/i.test(String(error)))){s.runState='blocked';s.message=(cleanupFailure()??gitFailure??String(error)).slice(0,2048);await session.save();return view();}throw error;}});},

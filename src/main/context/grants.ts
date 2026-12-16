@@ -1,7 +1,7 @@
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { ContextFault, hash, inside, LIMITS, noLinks, readText } from './io';
+import { ContextFault, withFileLockRetry, hash, inside, LIMITS, noLinks, readText } from './io';
 import type { AuthorizedRoot } from './sources';
 export interface Grant {
     id: string;
@@ -159,18 +159,20 @@ export class GrantStore {
             await handle.sync();
             await handle.close();
             handle = undefined;
-            await this.assert(check);
-            try {
-                const named = await fs.lstat(path.join(this.directory, this.file));
-                if (named.isSymbolicLink() || !named.isFile() || named.nlink !== 1)
-                    throw new ContextFault('unavailable', 'Context grant store is unsafe.');
-            }
-            catch (error) {
-                if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
-                    throw error;
-            }
-            check();
-            await fs.rename(location, path.join(this.directory, this.file));
+            await withFileLockRetry(async () => {
+                await this.assert(check);
+                try {
+                    const named = await fs.lstat(path.join(this.directory, this.file));
+                    if (named.isSymbolicLink() || !named.isFile() || named.nlink !== 1)
+                        throw new ContextFault('unavailable', 'Context grant store is unsafe.');
+                }
+                catch (error) {
+                    if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
+                        throw error;
+                }
+                check();
+                await fs.rename(location, path.join(this.directory, this.file));
+            }, check);
             published = true;
             this.grants = next;
             check();

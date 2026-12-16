@@ -148,6 +148,8 @@ export class FactoryWorkbench implements OnDestroy {
  @Input() set api(value:FactoryApi){if(this.bridge===value)return;this.bridge=value;this.reset();}
  @Input() set root(value:string){if(value===this.rootValue)return;this.rootValue=value;if(this.bridge)this.reset();}
  readonly state=signal<FactoryWorkspaceView|null>(null); readonly draft=signal<FactoryDraftInput>(emptyDraft());readonly dirty=signal(false);readonly loading=signal(false);readonly pending=signal('');readonly error=signal('');
+ readonly loadError=signal('');
+ private loadFailures=0;
  readonly step=signal('requirements');
  readonly stages=['requirements','architecture','plan','run','review'];
  readonly guidedStages=['requirements','plan','run','review'];
@@ -163,6 +165,7 @@ export class FactoryWorkbench implements OnDestroy {
  readonly taskActivityError=signal(false);
  readonly taskActivityLabels={running:'In progress',done:'Done',failed:'Failed',stopped:'Ended'};
  private taskActivityRequest=0;
+ private activityPending=false;
  readonly taskLabels=taskLabels;
  readonly planningSince=signal<number|null>(null);
  readonly planningClock=signal(0);
@@ -170,7 +173,7 @@ export class FactoryWorkbench implements OnDestroy {
  readonly planningError=signal('');
  readonly planningStep=signal('');
  private planningTimer:ReturnType<typeof setTimeout>|null=null;
- private reset():void{this.context++;this.request++;this.reviewRequest++;this.artifactRequest++;this.cancelPoll();this.resetPlanning();this.runActivity.set(null);this.setTaskActivity('');this.contextChatOpen.set(false);this.state.set(null);this.draft.set(emptyDraft());this.dirty.set(false);this.error.set('');this.pending.set('');this.step.set('requirements');this.advanced.set(false);this.newTaskTitle.set('');this.contextLink.set('');this.contextLinkError.set('');this.clearConsent();this.clearEvidence();this.argumentTexts.set({});this.invalidArguments.set([]);void this.refresh();}
+ private reset():void{this.loading.set(false);this.clearLoadError();this.context++;this.request++;this.reviewRequest++;this.artifactRequest++;this.cancelPoll();this.resetPlanning();this.runActivity.set(null);this.setTaskActivity('');this.contextChatOpen.set(false);this.state.set(null);this.draft.set(emptyDraft());this.dirty.set(false);this.error.set('');this.pending.set('');this.step.set('requirements');this.advanced.set(false);this.newTaskTitle.set('');this.contextLink.set('');this.contextLinkError.set('');this.clearConsent();this.clearEvidence();this.argumentTexts.set({});this.invalidArguments.set([]);void this.refresh();}
  private cancelPoll():void{if(this.timer)clearTimeout(this.timer);this.timer=null;}
  ngOnDestroy():void{this.destroyed=true;this.context++;this.cancelPoll();this.resetPlanning();}
  private valid(context:number):boolean{return !this.destroyed&&context===this.context;}
@@ -178,6 +181,7 @@ export class FactoryWorkbench implements OnDestroy {
  readonly argumentTexts=signal<Record<number,string>>({});readonly invalidArguments=signal<number[]>([]);
  private apply(value:FactoryWorkspaceView,replaceDraft=false):void{
   if(this.rootValue&&value.repositoryRoot!==this.rootValue){this.error.set('Repository context changed. Reopen Creation for the current repository.');return;}
+  this.clearLoadError();
   const previous=this.state();if(previous&&(previous.workspaceId!==value.workspaceId||previous.repositoryRoot!==value.repositoryRoot)){this.context++;this.loading.set(false);this.pending.set('');this.resetPlanning();this.contextLink.set('');this.contextLinkError.set('');this.clearEvidence();this.clearConsent();this.dirty.set(false);replaceDraft=true;}
   if(!previous){
    this.provider.set(value.approval?.provider??(value.providers.some(p=>p.provider==='codex'&&p.available)?'codex':value.providers.some(p=>p.provider==='claude'&&p.available)?'claude':'codex'));
@@ -192,7 +196,7 @@ export class FactoryWorkbench implements OnDestroy {
  }
  private schedulePoll():void{
   this.cancelPoll();
-  if(this.running()&&!this.pending()&&!this.loading())this.timer=setTimeout(()=>void this.pollRun(),1000);
+  if(this.running()&&!this.pending()&&!this.loading())this.timer=setTimeout(()=>void this.pollRun(),1000*2**Math.min(this.loadFailures,3));
  }
  private async pollRun():Promise<void>{
   const api=this.bridge;
@@ -204,6 +208,7 @@ export class FactoryWorkbench implements OnDestroy {
    if(!current())return;
    this.runActivity.set(activity);
    if(!activity){await this.refresh();return;}
+   this.clearLoadError();
    const {runState,activeTaskId,tasks}=activity;
    this.state.update(state=>state?{...state,runState,activeTaskId,tasks}:state);
    void this.refreshTaskActivity();
@@ -222,19 +227,22 @@ export class FactoryWorkbench implements OnDestroy {
  }
  private setTaskActivity(taskId:string):void{
   this.taskActivityRequest++;
+  this.activityPending=false;
   this.expandedTaskActivity.set(taskId);
   this.taskActivity.set([]);
   this.taskActivityError.set(false);
  }
  private async refreshTaskActivity():Promise<void>{
   const api=this.bridge,taskId=this.expandedTaskActivity();
-  if(!api?.taskActivity||!taskId||this.step()!=='run')return;
+  if(!api?.taskActivity||!taskId||this.step()!=='run'||this.activityPending)return;
+  this.activityPending=true;
   const context=this.context,request=++this.taskActivityRequest;
   const current=()=>this.valid(context)&&request===this.taskActivityRequest;
   try{
    const entries=await api.taskActivity(taskId);
    if(current()){this.taskActivity.set(entries.slice().reverse());this.taskActivityError.set(false);}
   }catch{if(current())this.taskActivityError.set(true);}
+  finally{if(current())this.activityPending=false;}
  }
  runStage():string{
   const progress=this.runActivity();
@@ -248,7 +256,22 @@ export class FactoryWorkbench implements OnDestroy {
  }
  reviewReadyCount():number{return this.state()?.tasks.filter(task=>task.status==='readyforreview').length??0;}
  recoveryNeeded():boolean{return ['blocked','failed','interrupted'].includes(this.state()?.runState??'');}
- async refresh():Promise<void>{if(!this.bridge||this.pending())return;const context=this.context,id=++this.request,api=this.bridge;this.loading.set(true);try{const value=await api.load();if(this.valid(context)&&id===this.request)this.apply(value);}catch(e){if(this.valid(context)&&id===this.request)this.error.set(this.message(e));}finally{if(this.valid(context)&&id===this.request){this.loading.set(false);this.schedulePoll();}}}
+ private clearLoadError():void{this.loadFailures=0;this.loadError.set('');}
+ async refresh():Promise<void>{
+  if(!this.bridge||this.pending()||this.loading())return;
+  this.cancelPoll();
+  const context=this.context,id=++this.request,api=this.bridge;
+  const current=()=>this.valid(context)&&id===this.request;
+  this.loading.set(true);
+  try{
+   const value=await api.load();
+   if(current())this.apply(value);
+  }catch(e){
+   if(current()){this.loadFailures++;this.loadError.set(this.message(e));}
+  }finally{
+   if(current()){this.loading.set(false);this.schedulePoll();}
+  }
+ }
  edit(field:'title'|'requirements'|'architecture'|'diagram',event:Event):void{this.draft.update(d=>({...d,[field]:(event.target as HTMLInputElement).value}));this.changed();}
  running():boolean{return this.state()?.runState==='running'||this.state()?.runState==='stopping';}
  private message(e:unknown):string{return e instanceof Error?e.message:String(e);}
@@ -264,6 +287,9 @@ export class FactoryWorkbench implements OnDestroy {
  readonly provider=signal<FactoryProvider>('codex');readonly consents=signal<FactoryProviderConsent[]>([]);readonly contextConsent=signal(false);readonly attempts=signal(2);readonly runMs=signal(1200000);readonly instruction=signal('');
  readonly consentLabels:Record<FactoryProviderConsent,string>={'provider-execution':'Provider execution','provider-config-execution':'Provider configuration execution','workspace-write':'Workspace writes','claude-print-startup':'Claude print startup','opencode-private-server':'OpenCode private server'};
  requiredConsents():FactoryProviderConsent[]{return ['provider-execution','provider-config-execution','workspace-write',...(this.provider()==='claude'?['claude-print-startup' as const]:[]),...(this.provider()==='opencode'?['opencode-private-server' as const]:[])];}
+ providerUnavailable():string{
+  return this.state()?.providers.find(p=>p.provider===this.provider())?.reason||'Choose an available planning provider.';
+ }
  providerReady():boolean{return !!this.state()?.providers.some(p=>p.provider===this.provider()&&p.available);}
  consentReady():boolean{return this.contextConsent()&&this.requiredConsents().every(c=>this.consents().includes(c));}
  approvalReady():boolean{return !!this.state()&&!this.state()?.approval&&!this.pending()&&!this.running()&&!this.dirty()&&this.consentReady()&&Number.isSafeInteger(this.attempts())&&this.attempts()>=1&&this.attempts()<=5&&Number.isSafeInteger(this.runMs())&&this.runMs()>=100&&this.runMs()<=3600000;}

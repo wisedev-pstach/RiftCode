@@ -195,6 +195,7 @@ export function createGenerationService(authority:GenerationAuthority):ContextGe
  const usage=new Map<string,Record<string,FileParticipation>>();
  // Files whose background explanation failed: not retried automatically (a click still explains them).
  const failed=new Map<string,Set<string>>();
+ const stopped=new Set<string>();
  const rateLimited=new Set<string>();
  const paused=(scope:ContextScope,value:GeneratedContext)=>value.provider==='codex'&&
   (value.backgroundPaused===true||rateLimited.has(scopeKey(scope)));
@@ -202,6 +203,7 @@ export function createGenerationService(authority:GenerationAuthority):ContextGe
  const backfill=(scope:ContextScope,saved:GeneratedContext)=>{
   if(!authority.backgroundFiles||background.running||closed||!saved.markdown)return;
   const key=scopeKey(scope);
+  if(stopped.has(key))return;
   const skipped=failed.get(key);
   const remaining=saved.coverage?.files.some(({path})=>!skipped?.has(path)&&!saved.content.files.some(f=>f.path===path));
   if(quick.has(key)&&(paused(scope,saved)||!remaining))return;
@@ -256,7 +258,13 @@ export function createGenerationService(authority:GenerationAuthority):ContextGe
     }
    }};
    await Promise.all(Array.from({length:saved.provider==='codex'?1:6},worker));
-  }catch(error){/* Best effort: a clicked file still explains on demand. */if(!closed&&!signal.aborted)console.warn('Rift context: background queue stopped',error instanceof Error?error.message:error);}
+  }catch(error){
+   if(!closed&&!signal.aborted){
+    // Polling the UI must not restart a failed checkout scan every second.
+    stopped.add(key);
+    console.warn('Rift context: background queue stopped',error instanceof Error?error.message:error);
+   }
+  }
   finally{
    background.running=false;
    const next=background.restart;
@@ -284,13 +292,20 @@ export function createGenerationService(authority:GenerationAuthority):ContextGe
   if(consent!==true)throw Error('Explicit generation consent required');
   await serial(async()=>{
    const value=await accepted(scope);
-   if(!value?.markdown||!authority.backgroundFiles||background.running||!paused(scope,value))return;
+   if(!value?.markdown||!authority.backgroundFiles||background.running)return;
+   if(!paused(scope,value)){
+    // Retry only outstanding files. Completed explanations stay in the store.
+    if(!value.coverage?.files.some(f=>!value.content.files.some(done=>done.path===f.path)))return;
+    failed.delete(scopeKey(scope));stopped.delete(scopeKey(scope));
+    backfill(scope,value);
+    return;
+   }
    const {backgroundPaused:_paused,...resumed}=value;
    await authority.persist(resumed,()=>check(scope));
    check(scope);
    const key=scopeKey(scope);
    rateLimited.delete(key);
-   failed.delete(key);
+   failed.delete(key);stopped.delete(key);
    backfill(scope,resumed);
   });
  },
@@ -369,7 +384,7 @@ export function createGenerationService(authority:GenerationAuthority):ContextGe
    await authority.persist(structuredClone(merged),valid);
    if(!job.focused){
     const key=scopeKey(scope);
-    failed.delete(key);quick.delete(key);usage.delete(key);priority.length=0;
+    failed.delete(key);stopped.delete(key);quick.delete(key);usage.delete(key);priority.length=0;
     background.controller.abort();
     if(background.running)background.restart=merged;
     else background.controller=new AbortController();

@@ -27,6 +27,9 @@ let buf='';process.stdin.on('data',d=>{buf+=d;let i;while((i=buf.indexOf('\\n'))
   const ask=(shared:string,file:string)=>adapter.run('claude',shared+FILE_REQUEST_SEPARATOR+file,new AbortController().signal,undefined,undefined,undefined,undefined,true);
   const first=decodeFileExplanation(await ask('SHARED_ONE','FILE_A'),bundle);
   await ask('SHARED_ONE','FILE_B');
+  // The second idle process can start after the first has served both turns.
+  for(let i=0;i<100&&(await readFile(spawns,'utf8')).trim().split('\n').length<2;i++)
+   await new Promise(resolve=>setTimeout(resolve,20));
   const spawned=(await readFile(spawns,'utf8')).trim().split('\n').map(l=>JSON.parse(l));
   assert.equal(spawned.length,2,'two prewarmed sessions are reused, not restarted per file');
   const argv=spawned[0];assert.equal(argv[argv.indexOf('--tools')+1],'');assert.equal(argv[argv.indexOf('--model')+1],'session-model','uses the model from the user Claude settings');assert.ok(argv.includes('stream-json'));assert.equal(argv[argv.indexOf('--effort')+1],'low');

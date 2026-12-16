@@ -15,6 +15,7 @@ export interface ProviderDiscovery {
 }
 export interface ProviderRuntimeOptions {root:string;environment:Readonly<Record<string,string>>;discovery?:ProviderDiscovery;mode?:'production'|'fixture';/** Trusted main-only cleanup latch; never renderer/provider input. */observeCleanupFailure?:(message:string)=>void;/** Native read-only observer, independent of abort/publication fences. */observeSettlement?:()=>Promise<void>}
 export interface ResolvedProvider {identity:string;provider:FactoryProvider;executable:FactoryExecutable|null;version:string;consents:FactoryProviderConsent[];verification?:FactoryCapabilityVerification;status:FactoryProviderStatus}
+const windowsNotice='Automated Creation is unavailable on Windows. You can still save a brief and edit tasks in Advanced planning.';
 const keys=/^(PATH|HOME|USERPROFILE|SYSTEMROOT|WINDIR|TMP|TEMP|TMPDIR|LANG|LC_ALL|CI|TERM|PATHEXT)$/i;
 export function createProviderRuntime(options:ProviderRuntimeOptions){
  const environment:Record<string,string>={};for(const [key,value] of Object.entries(options.environment)){if(!keys.test(key)||typeof value!=='string'||value.includes('\0')||value.length>32768)throw new Error('Blocked provider environment; explicit safe disk-login environment only.');environment[key]=value;}
@@ -41,7 +42,11 @@ export function createProviderRuntime(options:ProviderRuntimeOptions){
  };
  const plan=(resolved:ResolvedProvider,prompt:string,timeoutMs:number,intent:FactoryProviderIntent)=>planFactoryProvider({provider:resolved.provider,version:resolved.version,executable:resolved.executable,platform:process.platform as 'linux'|'win32'|'darwin',cwd:options.root,prompt,consents:resolved.consents,verification:resolved.verification,intent,limits:{timeoutMs:Math.max(1,Math.min(timeoutMs,600000)),maxOutputBytes:1024*1024,maxRetries:0,maxTurns:8}});
  return {
-  async inspect():Promise<FactoryProviderStatus[]>{const statuses:FactoryProviderStatus[]=[];for(const provider of ['claude','codex','opencode'] as const){try{const executable=await (options.discovery?.locate??nativeLocator)(provider);await identity(executable);statuses.push({provider,available:!!executable,version:null,supported:false,reason:executable?'Installed executable located by metadata only; explicit consented approval/generation will check version and capabilities.':'Native executable not found by trusted main locator; manual native terminal remains available.'});}catch{statuses.push({provider,available:false,version:null,supported:false,reason:'Installed executable discovery failed; no CLI was executed.'});}}return statuses;},
+  async inspect():Promise<FactoryProviderStatus[]>{const statuses:FactoryProviderStatus[]=[];
+   if(process.platform==='win32')return (['claude','codex','opencode'] as const).map(provider=>({
+    provider,available:false,version:null,supported:false,reason:windowsNotice
+   }));
+   for(const provider of ['claude','codex','opencode'] as const){try{const executable=await (options.discovery?.locate??nativeLocator)(provider);await identity(executable);statuses.push({provider,available:!!executable,version:null,supported:false,reason:executable?'Installed executable located by metadata only; explicit consented approval/generation will check version and capabilities.':'Provider not found. Install its CLI or choose another provider.'});}catch{statuses.push({provider,available:false,version:null,supported:false,reason:'Couldn’t check this provider. Refresh or choose another provider.'});}}return statuses;},
   async resolve(provider:FactoryProvider,consents:FactoryProviderConsent[],revision:number,signal?:AbortSignal,isCurrent:()=>boolean=()=>true,intent:FactoryProviderIntent='implementation'):Promise<ResolvedProvider>{
    const required=intent==='planning'?factoryPlanningConsents(provider):factoryProviderCapability(provider).requiredConsents;
    if(!required.every(c=>consents.includes(c)))throw new Error('Provider execution/configuration/startup consent required before discovery.');
@@ -71,7 +76,7 @@ export function createProviderRuntime(options:ProviderRuntimeOptions){
    if(disposed||signal?.aborted||!isCurrent())throw new Error('Provider capability discovery obsolete.');
    if(await identity(executable)!==originalIdentity)throw new Error('Provider executable changed during capability probes.');
    const resolved:ResolvedProvider={identity:originalIdentity,provider,executable,version,consents:[...consents],verification,status:{provider,available:!!executable,version:version||null,supported:false,reason:''}};
-   const p=plan(resolved,'Capability check; not executed.',1000,intent);resolved.status.supported=p.status==='ready'&&process.platform!=='win32';resolved.status.reason=process.platform==='win32'?'Native Windows process-tree cleanup unverified; unsupported.':p.status==='blocked'?p.reason:options.mode==='fixture'?'Fixture process only; not authenticated-provider acceptance.':'Trusted native command and version resolved.';return resolved;
+   const p=plan(resolved,'Capability check; not executed.',1000,intent);if(process.platform==='win32')resolved.status.available=false;resolved.status.supported=p.status==='ready'&&process.platform!=='win32';resolved.status.reason=process.platform==='win32'?windowsNotice:p.status==='blocked'?p.reason:options.mode==='fixture'?'Fixture process only; not authenticated-provider acceptance.':'Trusted native command and version resolved.';return resolved;
   },
   async run(resolved:ResolvedProvider,prompt:string,revision:number,signal:AbortSignal,isCurrent:()=>boolean,timeoutMs:number,intent:FactoryProviderIntent='implementation',onOutput?:RunOptions['onOutput']):Promise<FactoryProviderOutput>{
    if(await identity(resolved.executable)!==resolved.identity)throw new Error('Provider executable changed since approved capability discovery.');

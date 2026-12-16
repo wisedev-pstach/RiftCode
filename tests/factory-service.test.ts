@@ -433,3 +433,36 @@ for(const phase of ['version-stop','help-stage','injected-version-throw','versio
  assert.equal(execFileSync('git',['diff','--cached','--name-only'],{cwd:f.root,encoding:'utf8'}).trim(),'work.txt');
  }finally{await service.disposeAsync();await f.cleanup();}
 });
+
+test('failed draft save retains the last persisted revision and allows retry',async()=>{
+ const f=await fixture(),service=await createFactoryService(f.options);
+ try{
+  const saved=await service.saveDraft(f.draft);
+  const lock=join(dirname(await runtimeFile(f,service)),'write.lock');
+  await writeFile(lock,'another writer',{flag:'wx'});
+  const edit={...f.draft,title:'Updated title'};
+  await assert.rejects(service.saveDraft(edit),/busy/);
+  const current=await service.load();
+  assert.equal(current.draftRevision,saved.draftRevision);
+  assert.equal(current.draft.title,saved.draft.title);
+  assert.equal(await readFile(lock,'utf8'),'another writer');
+  await rm(lock);
+  assert.equal((await service.saveDraft(edit)).draftRevision,saved.draftRevision+1);
+ }finally{await service.disposeAsync();await f.cleanup();}
+});
+
+test('feature approval leaves checkout unchanged when provider preflight fails',async()=>{
+ const f=await fixture();
+ f.options.providerDiscovery={locate:async()=>null};
+ const service=await createFactoryService(f.options);
+ try{
+  const git=(...args:string[])=>execFileSync('git',args,{cwd:f.root,encoding:'utf8'}).trim();
+  git('-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','--allow-empty','-m','Initial');
+  const before=git('branch','--list');
+  const saved=await service.saveDraft(f.draft);
+  const result=await service.approve({draftRevision:saved.draftRevision,provider:'claude',consents:[...consent],maxTaskAttempts:2,maxRunMs:20000,createFeatureBranch:true});
+  assert.equal(result.runState,'blocked');
+  assert.equal(result.approval,null);
+  assert.equal(git('branch','--list'),before);
+ }finally{await service.disposeAsync();await f.cleanup();}
+});

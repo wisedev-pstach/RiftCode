@@ -39,25 +39,32 @@ export function createGitWorkspaceService(options:GitOptions):GitWorkspaceApi & 
  const guard=(b:GitBinding)=>{const now=binding();if(now.key!==b.key||now.epoch!==b.epoch||now.root!==b.root)throw Object.assign(Error('Repository scope changed. Refresh; a dispatched Git operation may have completed.'),{code:'stale'});};
  const resultError=(error:unknown):GitWorkspaceResult<never>=>{const code=(error as any)?.code;const known=['invalid','stale','busy','dirty','unsupported','conflict','cancelled','timeout','failed'].includes(code);return {ok:false,code:known?code:'failed',message:known&&error instanceof Error?error.message:'Native Git action or inspection failed. A dispatched operation may have completed. Refresh and inspect the repository in CLI; no rollback or automatic retry was attempted.'};};
  async function inspect(b:GitBinding,signal?:AbortSignal){
-  guard(b);const root=await realpath(b.root),rs=await lstat(root);if(root!==resolve(b.root)||!rs.isDirectory())throw Error('Repository root identity changed.');
+  guard(b);const root=await realpath(b.root),rs=await lstat(root);
+  if(!rs.isDirectory())throw new GitFailure('failed','Repository folder is unavailable. Reopen the repository.');
   const git=(...args:string[])=>runGit(root,args,signal);
   // Git prints forward slashes on Windows while realpath returns native separators; resolve() is a no-op for POSIX absolute paths.
-  if(resolve((await git('rev-parse','--show-toplevel')).trim())!==root)throw Error('Repository root mismatch.');
+  const top=resolve((await git('rev-parse','--show-toplevel')).trimEnd());
+  const requested=resolve(b.root);
+  const sameRoot=process.platform==='win32'?root.toLowerCase()===requested.toLowerCase():root===requested;
+  if(!sameRoot||(top!==root&&await realpath(top)!==root))
+   throw new GitFailure('failed','Repository root mismatch. Reopen the repository from its actual location.');
   const gd=(await git('rev-parse','--absolute-git-dir')).trim(),gs=await lstat(gd);
   const head=(await git('rev-parse','--verify','HEAD').catch(()=>'' )).trim()||null;
   const branchRef=(await git('symbolic-ref','--quiet','HEAD').catch(()=>'' )).trim()||null;
   const branch=branchRef?.startsWith('refs/heads/')?branchRef.slice('refs/heads/'.length):null;
   const refs=await git('for-each-ref','--format=%(refname)%00%(objectname)%00%(upstream)%00%(upstream:remotename)%00%(upstream:remoteref)','refs/heads/');
-  const rows=refs.trimEnd().split('\n').filter(Boolean).map(line=>line.split('\0'));
+  const rows=refs.trimEnd().split(/\r?\n/).filter(Boolean).map(line=>line.split('\0'));
   const branches=rows.map(row=>({id:id('branch:'+row[0]),name:row[0].slice('refs/heads/'.length),current:row[0]===branchRef}));
   const current=rows.find(row=>row[0]===branchRef);
   if(rows.length>200)throw new GitFailure('unsupported','Too many local branches.');
   const operationFiles=['MERGE_HEAD','CHERRY_PICK_HEAD','REVERT_HEAD','rebase-merge','rebase-apply','sequencer'];
   const unfinished:string[]=[];for(const name of operationFiles){try{await lstat(join(gd,name));unfinished.push(name);}catch(e){if((e as any).code!=='ENOENT')throw e;}}
-  const remoteNames=(await git('remote')).trim().split('\n').filter(Boolean);
+  const remoteNames=(await git('remote')).trim().split(/\r?\n/).filter(Boolean);
   if(remoteNames.length>20)throw new GitFailure('unsupported','Too many configured remotes.');
   const remotes=[];const destinations=new Map<string,string>();
-  for(const name of remoteNames){const url=(await git('remote','get-url','--push','--all',name)).trim();destinations.set(name,url);remotes.push({id:id('remote:'+name),name,displayDestination:displayDestination(url)});}
+  for(const name of remoteNames){const url=(await git('remote','get-url','--push','--all','--',name)).trim();destinations.set(name,url);
+   const source=(await git('remote','get-url','--',name)).trim();
+   remotes.push({id:id('remote:'+name),name,displayDestination:displayDestination(source)});}
   // Read configuration without invoking helpers, then suppress all clean/process
   // drivers for status. Explicit writes still run ordinary hooks and filters.
   const config=await git('config','--null','--list');
@@ -73,13 +80,23 @@ export function createGitWorkspaceService(options:GitOptions):GitWorkspaceApi & 
     totalBytes+=size;if(totalBytes>32*1024*1024)throw new GitFailure('unsupported','Changed files exceed 32 MB fingerprint budget.');
    }));
   }
-  const tracked=await git('ls-files','--stage','-z');const unsupportedIndex=tracked.split('\0').some(entry=>entry.startsWith('160000 '))||/core\.sparsecheckout\ntrue\0/i.test(config);
+  // Emit just modes on large checkouts. Older Git versions only support --stage.
+  let hasSubmodule:boolean;
+  try{hasSubmodule=(await git('ls-files','--format=%(objectmode)','-z')).split('\0').includes('160000');}
+  catch(error){
+   if(!(error instanceof GitFailure)||error.code!=='failed')throw error;
+   hasSubmodule=(await git('ls-files','--stage','-z')).split('\0').some(entry=>entry.startsWith('160000 '));
+  }
+  const unsupportedIndex=hasSubmodule||/core\.sparsecheckout\ntrue\0/i.test(config);
   const indexPath=(await git('rev-parse','--git-path','index')).trim();let index:Buffer=Buffer.alloc(0);try{index=await boundedFile(resolve(root,indexPath));}catch(e){if((e as any).code!=='ENOENT')throw e;}
   const commits=head?(await git('log','-20','--format=%H%x00%s%x00%an%x00%aI')).trimEnd().split('\n').filter(Boolean).map(line=>{const [oid,subject,author,date]=line.split('\0');return {oid,subject,author,date};}):[];
   const identity=JSON.stringify([root,rs.dev,rs.ino,gd,gs.dev,gs.ino]);
-  const state:GitWorkspaceState={scope:{repositoryToken:id(b.key+identity),comparisonToken:id(b.epoch)},stateToken:id(JSON.stringify([identity,head,branch,refs,raw,[...fingerprints],hash(index),hash(config),unfinished,[...destinations]])),branch,head,upstream:current?.[2]?`${current[3]} → ${current[4]} (${displayDestination(destinations.get(current[3])||'local repository')})`:null,branches,remotes,changes,commits,busyReason:options.busyReason(),partial:unsupportedIndex};
+  const source=remotes.find(r=>r.name===current?.[3]);
+  const pullFrom=source&&current?.[4]?.startsWith('refs/heads/')&&!source.name.startsWith('-')
+   ?source.name+'/'+current[4].slice('refs/heads/'.length)+' ('+source.displayDestination+')':null;
+  const state:GitWorkspaceState={pullFrom,scope:{repositoryToken:id(b.key+identity),comparisonToken:id(b.epoch)},stateToken:id(JSON.stringify([identity,head,branch,refs,raw,[...fingerprints],hash(index),hash(config),unfinished,[...destinations]])),branch,head,upstream:current?.[2]?`${current[3]} → ${current[4]} (${displayDestination(destinations.get(current[3])||'local repository')})`:null,branches,remotes,changes,commits,busyReason:options.busyReason(),partial:unsupportedIndex};
   const branchRefs=new Map(rows.map(row=>[id('branch:'+row[0]),row[0]]));
-  guard(b);return {state,current,branchRef,branchRefs,destinations,fingerprints,identity,unfinished,gd,rootDev:rs.dev,rootIno:rs.ino,gitDev:gs.dev,gitIno:gs.ino};
+  guard(b);return {root,state,current,branchRef,branchRefs,destinations,fingerprints,identity,unfinished,gd,rootDev:rs.dev,rootIno:rs.ino,gitDev:gs.dev,gitIno:gs.ino};
  }
  return {
   isMutating:()=>mutating,
@@ -127,6 +144,11 @@ export function createGitWorkspaceService(options:GitOptions):GitWorkspaceApi & 
     }else if(action.kind==='fetch'){
      const remote=s.remotes.find(remote=>remote.id===action.remoteId);if(!remote||!remote.name||remote.name.startsWith('-'))refuse('invalid','Unknown configured remote.');
      args=['fetch','--no-prune','--no-prune-tags','--no-tags','--no-recurse-submodules','--',remote!.name];
+    }else if(action.kind==='pull'){
+     if(!s.pullFrom)refuse('unsupported','Configure a remote tracking branch before pulling.');
+     if(s.changes.length)refuse('dirty','Pull requires a clean working tree. Commit or stash your changes first.');
+     // Pin both arguments to the reviewed upstream, independently of the Fetch dropdown.
+     args=['pull','--ff-only','--no-rebase','--no-autostash','--no-recurse-submodules','--no-tags','--no-prune','--',before.current![3],before.current![4]];
     }else if(action.kind==='push'){
      const remote=before.current?.[3],destination=before.current?.[4];
      if(!remote||!destination?.startsWith('refs/heads/')||!s.remotes.some(r=>r.name===remote)||remote.startsWith('-'))refuse('unsupported','No supported existing upstream. Configure it explicitly in CLI first.');
@@ -141,10 +163,11 @@ export function createGitWorkspaceService(options:GitOptions):GitWorkspaceApi & 
     const fresh=await inspect(b,controller.signal);if(fresh.state.stateToken!==s.stateToken)refuse('stale','Git state changed before dispatch.');
     const assertIdentity=()=>{
      guard(b!);const rootNow=lstatSync(b!.root),gitNow=lstatSync(fresh.gd);
-     if(rootNow.isSymbolicLink()||!rootNow.isDirectory()||realpathSync(b!.root)!==resolve(b!.root)||rootNow.dev!==fresh.rootDev||rootNow.ino!==fresh.rootIno||gitNow.dev!==fresh.gitDev||gitNow.ino!==fresh.gitIno)refuse('stale','Repository identity changed before dispatch.');
+     if(rootNow.isSymbolicLink()||!rootNow.isDirectory()||realpathSync(b!.root)!==fresh.root||rootNow.dev!==fresh.rootDev||rootNow.ino!==fresh.rootIno||gitNow.dev!==fresh.gitDev||gitNow.ino!==fresh.gitIno)refuse('stale','Repository identity changed before dispatch.');
     };
     assertIdentity();checkBusy();
-    dispatched=true;await runGit(b.root,[`--git-dir=${fresh.gd}`,`--work-tree=${b.root}`,...args],controller.signal);
+    const network=action.kind==='pull'||action.kind==='fetch'||action.kind==='push';
+    dispatched=true;await runGit(b.root,[`--git-dir=${fresh.gd}`,`--work-tree=${b.root}`,...args],controller.signal,network?120_000:30_000);
     guard(b);
     if(untracked.length){
      const active=(await runGit(b.root,['symbolic-ref','HEAD'],controller.signal)).trim();
@@ -158,11 +181,11 @@ export function createGitWorkspaceService(options:GitOptions):GitWorkspaceApi & 
       assertIdentity();await unlink(join(b.root,path));
      }
     }
-    refreshed=true;try{await options.onChanged(b);}catch{throw Error('Git completed but Context refresh failed. Refresh manually; do not repeat the operation blindly.');}
+    refreshed=true;try{await options.onChanged(b);}catch{throw new GitFailure('failed','Git completed but Context refresh failed. Refresh manually before repeating the operation.');}
     // Read back only after native publication settles. Keep the original intent
     // fence: an external root/comparison change must never rebase this operation.
     const after=(await inspect(b)).state;
-    return {ok:true,value:{kind:action.kind,detail:'Git completed; verified repository state.',oid:after.head,state:after}};
+    return {ok:true,value:{kind:action.kind,detail:action.kind==='pull'?(after.head===s.head?'Already up to date.':'Branch updated by fast-forward.'):'Git completed; verified repository state.',oid:after.head,state:after}};
    }catch(e){return resultError(e);}finally{if(dispatched&&b&&!refreshed){try{await options.onChanged(b);}catch{}}operations.delete(input.requestId);running=false;mutating=false;switchingForCreation=false;}
   },
   async cancel(input){const c=operations.get(input.requestId);c?.abort();return {ok:true,value:!!c};}

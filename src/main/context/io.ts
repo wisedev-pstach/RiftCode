@@ -7,6 +7,22 @@ export class ContextFault extends Error {
     constructor(public code: 'invalid' | 'stale' | 'cancelled' | 'unavailable', message: string) { super(message); }
 }
 export const hash = (text: string) => createHash('sha256').update(text).digest('hex');
+// Windows scanners and sync clients can briefly hold a read or rename lock.
+// Retry only local filesystem work, never a provider request or Git mutation.
+export async function withFileLockRetry<T>(operation: () => Promise<T>, guard: () => void | Promise<void> = () => {}, platform = process.platform): Promise<T> {
+    for (let attempt = 0; ; attempt++) {
+        // Callers check before starting. Revalidate after each wait.
+        if (attempt > 0) await guard();
+        try { return await operation(); }
+        catch (error) {
+            const code = (error as NodeJS.ErrnoException).code;
+            if (platform !== 'win32' || attempt >= 5 || !['EBUSY', 'EPERM', 'EACCES'].includes(code ?? ''))
+                throw error;
+            await new Promise(resolve => setTimeout(resolve, 25 * 2 ** attempt));
+        }
+    }
+}
+
 /**
  * Flush a directory entry after an atomic rename. Windows cannot flush a directory handle
  * (open or fsync is refused) and makes the rename durable itself, so the refusal is ignored there only.
@@ -107,7 +123,7 @@ export async function readText(root: string, rel: string, max: number = LIMITS.t
     const before = await fs.lstat(target);
     if (!before.isFile() || before.nlink !== 1 || before.size > max)
         throw new ContextFault('unavailable', 'Local file is unsafe or exceeds its size limit.');
-    const handle = await fs.open(target, constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0));
+    const handle = await withFileLockRetry(() => fs.open(target, constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0)), guard);
     try {
         guard();
         const stat = await handle.stat();

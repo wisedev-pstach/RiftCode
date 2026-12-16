@@ -12,7 +12,7 @@ test('closed main channels validate before acquisition and fence actual pending 
  assert.equal(handlers.size,3);const load=handlers.get('git-workspace:load')!;
  for(const [sender,args]of [['foreign',[{requestId:'x'}]],['trusted',[{requestId:'x',root:'/tmp'}]],['trusted',[{requestId:'x'},'extra']]]as const)await assert.rejects(()=>load(sender,...args));
  const execute=handlers.get('git-workspace:execute')!;
- for(const action of [{kind:'push',force:true},{kind:'commit',paths:['../a'],message:'x'},{kind:'reset'},{kind:'fetch',remoteId:'x',url:'https://example.invalid'}])await assert.rejects(()=>execute('trusted',{requestId:'x',scope:{repositoryToken:'x',comparisonToken:'x'},stateToken:'x',action}));
+ for(const action of [{kind:'pull',remoteId:'other'},{kind:'push',force:true},{kind:'commit',paths:['../a'],message:'x'},{kind:'reset'},{kind:'fetch',remoteId:'x',url:'https://example.invalid'}])await assert.rejects(()=>execute('trusted',{requestId:'x',scope:{repositoryToken:'x',comparisonToken:'x'},stateToken:'x',action}));
  assert.equal(acquired,0);const promise=load('trusted',{requestId:'pending'});await start;epoch++;release({ok:true,value:{}});await assert.rejects(promise,/may have completed|stale/);
 });
 test('unchanged preload exposes exactly three Git channels with unchanged inputs',async()=>{

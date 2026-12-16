@@ -156,3 +156,39 @@ test('manual planning preserves drafts on a native save failure',async({page})=>
  await expect(page.getByRole('alert')).toContainText('Native permission denied');
  await expect(page.getByLabel('Project title')).toHaveValue('My unsaved idea');
 });
+
+test('failed Creation load can retry inline and clears the old warning',async({page})=>{
+ await openAdvanced(page);
+ await expect(page.getByLabel('Project title')).toBeVisible();
+ await page.evaluate(()=>{
+  const f=(window as any).factoryFixture;
+  let fail=true;
+  f.switchApi({...f.api,load:async()=>{
+   if(fail){fail=false;throw Error('Workspace temporarily locked');}
+   return f.clone(f.state);
+  }});
+ });
+ await expect(page.getByRole('alert')).toHaveText('Workspace temporarily locked');
+ await page.getByRole('button',{name:'Try again'}).click();
+ await expect(page.getByLabel('Feature title')).toBeVisible();
+ await expect(page.getByRole('alert')).toHaveCount(0);
+});
+
+test('lost progress resumes without resubmitting the run',async({page})=>{
+ await openAdvanced(page);
+ await expect(page.getByLabel('Project title')).toBeVisible();
+ await page.evaluate(()=>{
+  const f=(window as any).factoryFixture;
+  f.state.runState='running';
+  let reads=0;
+  f.switchApi({...f.api,load:async()=>{
+   if(++reads===2)throw Error('Connection interrupted');
+   if(reads>2)f.state.runState='completed';
+   return f.clone(f.state);
+  }});
+ });
+ await expect(page.getByText('Progress unavailable · reconnecting…')).toBeVisible();
+ await expect(page.getByText('Run state: completed')).toBeVisible({timeout:6000});
+ await expect(page.getByText('Connection interrupted')).toHaveCount(0);
+ expect(await page.evaluate(()=>(window as any).factoryFixture.calls)).not.toContain('start');
+});

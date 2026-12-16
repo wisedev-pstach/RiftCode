@@ -17,7 +17,7 @@
   <button [class.selected]="step()===stage" [attr.aria-current]="step()===stage?'step':null" (click)="selectStep(stage)">{{stageLabel(stage)}}</button>
  }
  <span class="grow"></span>
- @if(loading() || (step()!=='run' && state()?.runState && state()?.runState!=='idle' && !showPlanningFeedback())){<small>{{loading()?'Loading…':state()?.runState}}</small>}
+ @if(step()!=='run' && state()?.runState && state()?.runState!=='idle' && !showPlanningFeedback()){<small>{{state()?.runState}}</small>}
  <button class="advanced-toggle" [disabled]="!!pending()" [attr.aria-pressed]="advanced()" (click)="toggleAdvanced()">{{advanced()?'Guided planning':'Advanced planning'}}</button>
  <button aria-label="Refresh factory state" [disabled]="!!pending() || loading()" (click)="refresh()">↻</button>
 </nav>
@@ -37,6 +37,9 @@
  }
 </ng-template>
 @if(error()){<div role="alert" class="error">{{error()}}</div>}
+@if(state() && loadError() && !(running() && step()==='run')){
+ <div class="error" role="alert">{{loadError()}} <button [disabled]="loading()" (click)="refresh()">Retry</button></div>
+}
 <div class="body" [class.advanced]="advanced()"><main class="scroll">@if(state()){
 @if(!advanced() && step()==='requirements'){
  <section class="guided brief">
@@ -83,7 +86,7 @@
    </div>
    <div class="planning-note">
     @if(showPlanningFeedback()){<ng-container *ngTemplateOutlet="planningFeedback"></ng-container>}
-    @else if(!providerReady()){Install {{providerName()}} or choose another planning provider.}
+    @else if(!providerReady()){{{providerUnavailable()}}}
     @else{ {{providerName()}} uses your CLI configuration to draft tasks and checks. Usage charges may apply. }
    </div>
   </div>
@@ -193,10 +196,18 @@
 <section class="guided run">
  <h1>Run</h1>
  <div class="row muted">
-  <span>Run state: {{state()!.runState}}</span>
+  @if(loadError()){<span>Last known state: {{state()!.runState}}</span>}
+  @else{<span>Run state: {{state()!.runState}}</span>}
   @if(state()!.tasks.length){<span class="grow"></span><span>{{reviewReadyCount()}} of {{state()!.tasks.length}} tasks ready for review</span>}
  </div>
- @if(running() || pending()){
+ @if(loadError() && running() && !pending()){
+  <div class="run-summary">
+   <div class="row"><strong class="grow" role="status">Progress unavailable · reconnecting…</strong>
+    <button [disabled]="loading()" (click)="refresh()">Retry now</button>
+   </div>
+   <p class="muted">{{loadError()}}</p>
+  </div>
+ }@else if(running() || pending()){
   <div class="run-summary">
    <div class="row">
     <span class="run-spinner" aria-hidden="true"></span>
@@ -290,7 +301,7 @@
     @if(reviews(group).length){
      <h2>{{groupLabel(group)}} ({{reviews(group).length}})</h2>
      @for(review of reviews(group);track review.id){
-      <button class="queue-revision" [attr.aria-busy]="reviewLoading() && selectedId()===review.id ? 'true' : null" (click)="openRevision(review.id)">
+      <button class="queue-revision" [disabled]="reviewLoading() && selectedId()===review.id" [attr.aria-busy]="reviewLoading() && selectedId()===review.id ? 'true' : null" (click)="openRevision(review.id)">
        <span class="grow"><strong>{{review.title}}</strong><small>{{review.files}} {{review.files===1?'file':'files'}} · {{review.checksPassed?'Checks passed':'Checks incomplete'}}</small></span>
        @if(reviewLoading() && selectedId()===review.id){<span class="run-spinner" aria-hidden="true"></span>}
        @else{<span class="queue-arrow" aria-hidden="true">→</span>}
@@ -320,7 +331,13 @@
 }
 }
 }
-}@else{<h1>Opening factory workspace</h1><p class="muted">Loading saved state…</p>}</main>
+}@else if(loadError()){
+ <section class="guided">
+  <h1>Couldn’t open Creation</h1>
+  <p role="alert">{{loadError()}}</p>
+  <button [disabled]="loading()" (click)="refresh()">{{loading()?'Retrying…':'Try again'}}</button>
+ </section>
+}@else{<p class="guided muted" role="status">Opening workspace…</p>}</main>
 @if(advanced()){
 <aside>
 @if(state() && ['requirements','architecture','plan'].includes(step())){

@@ -15,7 +15,10 @@ export async function providerCommand(command:string,args:string[],options:{cwd:
   child.stdout!.on('data',(data:Buffer)=>{size+=data.length;if(size>options.outputLimit)finish(Error('Generation output exceeds limit'));else chunks.push(data);});
   child.stderr!.on('data',(data:Buffer)=>{errSize+=data.length;if(errSize>32000)finish(Error('Generation diagnostic output exceeds limit'));else {diagnostic+=data.toString('utf8');if(/permission requested|auto-rejecting|approval required|requires approval|permission denied/i.test(diagnostic))finish(Error('Context generation requires approval; action needed in the provider CLI. Nothing was accepted.'));}});
   // The final JSON result can still be in the pipe when the process exits: wait briefly for the end of output.
-  const afterOutput=(next:()=>void)=>{if(child.stdout!.readableEnded){next();return;}const timer=setTimeout(next,300);child.stdout!.once('end',()=>{clearTimeout(timer);next();});};
+  const afterOutput=(next:()=>void)=>{if(child.stdout!.readableEnded){next();return;}const stream=child.stdout!;
+   const complete=()=>{clearTimeout(deadline);stream.removeListener('end',complete);next();};
+   const deadline=setTimeout(complete,500);
+   stream.once('end',complete);};
   child.stdin!.on('error',()=>{});
   child.once('error',()=>finish(Error('Could not start context generator; check the native CLI executable')));
   // exit, unlike close, cannot be held hostage by inherited descendant pipes.
@@ -23,7 +26,7 @@ export async function providerCommand(command:string,args:string[],options:{cwd:
    const stdout=Buffer.concat(chunks).toString('utf8');
    if(options.codexAnalysis&&isCodexRateLimit(cliEvents(stdout),diagnostic)){finish(new CodexRateLimitError());return;}
    finish(Error(failureReason(stdout)??(/not logged in|authentication|login required|please log in|invalid api key|unauthorized/i.test(diagnostic)?'CLI sign-in is required. Open this provider in a terminal, sign in, then retry Analyse. Rift does not read your credentials.':'Context generator failed. Check this provider CLI installation and account access, then retry Analyse; last saved context is unchanged')));
-  });else void owned.close().then(()=>finish());});
+  });else afterOutput(()=>finish());});
   child.once('spawn',()=>options.onStarted?.());
   child.stdin!.end(options.input);
  });}finally{await owned.close();}

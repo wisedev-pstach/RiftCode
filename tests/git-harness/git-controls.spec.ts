@@ -91,3 +91,22 @@ test('mount batches bridge and scope inputs into one native local read',async({p
 test('history and configured fetch normal push and FF merge require exact confirmation',async({page})=>{await page.getByRole('button',{name:'Git controls',exact:true}).click();const d=page.getByRole('dialog',{name:'Git workspace'});await d.getByRole('tab',{name:'History',exact:true}).click();await expect(d).toContainText('Synthetic fixture commit');await d.getByRole('tab',{name:'Sync',exact:true}).click();await d.getByRole('button',{name:'Fetch configured remote',exact:true}).click();await expect(d.getByRole('status')).toContainText('fetch');await d.getByRole('button',{name:'Push upstream',exact:true}).click();await expect(d).toContainText('Push feature/local → origin/feature/local');expect(await page.evaluate(()=>(window as any).gitCalls.filter((x:any)=>x.action?.kind==='push').length)).toBe(0);await d.getByRole('button',{name:'Confirm operation',exact:true}).click();await expect(d.getByRole('status')).toContainText('push');await d.getByRole('tab',{name:'Merge',exact:true}).click();await d.getByRole('combobox',{name:'Local branch to merge'}).selectOption('local-b');await d.getByRole('button',{name:'Prepare fast-forward merge',exact:true}).click();await expect(d).toContainText('Fast-forward main → feature/local');await page.evaluate(()=>(window as any).gitError='Synthetic non-fast-forward refusal');await d.getByRole('button',{name:'Confirm operation',exact:true}).click();await expect(d.getByRole('alert')).toContainText('Synthetic non-fast-forward refusal');expect(await page.evaluate(()=>(window as any).gitCalls.filter((x:any)=>x.action).map((x:any)=>x.action.kind))).toEqual(['fetch','push','merge']);});
 test('explicit selected-only commit preserves message and native receipt',async({page})=>{await page.getByRole('button',{name:'Git controls',exact:true}).click();await page.getByRole('checkbox',{name:'src/one.ts',exact:true}).check();await page.getByRole('textbox',{name:'Commit message',exact:true}).fill('Only selected file');expect(await page.evaluate(()=>(window as any).gitCalls.filter((x:any)=>x.action).length)).toBe(0);await page.getByRole('button',{name:'Commit selected',exact:true}).click();await expect(page.getByRole('status').filter({hasText:'Synthetic receipt only'})).toBeVisible();expect(await page.evaluate(()=>(window as any).gitCalls.find((x:any)=>x.action).action)).toEqual({kind:'commit',paths:['src/one.ts'],message:'Only selected file'});});
 test('current branch checkout is distinct from comparison and explicitly confirmed',async({page})=>{await expect(page.getByRole('button',{name:'Current checked-out branch'})).toContainText('feature/local');await page.getByRole('button',{name:'Current checked-out branch'}).click();await page.getByRole('combobox',{name:'Search local branches'}).fill('mai');await page.getByRole('option',{name:'main',exact:true}).click();await expect(page.getByRole('dialog',{name:'Git workspace'})).toContainText('Checkout main');expect(await page.evaluate(()=>(window as any).gitCalls.filter((x:any)=>x.action).length)).toBe(0);await expect(page.getByRole('alert')).toContainText('Dirty');});
+
+test('Pull needs a clean tree and confirmation of the tracked branch',async({page})=>{
+ await page.getByRole('button',{name:'Git controls',exact:true}).click();
+ const d=page.getByRole('dialog',{name:'Git workspace'});
+ await d.getByRole('tab',{name:'Sync',exact:true}).click();
+ const pull=d.getByRole('button',{name:'Pull upstream'});
+ await expect(pull).toBeDisabled();
+ await page.evaluate(()=>{const w=window as any;w.gitState={...w.gitState,pullFrom:'origin/trunk'};});
+ await d.getByRole('button',{name:'Reload local state'}).click();
+ await expect(pull).toBeDisabled();
+ await page.evaluate(()=>{const w=window as any;w.gitState={...w.gitState,changes:[]};});
+ await d.getByRole('button',{name:'Reload local state'}).click();
+ await pull.click();
+ await expect(d).toContainText('Pull origin/trunk → feature/local');
+ expect(await page.evaluate(()=>(window as any).gitCalls.filter((x:any)=>x.action))).toHaveLength(0);
+ await d.getByRole('button',{name:'Confirm operation'}).click();
+ await expect(d.getByRole('status')).toContainText('pull');
+ expect(await page.evaluate(()=>(window as any).gitCalls.filter((x:any)=>x.action).map((x:any)=>x.action))).toEqual([{kind:'pull'}]);
+});

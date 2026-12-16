@@ -1,3 +1,4 @@
+import {syncDirectory,withFileLockRetry} from '../context/io';
 import {constants} from 'node:fs';
 import {lstat,mkdir,open,realpath,rename,unlink,link,readdir} from 'node:fs/promises';
 import {isAbsolute,join,relative,sep,parse} from 'node:path';
@@ -34,13 +35,22 @@ export async function assertStore(store:FactoryStore):Promise<void>{if(!stores.h
 export async function safeRead(store:FactoryStore,file:string,max=store.limits.maxObjectBytes):Promise<Buffer>{
  if(!inside(store.directory,file)||relative(store.directory,file).includes(sep))throw new Error('Unsafe factory object path.');
  await assertStore(store);const info=await lstat(file);if(!info.isFile()||info.nlink!==1||info.isSymbolicLink())throw new Error('Factory requires regular non-linked file.');if(info.size>max)throw new Error('Factory read limit exceeded; blocked.');
- const fd=await open(file,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+ const fd=await withFileLockRetry(()=>open(file,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK),()=>assertStore(store));
  try{const s=await fd.stat();if(!s.isFile()||s.nlink!==1||s.ino!==info.ino||s.dev!==info.dev)throw new Error('Factory file changed.');const actual=await realpath(process.platform==='linux'?`/proc/self/fd/${fd.fd}`:file);if(actual!==file)throw new Error('Factory path escaped.');const buffer=Buffer.alloc(Math.min(max,s.size)+1);let n=0;while(n<buffer.length){const r=await fd.read(buffer,n,buffer.length-n,null);if(!r.bytesRead)break;n+=r.bytesRead;}const end=await fd.stat();if(end.size!==s.size||end.mtimeMs!==s.mtimeMs||end.ctimeMs!==s.ctimeMs||end.nlink!==1||n!==s.size)throw new Error('Factory object changed during read.');if(n>max)throw new Error('Factory read limit exceeded; blocked.');return buffer.subarray(0,n);}finally{await fd.close();}
 }
 export async function withStoreLock<T>(store:FactoryStore,work:()=>Promise<T>):Promise<T>{
  await assertStore(store);const lock=join(store.directory,'write.lock');let fd;
  try{fd=await open(lock,constants.O_CREAT|constants.O_EXCL|constants.O_WRONLY,0o600);}catch(error){if((error as NodeJS.ErrnoException).code==='EEXIST')throw new Error('Factory busy or interrupted write; inspect/recover lock explicitly.');throw error;}
- try{return await work();}finally{await fd.close();await unlink(lock);}
+ const owner=await fd.stat().catch(async error=>{await fd.close();throw error;});
+ try{return await work();}finally{
+  await fd.close();
+  await withFileLockRetry(async()=>{
+   await assertStore(store);
+   const current=await lstat(lock);
+   if(current.dev!==owner.dev||current.ino!==owner.ino||current.isSymbolicLink())throw Error('Factory writer lock changed.');
+   await unlink(lock);
+  });
+ }
 }
 async function storeUsage(store:FactoryStore):Promise<{bytes:number;count:number}>{
  let bytes=0,count=0;
@@ -85,13 +95,28 @@ async function writeBytes(store:FactoryStore,name:string,bytes:Buffer,replace:bo
  if(bytes.length>store.limits.maxObjectBytes)throw new Error('Factory object byte limit exceeded; blocked.');
  reserveBytes(store,usage??await storeUsage(store),bytes.length);
  const temp=join(store.directory,`partial-${randomUUID()}`);const target=join(store.directory,name);const fd=await open(temp,constants.O_CREAT|constants.O_EXCL|constants.O_WRONLY,0o600);
+ let tempOwned=true;
+ const removeTemp=()=>withFileLockRetry(async()=>{
+  await assertStore(store);
+  await unlink(temp);
+  tempOwned=false;
+ });
  try{
   try{await fd.writeFile(bytes);await fd.sync();}finally{await fd.close();}
-  if(replace){try{await safeRead(store,target);}catch(e){if((e as NodeJS.ErrnoException).code!=='ENOENT')throw e;}await rename(temp,target);}
-  else{await link(temp,target);onPublished?.();await unlink(temp);}
-  const dir=await open(store.directory,constants.O_RDONLY);try{await dir.sync();}finally{await dir.close();}
- }
- finally{await unlink(temp).catch(e=>{if(e.code!=='ENOENT')throw e;});}
+  if(replace){
+   await withFileLockRetry(async()=>{
+    await assertStore(store);
+    try{await safeRead(store,target);}catch(e){if((e as NodeJS.ErrnoException).code!=='ENOENT')throw e;}
+    await rename(temp,target);
+    tempOwned=false;
+   });
+  }else{
+   await withFileLockRetry(async()=>{await assertStore(store);await link(temp,target);});
+   onPublished?.();
+   await removeTemp();
+  }
+  await syncDirectory(store.directory);
+ }finally{if(tempOwned)await removeTemp().catch(e=>{if(e.code!=='ENOENT')throw e;});}
 }
 export async function publishRecord(store:FactoryStore,record:{version:1;id:string;scope:FactoryScope},publish:PublishFactoryObject=(name,bytes)=>publishBytes(store,name,bytes)):Promise<void>{assertId(record.id);assertScope(store,record);await publish(record.id+'.json',Buffer.from(JSON.stringify(record)));}
 export function assertScope(store:FactoryStore,record:{version:number;scope:FactoryScope}):void{if(record.version!==1||record.scope?.canonicalRoot!==store.scope.canonicalRoot||record.scope?.workspaceId!==store.scope.workspaceId)throw new Error('Factory record version/root binding mismatch.');}

@@ -14,6 +14,8 @@
   @if(bg.rateLimited && bg.done < bg.total){
    <p class="muted">Background analysis is paused. Resume after your Codex limit resets.</p>
    @if(canResumeBackground()){<button [disabled]="bg.running || resumingBackground()" (click)="resumeBackground()">Resume file explanations</button>}
+  } @else if(!bg.running && bg.done < bg.total && canResumeBackground()){
+   <button [disabled]="resumingBackground() || busy() || preparing()" (click)="resumeBackground()">Retry remaining files</button>
   }
   @if(backgroundError()){<p role="status">{{backgroundError()}}</p>}
  </div>}}

@@ -87,3 +87,41 @@ test('successful mutation refreshes once; remote credentials never reach state',
 test('status fingerprint never follows replaced parent symlink outside root',async()=>{const root=await fixture(),outside=await mkdtemp(join(scratch,'rift-outside-'));try{const {mkdir}=await import('node:fs/promises');await mkdir(join(root,'dir'));await writeFile(join(root,'dir/a'),'tracked');git(root,'add','dir/a');git(root,'commit','-m','nested fixture');await rm(join(root,'dir'),{recursive:true});await writeFile(join(outside,'a'),Buffer.alloc(17*1024*1024));await symlink(outside,join(root,'dir'));const api=await service(root);const s=await load(api);assert.ok(s.changes.length);}finally{await rm(root,{recursive:true,force:true});await rm(outside,{recursive:true,force:true});}});
 test('submodule inventory is explicitly partial and writes are refused',async()=>{const root=await fixture();try{git(root,'update-index','--add','--cacheinfo',`160000,${git(root,'rev-parse','HEAD')},submodule`);git(root,'commit','-m','gitlink fixture');git(root,'branch','other');const api=await service(root),s=await load(api);assert.equal(s.partial,true);assert.equal((await act(api,s,{kind:'checkout',branchId:s.branches.find((b:any)=>b.name==='other').id})).code,'unsupported');}finally{await rm(root,{recursive:true,force:true});}});
 test('native filesystem errors stay inside the closed result enum',async()=>{const root=await mkdtemp(join(scratch,'rift-missing-'));await rm(root,{recursive:true});const api=await service(root);const r=await api.load({requestId:'missing'});assert.equal(r.ok,false);assert.equal((r as any).code,'failed');});
+
+test('Pull follows only the configured upstream and refuses dirty or divergent history',async()=>{
+ const root=await fixture(),remote=await mkdtemp(join(scratch,'rift upstream '));
+ try{
+  const api=await service(root);
+  const pull=async()=>act(api,await load(api),{kind:'pull'});
+  assert.equal((await pull()).code,'unsupported');
+  git(remote,'init','--bare');
+  git(root,'remote','add','origin',remote);
+  git(root,'push','-u','origin','main:trunk');
+  git(root,'config','pull.rebase','true');
+  git(root,'config','rebase.autoStash','true');
+  git(root,'config','pull.ff','false');
+  const advance=()=>{
+   const commit=git(root,'commit-tree','HEAD^{tree}','-p','origin/trunk','-m','upstream');
+   git(root,'push','origin',commit+':refs/heads/trunk');
+   return commit;
+  };
+  const expected=advance();
+  assert.match((await load(api)).pullFrom,/origin\/trunk/);
+  await writeFile(join(root,'a'),'dirty');
+  assert.equal((await pull()).code,'dirty');
+  assert.equal(await readFile(join(root,'a'),'utf8'),'dirty');
+  git(root,'restore','a');
+  const result=await pull();
+  assert.ok(result.ok,JSON.stringify(result));
+  assert.equal(result.value.oid,expected);
+  assert.match((await pull()).value.detail,/Already up to date/);
+  git(root,'commit','--allow-empty','-m','local');
+  const local=git(root,'rev-parse','HEAD');
+  const other=git(root,'commit-tree','HEAD^{tree}','-p','origin/trunk','-m','diverged');
+  git(root,'push','origin',other+':refs/heads/trunk');
+  const refused=await pull();
+  assert.equal(refused.ok,false);
+  assert.match(refused.message,/diverged/);
+  assert.equal(git(root,'rev-parse','HEAD'),local);
+ }finally{await rm(root,{recursive:true,force:true});await rm(remote,{recursive:true,force:true});}
+});
