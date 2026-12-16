@@ -1,4 +1,6 @@
+import {OpenCodeActivity} from './opencode-activity';
 import * as pty from 'node-pty';
+import {join} from 'node:path';
 import {release} from 'node:os';
 import {ReviewBriefStore,MAX_REVIEW_BYTES} from './review-brief-store';
 import {PromptCheckpoints} from './prompt-checkpoints';
@@ -71,6 +73,7 @@ export class TerminalService {
     }catch{throw new Error('PTY submission is uncertain. Inspect the CLI before retrying.');}
     finally{this.submitting=false;}
   }
+  private openCode?:OpenCodeActivity;
   private generation = 0;
   private starting = false;
   private process: IPty | null = null;
@@ -88,6 +91,7 @@ export class TerminalService {
     if (this.starting || this.state) throw new Error('Stop the current session before starting another.');
     const generation = this.generation;
     const sessionId=randomUUID();let pending:ActivityObserver|undefined;
+    let bridge:OpenCodeActivity|undefined;
     this.starting = true;
     try {
       const cwd = await realpath(root);
@@ -110,9 +114,18 @@ export class TerminalService {
       if (provider === 'opencode' && args[0] === 'mini') {
         // Mini buffers assistant text when tool activity is hidden.
         env.OPENCODE_CLI_CONFIG_CONTENT = JSON.stringify({ mini: { tools: 'show' } });
+        if(!Array.isArray(prepared) && prepared.openCodePlugin && args.includes('--standalone')){
+          bridge=new OpenCodeActivity();
+          try {
+            await stat(join(prepared.openCodePlugin,'index.js'));
+            Object.assign(env,await bridge.start(prepared.openCodePlugin));
+          } catch {bridge.close();bridge=undefined}
+          if(generation!==this.generation)throw Error('Terminal start cancelled.');
+        }
       }
       const child = pty.spawn(launch.file, launch.args, { name: 'xterm-256color', cwd, cols, rows, env });
       this.process = child;
+      this.openCode=bridge;bridge=undefined;
       this.activity=activity;pending=undefined;
       this.state = {id: sessionId, provider, mode, cwd, status: 'running', ...(process.platform==='win32'?{windowsPty:terminalWindowsPty(process.platform,release())}:{})};
       if(!Array.isArray(prepared))this.state.activity=activity?.poll()??prepared.activitySnapshot;
@@ -137,12 +150,13 @@ export class TerminalService {
         // Exit belongs to this child even after reset/replacement; never remove live briefs on Stop intent.
         void briefs.processStopped().catch(()=>console.warn('Review brief cleanup failed; temporary files remain until OS cleanup.'));
         if (this.state?.id !== id) return;
+        this.openCode?.close();
         this.state = {...this.state, status:'exited',exitCode};
         delete this.state.activity;this.activity=undefined;
         this.process = null;
       });
       return {...this.state};
-    } finally { pending?.retire();pending?.cleanup();if (generation === this.generation) this.starting = false; }
+    } finally { bridge?.close();pending?.retire();pending?.cleanup();if (generation === this.generation) this.starting = false; }
   }
   read(id: string | null, cursor: number): TerminalRead {
     if (!Number.isSafeInteger(cursor) || cursor < 0) throw new Error('Invalid output cursor.');
@@ -150,6 +164,7 @@ export class TerminalService {
     const start = id === null ? this.offset : Math.max(this.offset, cursor);
     const end = Math.min(this.offset + this.output.length, start + 65536);
     if(this.state?.status==='running'&&this.activity)this.state.activity=this.activity.poll();
+    if(this.state && this.openCode)this.state.openCode=this.openCode.snapshot();
     return {state: this.state ? {...this.state} : null, data: this.output.slice(start-this.offset,end-this.offset),cursor:end,truncated: id !== null && cursor < this.offset};
   }
   input(id: string, data: string, paste = false): void {
@@ -168,6 +183,7 @@ export class TerminalService {
   }
   resize(id: string, cols: number, rows: number): void { dimensions(cols,rows); this.active(id).resize(cols, rows); }
   reset(): void {
+    this.openCode?.close();this.openCode=undefined;
     this.generation++; this.starting = false;
     const child = this.process;
     this.activity?.retire();this.activity=undefined;

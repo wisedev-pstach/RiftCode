@@ -57,6 +57,26 @@
 @if (error()) { <section class="terminal-error"><p role="alert">{{ error() }}</p><div>@if (!state() && !starting()) { <button (click)="start()" [disabled]="!available || (choice()==='resume' && (!resumeId() || loadingSessions()))">Retry session</button> }<button (click)="error.set('')" aria-label="Dismiss terminal error">Dismiss</button></div></section> }
 @if (pending()) { <section class="terminal-pending"><header><strong>Context ready to insert</strong><span>Not submitted</span></header><textarea [attr.aria-label]="reviewWorkbench ? 'Pending review context' : 'Pending agent context'" [value]="pending()" (input)="pending.set($any($event.target).value)"></textarea><div><button [disabled]="!ready()" (click)="insert(pending())">Insert pending context</button><button (click)="copyPending()">Copy context</button><button (click)="pending.set('')">Discard</button></div></section> }
 @if(reviewWorkbench && (state() || starting())){<nav class="review-references" aria-label="Review source references"><span>Review references</span>@for(reference of reviewReferences();track reference.path+':'+reference.line+':'+reference.column){<button (click)="navigate.emit(reference)" [attr.aria-label]="'Inspect review reference '+reference.path+':'+reference.line+':'+reference.column" [title]="'From Review · Open in Changes · '+reference.path+':'+reference.line+':'+reference.column">{{ reference.path }}:{{ reference.line }}:{{ reference.column }}</button>}</nav>}
+@if (state()?.openCode; as items) {
+  @if (items.length) {
+    <details class="oc-activity">
+      <summary>
+        @let latest = items[items.length - 1];
+        <strong>Activity · {{ items.length }}</strong>
+        <span>{{ latest.label }} {{ latest.status }}</span>
+      </summary>
+      <div class="oc-events">
+        @for (item of items; track $index) {
+          <div class="oc-event" [class.oc-failed]="item.status === 'failed'">
+            <strong>{{ item.kind === 'tool' ? '› ' : '' }}{{ item.label }}</strong>
+            <small>{{ item.status }}</small>
+            @if (item.text) { <div>{{ item.text }}</div> }
+          </div>
+        }
+      </div>
+    </details>
+  }
+}
 <div class="terminal-stage" [class.launcher-hidden]="!state() && !starting()"><div #surface class="terminal-surface" aria-label="Interactive AI terminal"></div>
   @if ((starting() || (state()?.status==='running' && !hasOutput())) && !disconnected() && !error()) { <section class="terminal-connecting"><div role="status" aria-label="Connecting terminal"><span class="connection-glyph" aria-hidden="true">&gt;_</span><span class="eyebrow">{{ choice()==='resume' ? 'RESUMING SESSION' : 'STARTING SESSION' }}</span><h2>Connecting to {{ providerLabel() }}</h2><p>{{ choice()==='resume' ? selectedSessionTitle() : 'Waiting for the first CLI output.' }}</p></div><button (click)="stop()" aria-label="Cancel connection">Cancel</button></section> }
 </div>

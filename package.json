@@ -40,6 +40,10 @@
     },
     "extraResources": [
       {
+        "from": "resources/opencode",
+        "to": "opencode"
+      },
+      {
         "from": "resources/factory-skills",
         "to": "factory-skills",
         "filter": ["**/SKILL.md"]

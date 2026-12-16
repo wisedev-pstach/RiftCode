@@ -69,7 +69,12 @@ async function providerSessions(root:string,provider:TerminalProvider):Promise<A
   });
 }
 const terminals = new TerminalWorkspace(resolveTerminalCommand,providerSessions,async(provider,mode,id,command,root,binding)=>{
-  if(provider==='opencode')return openCodeInteractiveArgs(mode,id,await terminalMetadataCommand(command,['--help'],root));
+  if(provider==='opencode'){
+    const args=openCodeInteractiveArgs(mode,id,await terminalMetadataCommand(command,['--help'],root));
+    if(!args.includes('--standalone'))return args;
+    const resources=app.isPackaged?process.resourcesPath:join(app.getAppPath(),'resources');
+    return {args,openCodePlugin:join(resources,'opencode')};
+  }
   const args=providerArgs(provider,mode,id);
   // Optional observation only at explicit Start; never probe accounts/models, edit user config or auto-trust hooks.
   if(/\.(cmd|bat)$/i.test(command))return args;
