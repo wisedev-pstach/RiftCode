@@ -11,37 +11,27 @@ test('private Mini keeps agent mode and falls back on older CLIs',()=>{
   assert.deepEqual(openCodeInteractiveArgs('edit',undefined,'mini'),['mini','--agent','build']);
 });
 
-test('activity authenticates, separates interleaved calls and clears the previous turn',async t=>{
+test('Mini renders inline activity and the private channel accepts only recovery notices',async t=>{
   const bridge=new OpenCodeActivity();
   t.after(()=>bridge.close());
   const env=await bridge.start(process.cwd());
+  assert.deepEqual(JSON.parse(env.OPENCODE_CLI_CONFIG_CONTENT).mini,{
+    tools:'show',thinking:'show',shell_output:'hide'
+  });
   const socket=()=>connect(+env.RIFT_ACTIVITY_PORT,'127.0.0.1');
   const bad=socket();
-  bad.end('wrong\n["thinking","",""]\n');
+  bad.end('wrong\nempty\n');
   await once(bad,'close');
-  assert.deepEqual(bridge.snapshot(),[]);
+  assert.equal(bridge.snapshot(),undefined);
   const client=socket();
-  const send=(...args:string[])=>client.write(JSON.stringify(args)+'\n');
-  client.write(env.RIFT_ACTIVITY_TOKEN+'\n');
-  send('turn','','');
-  send('thinking','','');
-  send('delta','part','');
-  send('tool','shell','1');
-  send('thought','finished','');
-  send('tool','read','2');
-  send('done','','2');
-  send('failed','','1');
-  send('end','','');
-  await waitUntil(()=>bridge.snapshot()[1]?.status==='failed');
-  assert.deepEqual(bridge.snapshot().map(i=>[i.label,i.text,i.status]),[
-    ['Thinking','finished','done'],['shell','','failed'],['read','','done']
-  ]);
-  send('turn','','');
-  for(let i=0;i<30;i++)send('tool','read',String(i));
-  await waitUntil(()=>bridge.snapshot().at(-1)?.id==='29');
-  assert.equal(bridge.snapshot().length,24);
-  bridge.close();
-  assert.equal(bridge.snapshot().at(-1)?.status,'stopped');
+  client.write(env.RIFT_ACTIVITY_TOKEN+'\nturn\nretry\n');
+  await waitUntil(()=>!!bridge.snapshot()?.includes('Retrying'));
+  client.write('end\n');
+  await waitUntil(()=>bridge.snapshot()===undefined);
+  client.write('empty\n');
+  await waitUntil(()=>!!bridge.snapshot()?.includes('No tool call'));
+  client.write('turn\n');
+  await waitUntil(()=>bridge.snapshot()===undefined);
 });
 
 async function waitUntil(check:()=>boolean){

@@ -60,26 +60,10 @@ export async function observe(ctx, events, emit) {
     }
     if (d.assistantMessageID && d.assistantMessageID!==message) continue
     switch(type) {
-      case 'session.reasoning.started': emit('thinking'); break
-      case 'session.reasoning.delta': emit('delta',d.delta); break
-      case 'session.reasoning.ended': emit('thought',d.text); break
       case 'session.text.delta': if (d.delta?.trim()) output=true; break
       case 'session.text.ended': if (d.text?.trim()) output=true; break
       case 'session.tool.input.started':
-        called=true
-        emit('tool',d.name,d.id)
-        break
-      case 'session.tool.called': {
-        called=true
-        const arg=d.input
-        // Never forward the full input object, tool results or file contents.
-        const command=typeof arg?.command==='string' && arg.command.match(/^git (?:diff|show|log|status|branch|rev-parse|ls-files)\b/)?.[0]
-        const title=arg?.description || arg?.query || arg?.filePath || command
-        if (typeof title==='string') emit('detail',title.slice(0,240),d.id)
-        break
-      }
-      case 'session.tool.success': emit('done','',d.id); break
-      case 'session.tool.failed': emit('failed','',d.id); break
+      case 'session.tool.called': called=true; break
       case 'session.step.ended':
         empty=!output && !called && d.finish==='tool-calls'
         break
@@ -114,9 +98,9 @@ export default {
     client.on('error',()=>client.destroy())
     client.write(token+'\n')
     const abort=new AbortController()
-    const emit=(type,text='',id='')=>{
-      if(client.destroyed || client.writableLength>131072) return
-      client.write(JSON.stringify([type,String(text).slice(-8192),String(id)])+'\n')
+    // Send only fixed recovery states. Mini owns the complete interactive transcript.
+    const emit=type=>{
+      if(!client.destroyed) client.write(type+'\n')
     }
     void observe(ctx,ctx.event.subscribe({signal:abort.signal}),emit).catch(()=>emit('unavailable'))
     return ()=>{abort.abort();client.destroy()}

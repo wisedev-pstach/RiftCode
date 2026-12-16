@@ -164,7 +164,7 @@ export class TerminalService {
     const start = id === null ? this.offset : Math.max(this.offset, cursor);
     const end = Math.min(this.offset + this.output.length, start + 65536);
     if(this.state?.status==='running'&&this.activity)this.state.activity=this.activity.poll();
-    if(this.state && this.openCode)this.state.openCode=this.openCode.snapshot();
+    if(this.state && this.openCode)this.state.openCodeNotice=this.openCode.snapshot();
     return {state: this.state ? {...this.state} : null, data: this.output.slice(start-this.offset,end-this.offset),cursor:end,truncated: id !== null && cursor < this.offset};
   }
   input(id: string, data: string, paste = false): void {

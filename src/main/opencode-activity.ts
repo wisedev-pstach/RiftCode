@@ -1,7 +1,7 @@
 import {randomUUID} from 'node:crypto';
 import {createServer, type Socket} from 'node:net';
 import {pathToFileURL} from 'node:url';
-import type {OpenCodeItem} from '../shared/terminal';
+
 
 // This channel is display-only. Provider events can never send terminal input.
 export class OpenCodeActivity {
@@ -10,7 +10,8 @@ export class OpenCodeActivity {
   private readonly server=createServer(socket=>this.accept(socket));
   private connected=false;
   private closed=false;
-  private items:OpenCodeItem[]=[];
+  private notice?:string;
+  private static readonly retry='Retrying an empty tool response…';
   private timer?:ReturnType<typeof setTimeout>;
 
   async start(plugin:string) {
@@ -24,7 +25,7 @@ export class OpenCodeActivity {
     return {
       RIFT_ACTIVITY_PORT:String(address.port), RIFT_ACTIVITY_TOKEN:this.token,
       OPENCODE_CONFIG_CONTENT:JSON.stringify({plugins:[pathToFileURL(plugin).href]}),
-      OPENCODE_CLI_CONFIG_CONTENT:JSON.stringify({mini:{tools:'hide',thinking:'hide'}})
+      OPENCODE_CLI_CONFIG_CONTENT:JSON.stringify({mini:{tools:'show',thinking:'show',shell_output:'hide'}})
     };
   }
   private accept(socket:Socket) {
@@ -42,59 +43,38 @@ export class OpenCodeActivity {
       buffer+=chunk;
       let end;
       while((end=buffer.indexOf('\n'))>=0){
-        if(end>65536){socket.destroy();return}
+        if(end>64){socket.destroy();return}
         const line=buffer.slice(0,end);
         buffer=buffer.slice(end+1);
         if(!authorized){
           if(this.connected || line!==this.token){socket.destroy();return}
           authorized=this.connected=true;
           clearTimeout(this.timer);
-          this.items=[];
+          this.notice=undefined;
           socket.setTimeout(0);
           this.server.close();
           continue;
         }
-        try {
-          const values:unknown=JSON.parse(line);
-          if(!Array.isArray(values)||values.length!==3||!values.every(v=>typeof v==='string'))throw Error();
-          this.event(values[0],values[1],values[2]);
-        } catch {socket.destroy();return}
+        this.event(line);
       }
-      if(buffer.length>(authorized?65536:64))socket.destroy();
+      if(buffer.length>64)socket.destroy();
     });
   }
-  private event(type:string,value='',id=''){
-    const text=value.replace(/[\x00-\x08\x0b-\x1f\x7f]/g,'').slice(-8192);
-    const thought=this.items.find(item=>item.kind==='thinking' && item.status==='running');
-    if(type==='turn'){this.items=[];return}
-    if(type==='thinking')this.items.push({kind:'thinking',label:'Thinking',text:'',status:'running'});
-    if((type==='delta'||type==='thought') && thought){
-      thought.text=(type==='delta'?thought.text+text:text||thought.text).slice(-8192);
-      if(type==='thought')thought.status='done';
+  private event(type:string){
+    switch(type){
+      case 'turn':
+      case 'end': this.notice=undefined; break;
+      case 'retry': this.notice=OpenCodeActivity.retry; break;
+      case 'empty': this.notice='No tool call or answer received. Try another model.'; break;
+      case 'unavailable': this.notice='OpenCode tool recovery unavailable.'; break;
     }
-    if(type==='tool' && id.length<=256)this.items.push({kind:'tool',id,label:text.slice(0,80),text:'',status:'running'});
-    if(type==='detail'||type==='done'||type==='failed'){
-      const tool=this.items.find(item=>item.kind==='tool' && item.id===id && item.status==='running');
-      if(tool){
-        if(type==='detail')tool.text=text.slice(0,240);
-        else tool.status=type;
-      }
-    }
-    if(['end','empty','unavailable'].includes(type)){
-      for(const item of this.items)if(item.status==='running')item.status='stopped';
-    }
-    if(type==='retry'||type==='empty'||type==='unavailable'){
-      const label=type==='retry'?'Retrying an empty tool response':type==='empty'?'No tool call or answer received. Try another model.':'OpenCode activity unavailable';
-      this.items.push({kind:'notice',label,text:''});
-    }
-    while(this.items.length>24 || this.items.reduce((n,i)=>n+i.text.length,0)>24576)this.items.shift();
   }
-  snapshot(){return this.items.map(item=>({...item}))}
+  snapshot(){return this.notice}
   close(){
     this.closed=true;
     clearTimeout(this.timer);
     this.server.close();
     for(const socket of this.sockets)socket.destroy();
-    this.event('end');
+    if(this.notice===OpenCodeActivity.retry)this.notice=undefined;
   }
 }
